@@ -1,7 +1,10 @@
 """AI review: save reviewed rows as draft, or publish exactly the reviewed strings."""
 
+import uuid
+
 import pytest
 
+from app.models import Activity
 from tests.helpers import make_project, publish_strings
 
 
@@ -313,3 +316,91 @@ def test_rejects_duplicates_unknown_locales_and_oversized_batches(client, setup)
         ).status_code
         == 422
     )
+
+
+def test_publish_and_undo_newly_added_target_language_clears_production(client, session_factory):
+    project = make_project(client, "New target review", targets=["en"])
+    root = f"/api/projects/{project['id']}"
+    public = client.post(
+        f"{root}/strings",
+        json={"key": "save", "source_text": "Lưu", "translations": {"en": "Save"}},
+    ).json()
+    publish_strings(client, project["id"], [public["id"]])
+
+    # Adding a target language later leaves existing strings without a Translation row for it.
+    assert (
+        client.patch(root, json={"target_languages": ["en", "ja"]}).status_code == 200
+    )
+
+    items_payload = [
+        {
+            "string_id": public["id"],
+            "expected_source_text": "Lưu",
+            "translations": {"ja": "保存"},
+            "scores": {"ja": 90},
+        }
+    ]
+    review = client.post(f"{root}/translate/review", json={"items": items_payload}).json()
+    saved = client.post(
+        f"{root}/translate/save",
+        json={
+            "action": "publish",
+            "items": items_payload,
+            "fingerprint": review["fingerprint"],
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    batch_id = saved.json()["batch_id"]
+
+    activities = client.get(f"{root}/activities", params={"batch_id": batch_id}).json()["items"]
+    assert len(activities) == 1
+    activity_id = activities[0]["id"]
+
+    with session_factory() as db:
+        row = db.get(Activity, uuid.UUID(activity_id))
+        assert row is not None
+        assert row.before["published_translations"]["ja"] is None
+        assert row.after["published_translations"]["ja"] == "保存"
+
+    detail = client.get(f"{root}/activities/{activity_id}")
+    assert detail.status_code == 200, detail.text
+    assert any(
+        change["scope"] == "published"
+        and change["kind"] == "translation"
+        and change["locale"] == "ja"
+        and change["before"] is None
+        and change["after"] == "保存"
+        for change in detail.json()["changed"]
+    )
+
+    exported_before = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_before.status_code == 200
+    assert exported_before.json()["ja"]["save"] == "保存"
+    assert exported_before.json()["en"]["save"] == "Save"
+
+    preview = client.get(f"{root}/activities/batch/{batch_id}/revert/preview")
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert preview_body["can_revert"] is True
+    assert preview_body["affects_published"] is True
+    assert len(preview_body["items"]) == 1
+    assert preview_body["items"][0]["affects_published"] is True
+    # PREVIEW_CHANGE_LIMIT caps inline `changes` at 2 (draft translation + published_at);
+    # the 3rd change is the published translation removal.
+    assert preview_body["items"][0]["change_count"] == 3
+    assert len(preview_body["items"][0]["changes"]) == 2
+
+    reverted = client.post(f"{root}/activities/batch/{batch_id}/revert")
+    assert reverted.status_code == 200, reverted.text
+
+    undone = get(client, root, public)
+    assert undone["status"] == "public"
+    assert not undone["has_unpublished_changes"]
+    assert undone["by_locale"]["en"]["published_value"] == "Save"
+    assert undone["by_locale"]["ja"]["value"] == ""
+    assert undone["by_locale"]["ja"]["published_value"] is None
+
+    exported_after = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_after.status_code == 200
+    assert exported_after.json()["ja"]["save"] == ""
+    assert exported_after.json()["en"]["save"] == "Save"
