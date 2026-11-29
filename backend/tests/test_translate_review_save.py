@@ -313,3 +313,145 @@ def test_rejects_duplicates_unknown_locales_and_oversized_batches(client, setup)
         ).status_code
         == 422
     )
+
+
+def test_publish_and_undo_newly_added_target_language_clears_production(client, session_factory):
+    import uuid
+
+    from app.models import Activity
+
+    project = make_project(client, "New target review", targets=["en"])
+    root = f"/api/projects/{project['id']}"
+    public = client.post(
+        f"{root}/strings",
+        json={"key": "save", "source_text": "Lưu", "translations": {"en": "Save"}},
+    ).json()
+    publish_strings(client, project["id"], [public["id"]])
+
+    # Adding a target language later leaves existing strings without a Translation row for it.
+    assert (
+        client.patch(root, json={"target_languages": ["en", "ja"]}).status_code == 200
+    )
+
+    items_payload = [
+        {
+            "string_id": public["id"],
+            "expected_source_text": "Lưu",
+            "translations": {"ja": "保存"},
+            "scores": {"ja": 90},
+        }
+    ]
+    review = client.post(f"{root}/translate/review", json={"items": items_payload}).json()
+    saved = client.post(
+        f"{root}/translate/save",
+        json={
+            "action": "publish",
+            "items": items_payload,
+            "fingerprint": review["fingerprint"],
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    batch_id = saved.json()["batch_id"]
+
+    activities = client.get(f"{root}/activities", params={"batch_id": batch_id}).json()["items"]
+    assert len(activities) == 1
+    activity_id = activities[0]["id"]
+
+    with session_factory() as db:
+        row = db.get(Activity, uuid.UUID(activity_id))
+        assert row is not None
+        assert row.before["published_translations"]["ja"] is None
+        assert row.after["published_translations"]["ja"] == "保存"
+
+    detail = client.get(f"{root}/activities/{activity_id}")
+    assert detail.status_code == 200, detail.text
+    assert any(
+        change["scope"] == "published"
+        and change["kind"] == "translation"
+        and change["locale"] == "ja"
+        and change["before"] is None
+        and change["after"] == "保存"
+        for change in detail.json()["changed"]
+    )
+
+    exported_before = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_before.status_code == 200
+    assert exported_before.json()["ja"]["save"] == "保存"
+    assert exported_before.json()["en"]["save"] == "Save"
+
+    reverted = client.post(f"{root}/activities/batch/{batch_id}/revert")
+    assert reverted.status_code == 200, reverted.text
+
+    undone = get(client, root, public)
+    assert undone["status"] == "public"
+    assert not undone["has_unpublished_changes"]
+    assert undone["by_locale"]["en"]["published_value"] == "Save"
+    assert undone["by_locale"]["ja"]["value"] == ""
+    assert undone["by_locale"]["ja"]["published_value"] is None
+
+    exported_after = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_after.status_code == 200
+    assert exported_after.json()["ja"]["save"] == ""
+    assert exported_after.json()["en"]["save"] == "Save"
+
+
+def test_single_string_publish_and_undo_newly_added_target_language(client, session_factory):
+    import uuid
+
+    from app.models import Activity
+
+    project = make_project(client, "New target patch", targets=["en"])
+    root = f"/api/projects/{project['id']}"
+    public = client.post(
+        f"{root}/strings",
+        json={"key": "save", "source_text": "Lưu", "translations": {"en": "Save"}},
+    ).json()
+    publish_strings(client, project["id"], [public["id"]])
+
+    assert (
+        client.patch(root, json={"target_languages": ["en", "ko"]}).status_code == 200
+    )
+
+    patched = client.patch(
+        f"{root}/strings/{public['id']}",
+        json={"translations": {"ko": "저장"}, "status": "public"},
+    )
+    assert patched.status_code == 200, patched.text
+
+    activities = client.get(f"{root}/strings/{public['id']}/activities").json()["items"]
+    latest = activities[0]
+    assert latest["event_type"] == "string.saved_and_published"
+
+    with session_factory() as db:
+        row = db.get(Activity, uuid.UUID(latest["id"]))
+        assert row is not None
+        assert row.before["published_translations"]["ko"] is None
+        assert row.after["published_translations"]["ko"] == "저장"
+
+    detail = client.get(f"{root}/activities/{latest['id']}")
+    assert detail.status_code == 200, detail.text
+    assert any(
+        change["scope"] == "published"
+        and change["kind"] == "translation"
+        and change["locale"] == "ko"
+        and change["before"] is None
+        and change["after"] == "저장"
+        for change in detail.json()["changed"]
+    )
+
+    exported_before = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_before.json()["ko"]["save"] == "저장"
+
+    reverted = client.post(f"{root}/activities/{latest['id']}/revert")
+    assert reverted.status_code == 200, reverted.text
+
+    undone = get(client, root, public)
+    assert undone["status"] == "public"
+    assert not undone["has_unpublished_changes"]
+    assert undone["by_locale"]["en"]["published_value"] == "Save"
+    assert undone["by_locale"]["ko"]["value"] == ""
+    assert undone["by_locale"]["ko"]["published_value"] is None
+
+    exported_after = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_after.json()["ko"]["save"] == ""
+    assert exported_after.json()["en"]["save"] == "Save"

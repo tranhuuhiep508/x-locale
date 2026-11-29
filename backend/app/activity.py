@@ -306,7 +306,7 @@ def _published_translation_maps(
 
     for obj in index.new_by_string.get(string_id, ()):
         after[obj.locale] = obj.published_value
-        before.setdefault(obj.locale, None)
+        before[obj.locale] = None  # A loaded collection can already contain this unflushed row.
 
     for obj in index.dirty_by_string.get(string_id, ()):
         after[obj.locale] = obj.published_value
