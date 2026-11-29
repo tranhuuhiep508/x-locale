@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { QaIssue, TranslateJobProgress, TranslateProposalItem } from '@/lib/api/types'
@@ -261,7 +262,9 @@ function pagedReview(initial: {
   reviewing?: boolean
   progress?: TranslateJobProgress
   onRetryQueue?: () => void
+  onRender?: () => void
 } = {}) {
+  const { onRender, ...rest } = initial
   const onPageChange = vi.fn()
   const props = {
     open: true,
@@ -271,7 +274,7 @@ function pagedReview(initial: {
     generated: false,
     reviewing: false,
     error: null,
-    loadedItems: initial.items ?? memoryItems,
+    loadedItems: rest.items ?? memoryItems,
     items: memoryItems,
     page: 1,
     pageSize: 50,
@@ -281,13 +284,20 @@ function pagedReview(initial: {
     onTranslate: vi.fn(),
     onSaveDraft: vi.fn(),
     onReviewPublish: vi.fn(),
-    ...initial,
+    ...rest,
   }
-  const view = (next: Partial<typeof props> = {}) => (
-    <TooltipProvider>
-      <TranslateReviewDialog {...props} {...next} />
-    </TooltipProvider>
-  )
+  const view = (next: Partial<typeof props> = {}) => {
+    const dialog = <TranslateReviewDialog {...props} {...next} />
+    return (
+      <TooltipProvider>
+        {onRender ? (
+          <Profiler id="translate-review" onRender={() => onRender()}>
+            {dialog}
+          </Profiler>
+        ) : dialog}
+      </TooltipProvider>
+    )
+  }
   const rendered = render(view())
   return {
     onPageChange,
@@ -424,12 +434,23 @@ it('syncs newly generated locales into drafts on the same commit as generated=tr
   const generatedItems: TranslateProposalItem[] = [
     { string_id: 'a', key: 'greeting', source_text: 'Xin chào', status: 'draft', translations: { en: '', ja: 'こんにちは' } },
   ]
-  const { rerender } = pagedReview({ items: loaded, onRetryQueue: vi.fn() })
+  const commitsWithGenerated: Array<{ jaValue: string | null; retryDisabled: boolean }> = []
+  const { rerender } = pagedReview({
+    items: loaded,
+    onRetryQueue: vi.fn(),
+    onRender: () => {
+      if (!screen.queryByRole('button', { name: 'Translate again' })) return
+      const ja = screen.queryByRole<HTMLTextAreaElement>('textbox', { name: 'ja' })
+      const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'Retry' })
+      commitsWithGenerated.push({ jaValue: ja?.value ?? null, retryDisabled: retry.disabled })
+    },
+  })
   expect(screen.queryByRole('textbox', { name: 'ja' })).toBeNull()
 
   rerender({ items: generatedItems, generated: true })
-  expect(screen.getByRole('button', { name: 'Translate again' })).toBeTruthy()
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'ja' }).value).toBe('こんにちは')
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Retry' }).disabled).toBe(true)
+  expect(commitsWithGenerated.length).toBeGreaterThan(0)
+  expect(commitsWithGenerated).toEqual(
+    commitsWithGenerated.map(() => ({ jaValue: 'こんにちは', retryDisabled: true })),
+  )
 })
 
