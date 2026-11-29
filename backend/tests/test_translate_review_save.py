@@ -1,7 +1,10 @@
 """AI review: save reviewed rows as draft, or publish exactly the reviewed strings."""
 
+import uuid
+
 import pytest
 
+from app.models import Activity
 from tests.helpers import make_project, publish_strings
 
 
@@ -316,10 +319,6 @@ def test_rejects_duplicates_unknown_locales_and_oversized_batches(client, setup)
 
 
 def test_publish_and_undo_newly_added_target_language_clears_production(client, session_factory):
-    import uuid
-
-    from app.models import Activity
-
     project = make_project(client, "New target review", targets=["en"])
     root = f"/api/projects/{project['id']}"
     public = client.post(
@@ -396,10 +395,6 @@ def test_publish_and_undo_newly_added_target_language_clears_production(client, 
 
 
 def test_single_string_publish_and_undo_newly_added_target_language(client, session_factory):
-    import uuid
-
-    from app.models import Activity
-
     project = make_project(client, "New target patch", targets=["en"])
     root = f"/api/projects/{project['id']}"
     public = client.post(
@@ -440,6 +435,7 @@ def test_single_string_publish_and_undo_newly_added_target_language(client, sess
     )
 
     exported_before = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_before.status_code == 200
     assert exported_before.json()["ko"]["save"] == "저장"
 
     reverted = client.post(f"{root}/activities/{latest['id']}/revert")
@@ -453,5 +449,6 @@ def test_single_string_publish_and_undo_newly_added_target_language(client, sess
     assert undone["by_locale"]["ko"]["published_value"] is None
 
     exported_after = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_after.status_code == 200
     assert exported_after.json()["ko"]["save"] == ""
     assert exported_after.json()["en"]["save"] == "Save"
