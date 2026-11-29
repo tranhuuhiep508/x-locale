@@ -260,6 +260,7 @@ function pagedReview(initial: {
   items?: TranslateProposalItem[]
   reviewing?: boolean
   progress?: TranslateJobProgress
+  onRetryQueue?: () => void
 } = {}) {
   const onPageChange = vi.fn()
   const props = {
@@ -414,5 +415,21 @@ it('displays confidence score after translating and removes it upon manual edit'
   const textarea = screen.getByLabelText('en')
   fireEvent.change(textarea, { target: { value: 'Hi there' } })
   expect(screen.queryByLabelText(/Model estimate/)).toBeNull()
+})
+
+it('syncs newly generated locales into drafts on the same commit as generated=true', () => {
+  const loaded: TranslateProposalItem[] = [
+    { string_id: 'a', key: 'greeting', source_text: 'Xin chào', status: 'draft', translations: { en: '' } },
+  ]
+  const generatedItems: TranslateProposalItem[] = [
+    { string_id: 'a', key: 'greeting', source_text: 'Xin chào', status: 'draft', translations: { en: '', ja: 'こんにちは' } },
+  ]
+  const { rerender } = pagedReview({ items: loaded, onRetryQueue: vi.fn() })
+  expect(screen.queryByRole('textbox', { name: 'ja' })).toBeNull()
+
+  rerender({ items: generatedItems, generated: true })
+  expect(screen.getByRole('button', { name: 'Translate again' })).toBeTruthy()
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'ja' }).value).toBe('こんにちは')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Retry' }).disabled).toBe(true)
 })
 

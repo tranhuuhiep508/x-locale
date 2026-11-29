@@ -363,6 +363,7 @@ export function TranslateReviewDialog({
   const [drafts, setDrafts] = useState<Record<string, TranslateProposalItem>>(() =>
     draftsFromItems(items),
   )
+  const [prevItems, setPrevItems] = useState(items)
   const [memoryUndo, setMemoryUndo] = useState<Record<string, TranslateProposalItem> | null>(null)
   const [confirmLeaving, setConfirmLeaving] = useState(false)
   const [cellOriginals, setCellOriginals] = useState<Record<string, TranslateProposalItem>>({})
@@ -382,22 +383,23 @@ export function TranslateReviewDialog({
     if (open && (savedBatch || noChanges)) titleRef.current?.focus({ preventScroll: true })
   }, [open, savedBatch, noChanges])
 
-  useEffect(() => {
+  if (items !== prevItems) {
+    setPrevItems(items)
     setDrafts(draftsFromItems(items))
     setMemoryUndo(null)
     // Generation refreshes items; keep restore values for unchanged selected cells.
-    setCellOriginals((prev) =>
+    setCellOriginals(
       Object.fromEntries(
         items.flatMap((item) =>
           (item.memory_selected ?? []).flatMap((locale) => {
             const id = qaId(item.string_id, locale)
-            const original = prev[id]
+            const original = cellOriginals[id]
             return original?.source_text === item.source_text ? [[id, original]] : []
           }),
         ),
       ),
     )
-  }, [items])
+  }
 
   const draftList = items.flatMap((item) => {
     const draft = drafts[item.string_id]
