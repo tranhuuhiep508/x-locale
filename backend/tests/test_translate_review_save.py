@@ -378,6 +378,18 @@ def test_publish_and_undo_newly_added_target_language_clears_production(client, 
     assert exported_before.json()["ja"]["save"] == "保存"
     assert exported_before.json()["en"]["save"] == "Save"
 
+    preview = client.get(f"{root}/activities/batch/{batch_id}/revert/preview")
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert preview_body["can_revert"] is True
+    assert preview_body["affects_published"] is True
+    assert len(preview_body["items"]) == 1
+    assert preview_body["items"][0]["affects_published"] is True
+    # PREVIEW_CHANGE_LIMIT caps inline `changes` at 2 (draft translation + published_at);
+    # the 3rd change is the published translation removal.
+    assert preview_body["items"][0]["change_count"] == 3
+    assert len(preview_body["items"][0]["changes"]) == 2
+
     reverted = client.post(f"{root}/activities/batch/{batch_id}/revert")
     assert reverted.status_code == 200, reverted.text
 
@@ -437,6 +449,16 @@ def test_single_string_publish_and_undo_newly_added_target_language(client, sess
     exported_before = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
     assert exported_before.status_code == 200
     assert exported_before.json()["ko"]["save"] == "저장"
+
+    preview = client.get(f"{root}/activities/{latest['id']}/revert/preview")
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert preview_body["can_revert"] is True
+    assert preview_body["affects_published"] is True
+    assert len(preview_body["items"]) == 1
+    assert preview_body["items"][0]["affects_published"] is True
+    assert preview_body["items"][0]["change_count"] == 3
+    assert len(preview_body["items"][0]["changes"]) == 2
 
     reverted = client.post(f"{root}/activities/{latest['id']}/revert")
     assert reverted.status_code == 200, reverted.text
