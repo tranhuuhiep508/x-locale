@@ -584,3 +584,72 @@ def test_history_preview_resolves_deleted_module_and_tag(client):
     assert client.post(f"{root}/strings/{sid}/activities/{version}/restore").status_code == 200
     live = client.get(f"{root}/strings/{sid}").json()
     assert live["module_id"] is None and live["tags"] == []
+
+
+def test_single_string_publish_and_undo_newly_added_target_language(client, session_factory):
+    project = make_project(client, "New target patch", targets=["en"])
+    root = f"/api/projects/{project['id']}"
+    public = client.post(
+        f"{root}/strings",
+        json={"key": "save", "source_text": "Lưu", "translations": {"en": "Save"}},
+    ).json()
+    publish_strings(client, project["id"], [public["id"]])
+
+    assert client.patch(root, json={"target_languages": ["en", "ko"]}).status_code == 200
+
+    patched = client.patch(
+        f"{root}/strings/{public['id']}",
+        json={"translations": {"ko": "저장"}, "status": "public"},
+    )
+    assert patched.status_code == 200, patched.text
+
+    activities = client.get(f"{root}/strings/{public['id']}/activities").json()["items"]
+    latest = activities[0]
+    assert latest["event_type"] == "string.saved_and_published"
+
+    with session_factory() as db:
+        row = db.get(Activity, uuid.UUID(latest["id"]))
+        assert row is not None
+        assert row.before["published_translations"]["ko"] is None
+        assert row.after["published_translations"]["ko"] == "저장"
+
+    detail = client.get(f"{root}/activities/{latest['id']}")
+    assert detail.status_code == 200, detail.text
+    assert any(
+        change["scope"] == "published"
+        and change["kind"] == "translation"
+        and change["locale"] == "ko"
+        and change["before"] is None
+        and change["after"] == "저장"
+        for change in detail.json()["changed"]
+    )
+
+    exported_before = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_before.status_code == 200
+    assert exported_before.json()["ko"]["save"] == "저장"
+
+    preview = client.get(f"{root}/activities/{latest['id']}/revert/preview")
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert preview_body["can_revert"] is True
+    assert preview_body["affects_published"] is True
+    assert len(preview_body["items"]) == 1
+    assert preview_body["items"][0]["affects_published"] is True
+    assert preview_body["items"][0]["change_count"] == 3
+    assert len(preview_body["items"][0]["changes"]) == 2
+
+    reverted = client.post(f"{root}/activities/{latest['id']}/revert")
+    assert reverted.status_code == 200, reverted.text
+
+    undone = client.get(f"{root}/strings/{public['id']}").json()
+    by_locale = {t["locale"]: t for t in undone["translations"]}
+    assert undone["status"] == "public"
+    assert not undone["has_unpublished_changes"]
+    assert by_locale["en"]["published_value"] == "Save"
+    assert by_locale["ko"]["value"] == ""
+    assert by_locale["ko"]["published_value"] is None
+
+    exported_after = client.get(f"{root}/export", params={"stage": "public", "layout": "flat"})
+    assert exported_after.status_code == 200
+    assert exported_after.json()["ko"]["save"] == ""
+    assert exported_after.json()["en"]["save"] == "Save"
