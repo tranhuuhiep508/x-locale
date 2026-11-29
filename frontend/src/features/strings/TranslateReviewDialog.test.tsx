@@ -1,4 +1,4 @@
-import { Profiler } from 'react'
+import { Profiler, StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { QaIssue, TranslateJobProgress, TranslateProposalItem } from '@/lib/api/types'
@@ -263,8 +263,9 @@ function pagedReview(initial: {
   progress?: TranslateJobProgress
   onRetryQueue?: () => void
   onRender?: () => void
+  strict?: boolean
 } = {}) {
-  const { onRender, ...rest } = initial
+  const { onRender, strict, ...rest } = initial
   const onPageChange = vi.fn()
   const props = {
     open: true,
@@ -288,7 +289,7 @@ function pagedReview(initial: {
   }
   const view = (next: Partial<typeof props> = {}) => {
     const dialog = <TranslateReviewDialog {...props} {...next} />
-    return (
+    const wrapped = (
       <TooltipProvider>
         {onRender ? (
           <Profiler id="translate-review" onRender={() => onRender()}>
@@ -297,6 +298,7 @@ function pagedReview(initial: {
         ) : dialog}
       </TooltipProvider>
     )
+    return strict ? <StrictMode>{wrapped}</StrictMode> : wrapped
   }
   const rendered = render(view())
   return {
@@ -438,6 +440,7 @@ it('syncs newly generated locales into drafts on the same commit as generated=tr
   const { rerender } = pagedReview({
     items: loaded,
     onRetryQueue: vi.fn(),
+    strict: true,
     onRender: () => {
       if (!screen.queryByRole('button', { name: 'Translate again' })) return
       const ja = screen.queryByRole<HTMLTextAreaElement>('textbox', { name: 'ja' })
