@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import Field, PositiveInt, TypeAdapter
@@ -20,6 +21,29 @@ def _secure_signing_secret(value: str) -> bool:
         "change-me",
         "REPLACE_WITH_A_LONG_RANDOM_SIGNING_SECRET",
     }
+
+
+def normalize_origin(value: str) -> str | None:
+    raw = value.strip()
+    if not raw or raw == "*" or raw.lower() == "null":
+        return None
+    try:
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"}:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    host = f"[{hostname.lower()}]" if ":" in hostname else hostname.lower()
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
 
 
 class _AWSSettingsSource(AWSSecretsManagerSettingsSource):
@@ -146,7 +170,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        origins: list[str] = []
+        for raw in self.cors_origins.split(","):
+            entry = raw.strip()
+            if not entry:
+                continue
+            normalized = normalize_origin(entry)
+            origins.append(normalized if normalized is not None else entry)
+        return list(dict.fromkeys(origins))
 
     @property
     def static_directory(self) -> Path | None:
@@ -171,7 +202,7 @@ class Settings(BaseSettings):
         return self.oidc_redirect_url.strip().lower().startswith("https://")
 
     def validate_for_runtime(self) -> None:
-        """Refuse production-like boot with known-insecure defaults."""
+        """Refuse boot with unsafe CORS settings or insecure production-like defaults."""
         if any(origin == "*" or origin.lower() == "null" for origin in self.cors_origin_list):
             raise RuntimeError(
                 "CORS_ORIGINS must not contain '*' or 'null' when credentialed requests are enabled"

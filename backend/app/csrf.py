@@ -2,41 +2,16 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.auth import SESSION_COOKIE
-from app.config import settings
+from app.config import normalize_origin, settings
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 CSRF_FORBIDDEN_DETAIL = "Cross-origin request blocked"
-
-
-def _normalize_origin(value: str) -> str | None:
-    raw = value.strip()
-    if not raw or raw == "*" or raw.lower() == "null":
-        return None
-    try:
-        parsed = urlsplit(raw)
-        scheme = parsed.scheme.lower()
-        if scheme not in {"http", "https"}:
-            return None
-        if parsed.username is not None or parsed.password is not None:
-            return None
-        hostname = parsed.hostname
-        if not hostname:
-            return None
-        port = parsed.port
-    except ValueError:
-        return None
-    host = f"[{hostname.lower()}]" if ":" in hostname else hostname.lower()
-    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
-        return f"{scheme}://{host}"
-    return f"{scheme}://{host}:{port}"
 
 
 def _request_origin(scope: Scope, headers: Headers) -> str | None:
@@ -51,13 +26,13 @@ def _request_origin(scope: Scope, headers: Headers) -> str | None:
             host = f"{server_host}:{server_port}" if server_port else server_host
     if not host:
         return None
-    return _normalize_origin(f"{scheme}://{host}")
+    return normalize_origin(f"{scheme}://{host}")
 
 
 def _allowed_cors_origins() -> set[str]:
     origins: set[str] = set()
     for raw in settings.cors_origin_list:
-        normalized = _normalize_origin(raw)
+        normalized = normalize_origin(raw)
         if normalized is not None:
             origins.add(normalized)
     return origins
@@ -69,7 +44,7 @@ def _allowed_same_origins(scope: Scope, headers: Headers) -> set[str]:
     if request_origin is not None:
         origins.add(request_origin)
     if settings.oidc_configured:
-        oidc_origin = _normalize_origin(settings.oidc_redirect_url)
+        oidc_origin = normalize_origin(settings.oidc_redirect_url)
         if oidc_origin is not None:
             origins.add(oidc_origin)
     return origins
@@ -83,12 +58,12 @@ def _is_allowed_csrf_request(scope: Scope, headers: Headers) -> bool:
     if sec_fetch_site:
         if sec_fetch_site in {"same-origin", "none"}:
             return True
-        return bool(origin) and _normalize_origin(origin) in _allowed_cors_origins()
+        return bool(origin) and normalize_origin(origin) in _allowed_cors_origins()
 
     if origin:
-        return _normalize_origin(origin) in _allowed_same_origins(scope, headers)
+        return normalize_origin(origin) in _allowed_same_origins(scope, headers)
     if referer:
-        return _normalize_origin(referer) in _allowed_same_origins(scope, headers)
+        return normalize_origin(referer) in _allowed_same_origins(scope, headers)
     return True
 
 

@@ -318,6 +318,16 @@ def test_runtime_accepts_non_wildcard_cors_origins(cors_origins):
     ).validate_for_runtime()
 
 
+def test_cors_origin_list_normalizes_and_deduplicates():
+    loaded = Settings(
+        x_locale_secret="prod-test-secret-value-at-least-32-bytes",
+        auth_dev_bypass=False,
+        cors_origins="https://UI.Example.com:443/, https://ui.example.com, http://LOCALHOST:5173/",
+        _env_file=None,
+    )
+    assert loaded.cors_origin_list == ["https://ui.example.com", "http://localhost:5173"]
+
+
 def _setup_csrf_fixture(client, monkeypatch):
     from app.config import settings
 
@@ -637,9 +647,10 @@ def test_cors_and_csrf_middleware_integration_and_boot_refusal(monkeypatch):
     monkeypatch.setattr(settings, "cors_origins", "")
 
     # Boot app.main in an isolated subprocess with CORS_ORIGINS set at import time
-    # so CORSMiddleware and SameOriginCsrfMiddleware are both mounted in production order.
+    # (including trailing slash, uppercase host, and default port) so CORSMiddleware
+    # and SameOriginCsrfMiddleware both see the normalized origin in production order.
     env = os.environ.copy()
-    env["CORS_ORIGINS"] = "https://ui.example.com"
+    env["CORS_ORIGINS"] = "https://UI.Example.com:443/"
     env["AUTH_DEV_BYPASS"] = "false"
     env["X_LOCALE_SECRET"] = "prod-test-secret-value-at-least-32-bytes"
     script = """
