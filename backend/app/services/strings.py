@@ -49,6 +49,7 @@ PUBLISH_FINGERPRINT_MISMATCH = "publish_fingerprint_mismatch"
 PUBLISH_FINGERPRINT_REQUIRED = "publish_fingerprint_required"
 PUBLISHED_KEY_CONFLICT = "published_key_conflict"
 # Distinct from the import lock so a publication waits instead of failing busy.
+# Canonical string write lock hierarchy: lock_publication -> projects FOR SHARE -> lock_strings.
 _PUBLISH_LOCK_NAMESPACE = 0x584C5042
 _PUBLICATION_BATCH_ACTIONS = frozenset(
     {"publish", "unpublish", "delete", "discard_delete", "discard_changes", "restore"}
@@ -1139,11 +1140,13 @@ def update_string(
 ) -> StringOut:
     from app.services.write_transactions import run_write
 
+    project_id = project.id
+
     def write() -> None:
         _update_string(db, project, string_id, payload)
 
-    run_write(db, project.id, "update_string", write)
-    return serialize_string(get_string(db, project.id, string_id))
+    run_write(db, project_id, "update_string", write)
+    return serialize_string(get_string(db, project_id, string_id))
 
 
 def _update_string(
@@ -1151,10 +1154,12 @@ def _update_string(
     project: Project,
     string_id: uuid.UUID,
     payload: StringUpdate,
+    *,
+    refresh_project: bool = True,
 ) -> None:
     if payload.status in {TranslationStatus.public, TranslationStatus.draft}:
         lock_publication(db, project.id)
-    if payload.status == TranslationStatus.public:
+    if refresh_project:
         db.refresh(project, with_for_update={"read": True})
     validate_locales(project, payload.translations)
     entry = _locked_editor_entry(db, project.id, string_id)
@@ -1202,11 +1207,13 @@ def upsert_translation(
 ) -> StringOut:
     from app.services.write_transactions import run_write
 
+    project_id = project.id
     locale = require_locale_code(locale)
-    validate_locales(project, [locale])
 
     def write() -> None:
-        entry = _locked_editor_entry(db, project.id, string_id)
+        db.refresh(project, with_for_update={"read": True})
+        validate_locales(project, [locale])
+        entry = _locked_editor_entry(db, project_id, string_id)
         if "expected" in payload.model_fields_set:
             if payload.expected is None:
                 raise HTTPException(422, detail="Expected translation must be a string")
@@ -1219,8 +1226,8 @@ def upsert_translation(
             )
         apply_translation_values(db, entry, {locale: payload.value})
 
-    run_write(db, project.id, "upsert_translation", write)
-    return serialize_string(get_string(db, project.id, string_id))
+    run_write(db, project_id, "upsert_translation", write)
+    return serialize_string(get_string(db, project_id, string_id))
 
 
 def delete_string(db: Session, project: Project, string_id: uuid.UUID) -> None:
@@ -1229,14 +1236,11 @@ def delete_string(db: Session, project: Project, string_id: uuid.UUID) -> None:
     project_id = project.id
 
     def write() -> None:
-        # Serialize with publication, then lock and refresh the target string.
+        # Serialize with publication and project settings, then lock and refresh the target string.
         lock_publication(db, project_id)
-        if not lock_strings(db, project_id, [string_id]):
-            raise HTTPException(status_code=404, detail="String not found")
-        entries = load_string_entries(db, project_id, [string_id], refresh=True)
-        if not entries:
-            raise HTTPException(status_code=404, detail="String not found")
-        queue_or_soft_delete(entries[0])
+        db.refresh(project, with_for_update={"read": True})
+        entry = _locked_editor_entry(db, project_id, string_id)
+        queue_or_soft_delete(entry)
 
     run_write(db, project_id, "delete_string", write)
 

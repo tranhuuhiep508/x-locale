@@ -164,6 +164,7 @@ def _apply_proposal(
         project,
         proposal.string_id,
         StringUpdate(**proposal.values.model_dump(exclude_unset=True)),
+        refresh_project=False,
     )
     # `entry` is the same session object _update_string just refreshed and wrote.
     return entry if entry is not None else strings.get_string(db, project.id, proposal.string_id)

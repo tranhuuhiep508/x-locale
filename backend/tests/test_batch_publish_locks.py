@@ -19,6 +19,8 @@ from app.schemas import (
     EditorUpdateProposal,
     EditorUpdateValues,
     StringCreate,
+    StringUpdate,
+    TranslationUpdate,
 )
 from app.services import string_editor as string_editor_service
 from app.services import strings as strings_service
@@ -230,15 +232,16 @@ def test_create_string_public_locks_publication_before_project_share(
 
     editor_holding = Event()
     release_editor = Event()
-    real_preview_helper = string_editor_service._preview
+    editor_pids: list[int] = []
 
-    def pause_editor_after_pub_lock(db, proj, proposal, *, locked=False, entry=None):
-        if locked and not editor_holding.is_set():
+    def pause_editor_after_pub_lock(db, lock_pid):
+        real_lock_pub(db, lock_pid)
+        if not editor_holding.is_set():
+            editor_pids.append(db.scalar(text("SELECT pg_backend_pid()")))
             editor_holding.set()
             assert release_editor.wait(5)
-        return real_preview_helper(db, proj, proposal, locked=locked, entry=entry)
 
-    monkeypatch.setattr(string_editor_service, "_preview", pause_editor_after_pub_lock)
+    monkeypatch.setattr(strings_service, "lock_publication", pause_editor_after_pub_lock)
     with ThreadPoolExecutor(max_workers=3) as pool:
         editor_fut = pool.submit(
             client.post,
@@ -261,7 +264,7 @@ def test_create_string_public_locks_publication_before_project_share(
                 json={"key": "concurrent_pub", "source_text": "Lưu", "status": "public"},
             )
             patch_fut = pool.submit(client.patch, root, json={"name": "Renamed Under Contention"})
-            time.sleep(0.15)
+            assert _wait_for_blocking_pid(session_factory, editor_pids[0])
         finally:
             release_editor.set()
         assert editor_fut.result(timeout=10).status_code == 200
@@ -351,10 +354,12 @@ def test_delete_string_locks_row_before_snapshot_on_concurrent_edit(
 
     editor_locked = Event()
     release_editor = Event()
+    blocker_pids: list[int] = []
     real_apply = strings_service.apply_translation_values
 
     def pause_after_editor_lock(db, entry, translations, scores=None):
         if entry.key == "k1" and not editor_locked.is_set():
+            blocker_pids.append(db.scalar(text("SELECT pg_backend_pid()")))
             editor_locked.set()
             assert release_editor.wait(5)
         return real_apply(db, entry, translations, scores)
@@ -369,7 +374,7 @@ def test_delete_string_locks_row_before_snapshot_on_concurrent_edit(
         try:
             assert editor_locked.wait(5)
             delete_fut = pool.submit(client.delete, f"{root}/strings/{s1['id']}")
-            time.sleep(0.15)
+            assert _wait_for_blocking_pid(session_factory, blocker_pids[0])
         finally:
             release_editor.set()
         assert editor_fut.result(timeout=10).status_code == 200
@@ -595,10 +600,12 @@ def test_concurrent_batch_and_editor_writes_preserve_snapshots_without_deadlock(
 
     editor_locked = Event()
     release_editor = Event()
+    blocker_pids: list[int] = []
     real_apply = strings_service.apply_translation_values
 
     def pause_after_editor_lock(db, entry, translations, scores=None):
         if entry.key == "k1" and not editor_locked.is_set():
+            blocker_pids.append(db.scalar(text("SELECT pg_backend_pid()")))
             editor_locked.set()
             assert release_editor.wait(5)
         return real_apply(db, entry, translations, scores)
@@ -621,7 +628,7 @@ def test_concurrent_batch_and_editor_writes_preserve_snapshots_without_deadlock(
                     "payload": {"module_id": mod["id"]},
                 },
             )
-            time.sleep(0.15)
+            assert _wait_for_blocking_pid(session_factory, blocker_pids[0])
         finally:
             release_editor.set()
         assert editor_fut.result(timeout=10).status_code == 200
@@ -794,3 +801,89 @@ def test_update_string_unpublish_waits_for_publication_lock(session_client, sess
         assert res.status_code == 200, res.text
         assert res.json()["status"] == "draft"
         assert blocked, "PATCH /strings/{id} status=draft did not wait on lock_publication"
+
+
+@pytest.mark.parametrize("operation", ["delete_string", "update_string", "upsert_translation"])
+def test_single_string_writes_lock_project_share_before_lock_strings(
+    client, session_factory, monkeypatch, operation
+):
+    project = make_project(client, f"Single Write Lock Order {operation}")
+    pid = project["id"]
+    project_id = uuid.UUID(pid)
+    row = _create_string(client, pid, "k1", source="Lưu")
+    sid = uuid.UUID(row["id"])
+
+    events: list[str] = []
+    real_lock_pub = strings_service.lock_publication
+    real_lock_strings = strings_service.lock_strings
+
+    def spy_lock_pub(db, lock_pid):
+        events.append("lock_publication")
+        return real_lock_pub(db, lock_pid)
+
+    def spy_lock_strings(db, lock_pid, ids):
+        events.append("lock_strings")
+        return real_lock_strings(db, lock_pid, ids)
+
+    with session_factory() as db:
+        proj_row = db.get(Project, project_id)
+        real_refresh = db.refresh
+
+        def spy_refresh(instance, *args, **kwargs):
+            if instance is proj_row and kwargs.get("with_for_update") == {"read": True}:
+                events.append("project_for_share")
+            return real_refresh(instance, *args, **kwargs)
+
+        monkeypatch.setattr(strings_service, "lock_publication", spy_lock_pub)
+        monkeypatch.setattr(strings_service, "lock_strings", spy_lock_strings)
+        monkeypatch.setattr(db, "refresh", spy_refresh)
+
+        if operation == "delete_string":
+            strings_service.delete_string(db, proj_row, sid)
+            assert events == ["lock_publication", "project_for_share", "lock_strings"]
+        elif operation == "update_string":
+            strings_service.update_string(db, proj_row, sid, StringUpdate(source_text="Mới"))
+            assert events == ["project_for_share", "lock_strings"]
+        else:
+            strings_service.upsert_translation(
+                db, proj_row, sid, "en", TranslationUpdate(value="New")
+            )
+            assert events == ["project_for_share", "lock_strings"]
+
+
+@pytest.mark.parametrize("operation", ["delete_string", "update_string", "upsert_translation"])
+def test_single_string_writes_wait_for_project_update_before_locking_strings(
+    session_client, session_factory, operation
+):
+    client = session_client
+    project = make_project(client, f"Single Write Wait Project {operation}")
+    pid = project["id"]
+    project_id = uuid.UUID(pid)
+    root = f"/api/projects/{pid}"
+    row = _create_string(client, pid, "k1", source="Lưu")
+
+    with session_factory() as locker, ThreadPoolExecutor(max_workers=1) as pool:
+        locker.query(Project).filter(Project.id == project_id).with_for_update().one()
+        blocker_pid = locker.scalar(text("SELECT pg_backend_pid()"))
+
+        if operation == "delete_string":
+            fut = pool.submit(client.delete, f"{root}/strings/{row['id']}")
+        elif operation == "update_string":
+            fut = pool.submit(
+                client.patch, f"{root}/strings/{row['id']}", json={"source_text": "Mới"}
+            )
+        else:
+            fut = pool.submit(
+                client.put,
+                f"{root}/strings/{row['id']}/translations/en",
+                json={"value": "New"},
+            )
+
+        try:
+            blocked = _wait_for_blocking_pid(session_factory, blocker_pid, timeout=1.5)
+        finally:
+            locker.rollback()
+
+        res = fut.result(timeout=10)
+        assert res.status_code in (200, 204), res.text
+        assert blocked, f"{operation} did not wait on Project FOR UPDATE before locking strings"
