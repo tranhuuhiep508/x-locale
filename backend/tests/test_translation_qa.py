@@ -8,6 +8,7 @@ from app.config import settings
 from app.limits import TEXT_MAX_LENGTH
 from app.services.translation_qa import (
     MAX_BRANCH_CHECKS,
+    MAX_ISSUES,
     MAX_NESTING,
     MAX_WORK_CHARS,
     check_translation,
@@ -617,17 +618,57 @@ def test_distinct_branch_char_budget_emits_single_qa_limit():
 def test_distinct_branch_call_budget_emits_single_qa_limit():
     import time
 
-    count = MAX_BRANCH_CHECKS + 150
-    sel_src = "{g, select, " + " ".join(f"k{i} {{v{i}}}" for i in range(count)) + " other {ok}}"
-    sel_dst = "{g, select, " + " ".join(f"k{i} {{w{i}}}" for i in range(count)) + " other {ok}}"
-    assert len(sel_src) <= TEXT_MAX_LENGTH and len(sel_dst) <= TEXT_MAX_LENGTH
+    # Exactly MAX_BRANCH_CHECKS branches (MAX_BRANCH_CHECKS - 1 keys + other) stays within budget.
+    exact_count = MAX_BRANCH_CHECKS - 1
+    exact_src = "{g, select, " + " ".join(f"k{i} {{v{i}}}" for i in range(exact_count)) + " other {ok}}"
+    exact_dst = "{g, select, " + " ".join(f"k{i} {{w{i}}}" for i in range(exact_count)) + " other {ok}}"
+    assert check_translation(exact_src, exact_dst, "en") == []
+
+    # MAX_BRANCH_CHECKS + 1 branches exceeds the budget.
+    over_src = "{g, select, " + " ".join(f"k{i} {{v{i}}}" for i in range(MAX_BRANCH_CHECKS)) + " other {ok}}"
+    over_dst = "{g, select, " + " ".join(f"k{i} {{w{i}}}" for i in range(MAX_BRANCH_CHECKS)) + " other {ok}}"
+    assert len(over_src) <= TEXT_MAX_LENGTH and len(over_dst) <= TEXT_MAX_LENGTH
     started = time.perf_counter()
-    issues = check_translation(sel_src, sel_dst, "en")
+    issues = check_translation(over_src, over_dst, "en")
     elapsed = time.perf_counter() - started
     assert elapsed < 0.5, elapsed
     assert [issue.code for issue in issues] == ["qa_limit"]
     assert issues[0].severity == "warning"
     assert issues[0].detail == {"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS}
+
+
+def test_many_distinct_placeholders_inside_select_branch_is_checked_quickly():
+    import time
+
+    src = "{g, select, other {" + "".join(f"{{a{i}}}" for i in range(4500)) + "}}"
+    dst = "{g, select, other {" + "".join(f"{{b{i}}}" for i in range(4500)) + "}}"
+    assert len(src) <= TEXT_MAX_LENGTH and len(dst) <= TEXT_MAX_LENGTH
+    started = time.perf_counter()
+    issues = check_translation(src, dst, "en")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, elapsed
+    assert len(issues) == MAX_ISSUES
+
+
+def test_nested_malformed_select_does_not_backtrack_exponentially():
+    import time
+
+    sample = "x" * 28000
+    for _ in range(10):
+        sample = "{a, select, k {" + sample + "} !}"
+    assert len(sample) <= TEXT_MAX_LENGTH
+    started = time.perf_counter()
+    check_translation(sample, sample, "en")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, elapsed
+
+    # Failed outer blocks must not re-count inner placeholders exponentially.
+    nested = "{{name}}"
+    for _ in range(4):
+        nested = "{a, select, k {" + nested + "} !}"
+    issues = check_translation("{{name}}", nested, "en")
+    extra = next(issue for issue in issues if issue.code == "placeholder_extra")
+    assert extra.detail["translation_count"] == 1
 
 
 def _return(text: str):
