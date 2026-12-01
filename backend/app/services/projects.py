@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import delete, func
 from sqlalchemy.orm import Session
 
 from app.auth import generate_api_key, membership_for
@@ -238,8 +238,9 @@ def delete_project(db: Session, project: Project, confirm_slug: str | None) -> N
         raise HTTPException(
             status_code=400, detail="confirm_slug must exactly match the project slug"
         )
+    acquire_import_lock(db, project.id)
     lock_project(db, project.id)
-    db.delete(project)
+    db.execute(delete(Project).where(Project.id == project.id))
     db.commit()
 
 
