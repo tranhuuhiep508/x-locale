@@ -1,9 +1,0 @@
-{
-  "name": "x-locale",
-  "install": "bash .cursor/install.sh",
-  "start": "bash .cursor/start.sh",
-  "ports": [
-    { "name": "backend", "port": 8000 },
-    { "name": "frontend", "port": 5173 }
-  ]
-}
