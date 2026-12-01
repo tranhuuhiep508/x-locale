@@ -1,4 +1,4 @@
-"""Bound upload requests before FastAPI parses multipart bodies."""
+"""Bound import requests (multipart uploads and JSON bodies) before FastAPI parses them."""
 
 from collections.abc import Callable, Coroutine
 from typing import Any
@@ -45,7 +45,7 @@ class LimitedImportRoute(APIRoute):
 
             try:
                 return await original(Request(request.scope, receive=receive))
-            except StarletteHTTPException as exc:
+            except (StarletteHTTPException, MultiPartException) as exc:
                 if exceeded:
                     raise HTTPException(status_code=413, detail=detail) from exc
                 raise

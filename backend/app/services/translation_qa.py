@@ -108,6 +108,8 @@ _PLURAL_PREFIX = "{qa, plural, other {"
 
 MAX_NESTING = 20
 MAX_ISSUES = 50
+MAX_WORK_CHARS = 4 * TEXT_MAX_LENGTH  # 131_072
+MAX_BRANCH_CHECKS = 256
 # Warn when the translation is longer than both twice the source and source+40.
 LENGTH_RATIO = 2
 LENGTH_SLACK = 40
@@ -168,6 +170,26 @@ class _Side:
     limited: str | None = None
 
 
+@dataclass
+class _QaBudget:
+    chars: int = 0
+    branch_checks: int = 0
+    exceeded: bool = False
+
+    def consume_root(self, source_len: int, translation_len: int) -> None:
+        self.chars += source_len + translation_len
+
+    def consume_branch(self, source_len: int, translation_len: int) -> bool:
+        next_chars = self.chars + source_len + translation_len
+        next_checks = self.branch_checks + 1
+        if next_chars > MAX_WORK_CHARS or next_checks > MAX_BRANCH_CHECKS:
+            self.exceeded = True
+            return False
+        self.chars = next_chars
+        self.branch_checks = next_checks
+        return True
+
+
 def check_translation(source: str, translation: str, locale: str) -> list[QaIssue]:
     """Compare one translation to its source. Never raises for bad input."""
     if len(source) > TEXT_MAX_LENGTH or len(translation) > TEXT_MAX_LENGTH:
@@ -199,7 +221,12 @@ def _check(
     *,
     check_length: bool = True,
     in_plural: bool = False,
+    budget: _QaBudget | None = None,
 ) -> list[QaIssue]:
+    is_root = budget is None
+    if budget is None:
+        budget = _QaBudget()
+        budget.consume_root(len(source), len(translation))
     source_shell, source_blocks = _split_branches(source, in_plural=in_plural)
     translation_shell, translation_blocks = _split_branches(translation, in_plural=in_plural)
     src = _examine(source_shell, in_plural=in_plural)
@@ -230,14 +257,19 @@ def _check(
         issues.extend(_other_issues(dst.icu))
         issues.extend(_plural_issues(dst.icu, locale))
     issues.extend(_html_issues(src.markup, dst.markup))
+    if len(issues) >= MAX_ISSUES:
+        return issues[:MAX_ISSUES]
     targets: dict[tuple[str, str], deque[_Block]] = defaultdict(deque)
     for block in translation_blocks:
         targets[block.kind, block.name].append(block)
     for block in source_blocks:
+        if budget.exceeded:
+            break
         matches = targets[block.kind, block.name]
         if not matches:
             continue  # The missing variable is already reported above.
         target = matches.popleft()
+        seen_pairs: set[tuple[str, str]] = set()
         for selector in sorted(block.selectors | target.selectors):
             if (
                 block.kind != "select"
@@ -252,8 +284,21 @@ def _check(
             if translated is None:
                 translated = (0, "")
             offset, text = translated
+            # Omit offset intentionally: duplicate explicit branches with identical text
+            # are checked once (reporting any branch-level offset on the first match).
+            pair = (original[1], text)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            if not budget.consume_branch(len(original[1]), len(text)):
+                break
             for issue in _check(
-                original[1], text, locale, check_length=False, in_plural=block.kind != "select"
+                original[1],
+                text,
+                locale,
+                check_length=False,
+                in_plural=block.kind != "select",
+                budget=budget,
             ):
                 issue = replace(
                     issue,
@@ -262,8 +307,24 @@ def _check(
                 )
                 if issue not in issues:
                     issues.append(issue)
-            if len(issues) >= MAX_ISSUES:
-                return issues
+                    if len(issues) >= MAX_ISSUES:
+                        return issues
+            if budget.exceeded:
+                break
+    if (
+        is_root
+        and budget.exceeded
+        and len(issues) < MAX_ISSUES
+        and not any(issue.code == "qa_limit" for issue in issues)
+    ):
+        issues.append(
+            _issue(
+                "qa_limit",
+                "warning",
+                "QA skipped remaining ICU branch checks because the message exceeded the complexity budget.",
+                detail={"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS},
+            )
+        )
     length = _length_issue(source, translation) if check_length else None
     if length is not None:
         issues.append(length)
@@ -525,7 +586,11 @@ def _shield_span(
                 i = stop
                 continue
             close = _close_at(closes, i, end)
-            if close is not None and not _is_icu_brace(text[i + 1 : close]):
+            if (
+                close is not None
+                and text.find("{{", i + 1, close) < 0
+                and not _is_icu_brace(text[i + 1 : close])
+            ):
                 body = _compact_unquoted(text[i + 1 : close])
                 # {# mục} is an ICU pound fragment, not a placeholder.
                 if body and "#" not in body:
@@ -593,41 +658,42 @@ def _take_complex(
         if close is None:
             return None
         return text[i : close + 1], close + 1
-    buf = [text[i : head.end()]]
     j = head.end()
     offset = _OFFSET.match(text, j)
     if offset and offset.end() <= end:
-        buf.append(text[j : offset.end()])
         j = offset.end()
+    # Validate the entire block structure linearly before recursing so a failed
+    # outer block never re-scans inner spans or mutates tokens/syntax.
+    option_spans: list[tuple[int, int]] = []
+    block_end: int | None = None
     while j < end:
-        nxt = _skip_space(text, j, end)
-        if nxt != j:
-            buf.append(text[j:nxt])
-            j = nxt
+        j = _skip_space(text, j, end)
         if j >= end:
             return None
         if text[j] == "}":
-            buf.append("}")
-            return "".join(buf), j + 1
+            block_end = j + 1
+            break
         sel = _SELECTOR.match(text, j)
         if not sel or sel.end() > end:
             return None
-        buf.append(text[j : sel.end()])
-        j = sel.end()
-        nxt = _skip_space(text, j, end)
-        if nxt != j:
-            buf.append(text[j:nxt])
-            j = nxt
+        j = _skip_space(text, sel.end(), end)
         if j >= end or text[j] != "{":
             return None
         close = _close_at(closes, j, end)
         if close is None:
             return None
-        buf.append("{")
-        buf.append(_shield_span(text, j + 1, close, tokens, syntax, closes))
-        buf.append("}")
+        option_spans.append((j + 1, close))
         j = close + 1
-    return None
+    if block_end is None:
+        return None
+    buf: list[str] = []
+    cursor = i
+    for opt_start, opt_close in option_spans:
+        buf.append(text[cursor:opt_start])
+        buf.append(_shield_span(text, opt_start, opt_close, tokens, syntax, closes))
+        cursor = opt_close
+    buf.append(text[cursor:block_end])
+    return "".join(buf), block_end
 
 
 def _skip_space(text: str, j: int, end: int) -> int:
