@@ -1,0 +1,13 @@
+{
+  "install": "bash .agents/install.sh",
+  "terminals": [
+    {
+      "name": "backend",
+      "command": "bash -c 'case \"${DATABASE_URL:-}\" in postgres://*|postgresql://*|postgresql+*|postgres+*) ;; *) unset DATABASE_URL ;; esac; case \"${TEST_DATABASE_URL:-}\" in postgres://*|postgresql://*|postgresql+*|postgres+*) ;; *) unset TEST_DATABASE_URL ;; esac; cd backend && exec uv run uvicorn app.main:app --log-config app/logging.json --host 0.0.0.0 --port 8000 --reload'"
+    },
+    {
+      "name": "frontend",
+      "command": "npm --prefix frontend run dev -- --host 0.0.0.0 --port 5173"
+    }
+  ]
+}
