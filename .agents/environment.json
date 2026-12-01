@@ -1,0 +1,13 @@
+{
+  "install": "bash .cursor/install.sh && .cursor/with-project-env.sh bash -c 'cd backend && uv run python -m app.cli migrate && uv run python -m app.cli seed-demo'",
+  "terminals": [
+    {
+      "name": "backend",
+      "command": ".cursor/with-project-env.sh bash -c 'cd backend && uv run uvicorn app.main:app --log-config app/logging.json --host 0.0.0.0 --port 8000 --reload'"
+    },
+    {
+      "name": "frontend",
+      "command": "npm --prefix frontend run dev -- --host 0.0.0.0 --port 5173"
+    }
+  ]
+}
