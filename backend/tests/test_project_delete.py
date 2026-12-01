@@ -181,3 +181,53 @@ def test_delete_project_fails_fast_with_409_while_import_lock_is_held(client, se
     resp = _delete_project(client, project["id"], project["slug"])
     assert resp.status_code == 204, resp.text
     assert client.get(f"/api/projects/{project['id']}").status_code == 404
+
+
+def test_delete_project_with_duplicate_keys_across_modules_succeeds(client, session_factory):
+    created = client.post(
+        "/api/projects",
+        json={
+            "name": "Duplicate Keys Doomed",
+            "base_language": "vi",
+            "target_languages": ["en"],
+            "layout": "modular",
+            "allow_duplicate_keys": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    project = created.json()
+    pid = project["id"]
+
+    mod_a = client.post(
+        f"/api/projects/{pid}/modules", json={"slug": "auth", "name": "Auth"}
+    ).json()["id"]
+    mod_b = client.post(
+        f"/api/projects/{pid}/modules", json={"slug": "home", "name": "Home"}
+    ).json()["id"]
+
+    s_a = client.post(
+        f"/api/projects/{pid}/strings",
+        json={"key": "title", "source_text": "Auth title", "module_id": mod_a},
+    )
+    assert s_a.status_code == 201, s_a.text
+    s_b = client.post(
+        f"/api/projects/{pid}/strings",
+        json={"key": "title", "source_text": "Home title", "module_id": mod_b},
+    )
+    assert s_b.status_code == 201, s_b.text
+    s_unassigned = client.post(
+        f"/api/projects/{pid}/strings",
+        json={"key": "title", "source_text": "Unassigned title", "module_id": None},
+    )
+    assert s_unassigned.status_code == 201, s_unassigned.text
+    publish_strings(client, pid, [s_a.json()["id"], s_b.json()["id"]])
+
+    resp = _delete_project(client, pid, project["slug"])
+    assert resp.status_code == 204, resp.text
+
+    with session_factory() as db:
+        project_id = uuid.UUID(pid)
+        assert db.get(Project, project_id) is None
+        assert db.scalars(select(StringEntry).where(StringEntry.project_id == project_id)).all() == []
+        assert db.scalars(select(Module).where(Module.project_id == project_id)).all() == []
+
