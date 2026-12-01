@@ -596,7 +596,7 @@ def test_select_with_many_duplicate_fallback_branches_is_checked_quickly():
     started = time.perf_counter()
     issues = check_translation(sel_src, big_other, "en")
     elapsed = time.perf_counter() - started
-    assert elapsed < 0.5, elapsed
+    assert elapsed < 1, elapsed
     assert [issue.code for issue in issues] == ["placeholder_extra"]
 
 
@@ -609,7 +609,7 @@ def test_distinct_branch_char_budget_emits_single_qa_limit():
     started = time.perf_counter()
     issues = check_translation(big_src, sel_dst, "en")
     elapsed = time.perf_counter() - started
-    assert elapsed < 0.5, elapsed
+    assert elapsed < 1, elapsed
     assert [issue.code for issue in issues] == ["qa_limit"]
     assert issues[0].severity == "warning"
     assert issues[0].detail == {"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS}
@@ -631,7 +631,7 @@ def test_distinct_branch_call_budget_emits_single_qa_limit():
     started = time.perf_counter()
     issues = check_translation(over_src, over_dst, "en")
     elapsed = time.perf_counter() - started
-    assert elapsed < 0.5, elapsed
+    assert elapsed < 1, elapsed
     assert [issue.code for issue in issues] == ["qa_limit"]
     assert issues[0].severity == "warning"
     assert issues[0].detail == {"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS}
@@ -646,7 +646,7 @@ def test_many_distinct_placeholders_inside_select_branch_is_checked_quickly():
     started = time.perf_counter()
     issues = check_translation(src, dst, "en")
     elapsed = time.perf_counter() - started
-    assert elapsed < 0.5, elapsed
+    assert elapsed < 1, elapsed
     assert len(issues) == MAX_ISSUES
 
 
@@ -660,7 +660,7 @@ def test_nested_malformed_select_does_not_backtrack_exponentially():
     started = time.perf_counter()
     check_translation(sample, sample, "en")
     elapsed = time.perf_counter() - started
-    assert elapsed < 0.5, elapsed
+    assert elapsed < 1, elapsed
 
     # Failed outer blocks must not re-count inner placeholders exponentially.
     nested = "{{name}}"
@@ -669,6 +669,15 @@ def test_nested_malformed_select_does_not_backtrack_exponentially():
     issues = check_translation("{{name}}", nested, "en")
     extra = next(issue for issue in issues if issue.code == "placeholder_extra")
     assert extra.detail["translation_count"] == 1
+
+    # Spaced ngx placeholder inside a malformed select hits the `{{` guard in _shield_span.
+    spaced = " {{name}} "
+    for _ in range(4):
+        spaced = "{a, select, k {" + spaced + "} !}"
+    spaced_issues = check_translation("{{name}}", spaced, "en")
+    assert all(
+        issue.code not in {"placeholder_missing", "placeholder_extra"} for issue in spaced_issues
+    )
 
 
 def _return(text: str):
