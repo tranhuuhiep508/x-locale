@@ -49,7 +49,11 @@ PUBLISH_FINGERPRINT_MISMATCH = "publish_fingerprint_mismatch"
 PUBLISH_FINGERPRINT_REQUIRED = "publish_fingerprint_required"
 PUBLISHED_KEY_CONFLICT = "published_key_conflict"
 # Distinct from the import lock so a publication waits instead of failing busy.
+# Canonical string write lock hierarchy: lock_publication -> projects FOR SHARE -> lock_strings.
 _PUBLISH_LOCK_NAMESPACE = 0x584C5042
+_PUBLICATION_BATCH_ACTIONS = frozenset(
+    {"publish", "unpublish", "delete", "discard_delete", "discard_changes", "restore"}
+)
 
 STRING_LIST_SORT_FIELDS = frozenset(
     {
@@ -965,13 +969,33 @@ def live_module_label(entry: StringEntry) -> str:
 
 
 def create_string(db: Session, project: Project, payload: StringCreate) -> StringOut:
-    entry = _create_string(db, project, payload)
-    db.commit()
-    return serialize_string(get_string(db, project.id, entry.id))
+    from app.services.write_transactions import run_write
 
-
-def _create_string(db: Session, project: Project, payload: StringCreate) -> StringEntry:
+    project_id = project.id
     base_language = project.base_language
+
+    def write() -> uuid.UUID:
+        entry = _create_string(
+            db, project, payload, expected_base_language=base_language
+        )
+        return entry.id
+
+    string_id = run_write(db, project_id, "create_string", write)
+    return serialize_string(get_string(db, project_id, string_id))
+
+
+def _create_string(
+    db: Session,
+    project: Project,
+    payload: StringCreate,
+    *,
+    expected_base_language: str | None = None,
+) -> StringEntry:
+    base_language = (
+        expected_base_language if expected_base_language is not None else project.base_language
+    )
+    if payload.status == TranslationStatus.public:
+        lock_publication(db, project.id)
     # Block settings changes until creation commits, including before the first insert.
     db.refresh(project, with_for_update={"read": True})
     if project.base_language != base_language:
@@ -982,8 +1006,6 @@ def _create_string(db: Session, project: Project, payload: StringCreate) -> Stri
                 "message": "The project base language changed. Refresh the project before adding strings.",
             },
         )
-    if payload.status == TranslationStatus.public:
-        lock_publication(db, project.id)
     existing = key_owner(db, project.id, payload.key, payload.module_id)
     if existing:
         raise HTTPException(status_code=409, detail=f"String '{payload.key}' already exists")
@@ -1118,11 +1140,13 @@ def update_string(
 ) -> StringOut:
     from app.services.write_transactions import run_write
 
+    project_id = project.id
+
     def write() -> None:
         _update_string(db, project, string_id, payload)
 
-    run_write(db, project.id, "update_string", write)
-    return serialize_string(get_string(db, project.id, string_id))
+    run_write(db, project_id, "update_string", write)
+    return serialize_string(get_string(db, project_id, string_id))
 
 
 def _update_string(
@@ -1130,10 +1154,14 @@ def _update_string(
     project: Project,
     string_id: uuid.UUID,
     payload: StringUpdate,
+    *,
+    refresh_project: bool = True,
 ) -> None:
-    validate_locales(project, payload.translations)
-    if payload.status == TranslationStatus.public:
+    if payload.status in {TranslationStatus.public, TranslationStatus.draft}:
         lock_publication(db, project.id)
+    if refresh_project:
+        db.refresh(project, with_for_update={"read": True})
+    validate_locales(project, payload.translations)
     entry = _locked_editor_entry(db, project.id, string_id)
     _check_editor_expected(entry, payload)
     target_key = payload.key if payload.key is not None else entry.key
@@ -1179,11 +1207,13 @@ def upsert_translation(
 ) -> StringOut:
     from app.services.write_transactions import run_write
 
+    project_id = project.id
     locale = require_locale_code(locale)
-    validate_locales(project, [locale])
 
     def write() -> None:
-        entry = _locked_editor_entry(db, project.id, string_id)
+        db.refresh(project, with_for_update={"read": True})
+        validate_locales(project, [locale])
+        entry = _locked_editor_entry(db, project_id, string_id)
         if "expected" in payload.model_fields_set:
             if payload.expected is None:
                 raise HTTPException(422, detail="Expected translation must be a string")
@@ -1196,31 +1226,35 @@ def upsert_translation(
             )
         apply_translation_values(db, entry, {locale: payload.value})
 
-    run_write(db, project.id, "upsert_translation", write)
-    return serialize_string(get_string(db, project.id, string_id))
+    run_write(db, project_id, "upsert_translation", write)
+    return serialize_string(get_string(db, project_id, string_id))
 
 
 def delete_string(db: Session, project: Project, string_id: uuid.UUID) -> None:
-    # Serialize with first publication, then refresh any cached draft state.
-    lock_publication(db, project.id)
-    entries = load_string_entries(db, project.id, [string_id], refresh=True)
-    if not entries:
-        raise HTTPException(status_code=404, detail="String not found")
-    queue_or_soft_delete(entries[0])
-    db.commit()
+    from app.services.write_transactions import run_write
+
+    project_id = project.id
+
+    def write() -> None:
+        # Serialize with publication and project settings, then lock and refresh the target string.
+        lock_publication(db, project_id)
+        db.refresh(project, with_for_update={"read": True})
+        entry = _locked_editor_entry(db, project_id, string_id)
+        queue_or_soft_delete(entry)
+
+    run_write(db, project_id, "delete_string", write)
 
 
 def apply_batch(db: Session, project: Project, payload: BatchRequest) -> BatchResult:
     from app.activity import attach_batch
+    from app.services.write_transactions import run_write
 
     action = payload.action
+    project_id = project.id
     if action == "restore_last_history":
         from app.services.activities import restore_last_history
-        from app.services.write_transactions import run_write
 
-        project_id = project.id
-
-        def write() -> BatchResult:
+        def restore_write() -> BatchResult:
             ids = resolve_string_ids(db, project, payload.string_ids, payload.filter)
             entries = load_string_entries(db, project_id, ids)
             batch_id = uuid.uuid4()
@@ -1228,100 +1262,103 @@ def apply_batch(db: Session, project: Project, payload: BatchRequest) -> BatchRe
             affected = restore_last_history(db, project, entries)
             return BatchResult(affected=affected, batch_id=batch_id)
 
-        return run_write(db, project_id, "restore_last_history", write, restore=True)
+        return run_write(db, project_id, "restore_last_history", restore_write, restore=True)
     fingerprint = (payload.fingerprint or "").strip()
     if action == "publish" and not fingerprint:
         raise HTTPException(
             status_code=400,
             detail={"code": PUBLISH_FINGERPRINT_REQUIRED},
         )
-    if action in {"publish", "delete"}:
-        lock_publication(db, project.id)
 
-    ids = resolve_string_ids(db, project, payload.string_ids, payload.filter)
-    entries = load_string_entries(db, project.id, ids, refresh=action == "delete")
+    def write() -> BatchResult:
+        if action in _PUBLICATION_BATCH_ACTIONS:
+            lock_publication(db, project_id)
+        db.refresh(project, with_for_update={"read": True})
 
-    if action == "publish":
-        current = compute_publish_fingerprint(entries)
-        if not fingerprints_match(current, fingerprint):
-            raise HTTPException(
-                status_code=409,
-                detail={"code": PUBLISH_FINGERPRINT_MISMATCH},
-            )
+        ids = resolve_string_ids(db, project, payload.string_ids, payload.filter)
+        locked_ids = lock_strings(db, project_id, ids)
+        entries = load_string_entries(db, project_id, locked_ids, refresh=True)
 
-    if not ids:
-        if action == "delete":
-            db.commit()
-        return BatchResult(affected=0, batch_id=uuid.uuid4())
+        if action == "publish":
+            current = compute_publish_fingerprint(entries)
+            if not fingerprints_match(current, fingerprint):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": PUBLISH_FINGERPRINT_MISMATCH},
+                )
 
-    batch_id = uuid.uuid4()
-    attach_batch(db, batch_id, "batch")
+        if not locked_ids:
+            return BatchResult(affected=0, batch_id=uuid.uuid4())
 
-    affected = 0
+        batch_id = uuid.uuid4()
+        attach_batch(db, batch_id, "batch")
 
-    if action == "publish":
-        for entry in entries:
-            if entry.deleted_at is not None:
-                continue
-            if entry.pending_delete:
-                mark_deleted(entry)
-                affected += 1
-            else:
-                promote_string(entry)
-                affected += 1
-        if affected:
-            db.flush()
-            guard_published_keys(db, project)
-    elif action == "unpublish":
-        for entry in entries:
-            if entry.deleted_at is not None:
-                continue
-            if entry.status != TranslationStatus.draft:
-                unpublish_string(entry)
-                affected += 1
-    elif action == "delete":
-        for entry in entries:
-            if queue_or_soft_delete(entry):
-                affected += 1
-    elif action == "discard_changes":
-        for entry in entries:
-            if discard_working_changes(entry):
-                affected += 1
-    elif action == "discard_delete":
-        # Mixed batch selections can include tombstones. Only cancel pending removals.
-        for entry in entries:
-            if entry.deleted_at is None and entry.pending_delete:
-                entry.pending_delete = False
-                affected += 1
-    elif action == "restore":
-        for entry in entries:
-            if restore_string(entry):
-                affected += 1
-    elif action == "move_module":
-        module_id = payload.payload.get("module_id")
-        mid = uuid.UUID(module_id) if module_id else None
-        mid = require_module_in_project(db, project.id, mid)
-        for entry in entries:
-            entry.module_id = mid
-            affected += 1
-    elif action == "add_tags":
-        tag_ids = [uuid.UUID(t) for t in payload.payload.get("tag_ids", [])]
-        if len(tag_ids) != 1:
-            raise HTTPException(status_code=400, detail="Choose one tag")
-        tags = db.query(Tag).filter(Tag.project_id == project.id, Tag.id.in_(tag_ids)).all()
-        if tags:
+        affected = 0
+
+        if action == "publish":
             for entry in entries:
-                if {tag.id for tag in entry.tags} != {tag.id for tag in tags}:
-                    entry.tags = tags
+                if not is_publishable_entry(entry):
+                    continue
+                if entry.pending_delete:
+                    mark_deleted(entry)
                     affected += 1
-    elif action == "remove_tags":
-        tag_ids = {uuid.UUID(t) for t in payload.payload.get("tag_ids", [])}
-        for entry in entries:
-            before = len(entry.tags)
-            entry.tags = [t for t in entry.tags if t.id not in tag_ids]
-            affected += before - len(entry.tags)
-    else:
-        raise HTTPException(status_code=400, detail=f"Unknown action: {action}")
+                else:
+                    promote_string(entry)
+                    affected += 1
+            if affected:
+                db.flush()
+                guard_published_keys(db, project)
+        elif action == "unpublish":
+            for entry in entries:
+                if entry.deleted_at is not None:
+                    continue
+                if entry.status != TranslationStatus.draft:
+                    unpublish_string(entry)
+                    affected += 1
+        elif action == "delete":
+            for entry in entries:
+                if queue_or_soft_delete(entry):
+                    affected += 1
+        elif action == "discard_changes":
+            for entry in entries:
+                if discard_working_changes(entry):
+                    affected += 1
+        elif action == "discard_delete":
+            # Mixed batch selections can include tombstones. Only cancel pending removals.
+            for entry in entries:
+                if entry.deleted_at is None and entry.pending_delete:
+                    entry.pending_delete = False
+                    affected += 1
+        elif action == "restore":
+            for entry in entries:
+                if restore_string(entry):
+                    affected += 1
+        elif action == "move_module":
+            module_id = payload.payload.get("module_id")
+            mid = uuid.UUID(module_id) if module_id else None
+            mid = require_module_in_project(db, project_id, mid)
+            for entry in entries:
+                entry.module_id = mid
+                affected += 1
+        elif action == "add_tags":
+            tag_ids = [uuid.UUID(t) for t in payload.payload.get("tag_ids", [])]
+            if len(tag_ids) != 1:
+                raise HTTPException(status_code=400, detail="Choose one tag")
+            tags = db.query(Tag).filter(Tag.project_id == project_id, Tag.id.in_(tag_ids)).all()
+            if tags:
+                for entry in entries:
+                    if {tag.id for tag in entry.tags} != {tag.id for tag in tags}:
+                        entry.tags = tags
+                        affected += 1
+        elif action == "remove_tags":
+            tag_ids = {uuid.UUID(t) for t in payload.payload.get("tag_ids", [])}
+            for entry in entries:
+                before = len(entry.tags)
+                entry.tags = [t for t in entry.tags if t.id not in tag_ids]
+                affected += before - len(entry.tags)
+        else:
+            raise HTTPException(status_code=400, detail=f"Unknown action: {action}")
 
-    db.commit()
-    return BatchResult(affected=affected, batch_id=batch_id)
+        return BatchResult(affected=affected, batch_id=batch_id)
+
+    return run_write(db, project_id, f"batch_{action}", write)
