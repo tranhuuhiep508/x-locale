@@ -231,19 +231,84 @@ async def test_invalid_content_length_returns_400(import_target, temporary_files
     assert received == 0
 
 
-def test_cli_json_import_is_not_subject_to_upload_cap(client, import_target, monkeypatch):
-    path, credentials = import_target
-    monkeypatch.setattr("app.upload_limits.IMPORT_REQUEST_MAX_BYTES", 1)
-    response = client.post(
-        path.replace("/import", "/strings/import"),
-        headers=dict(credentials),
-        json={"strings": {"hello": "world"}, "base_language": "vi"},
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["created"] == 1
-
-
-def test_upload_limit_is_documented_only_on_file_import():
+def test_upload_limit_is_documented_on_import_routes():
     paths = app.openapi()["paths"]
     assert "413" in paths["/api/projects/{project_id}/import"]["post"]["responses"]
-    assert "413" not in paths["/api/projects/{project_id}/strings/import"]["post"]["responses"]
+    assert "413" in paths["/api/projects/{project_id}/strings/import"]["post"]["responses"]
+
+
+@pytest.fixture()
+def strings_import_target(import_target):
+    path, credentials = import_target
+    return path.replace("/import", "/strings/import"), credentials
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authenticated", [False, True])
+async def test_strings_import_declared_oversized_never_reads_body(
+    strings_import_target, authenticated
+):
+    path, credentials = strings_import_target
+    headers = credentials if authenticated else []
+    headers = [*headers, (b"content-length", str(IMPORT_REQUEST_MAX_BYTES + 1).encode())]
+    response, received = await upload(
+        path, b'{"strings":{"hello":"world"}}', headers, content_type=b"application/json"
+    )
+    assert response.status_code == 413, response.text
+    assert str(IMPORT_REQUEST_MAX_BYTES) in response.json()["detail"]
+    assert received == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authenticated", [False, True])
+@pytest.mark.parametrize("length", ["missing", "chunked", "understated"])
+async def test_strings_import_streamed_oversized_stops_early(
+    strings_import_target, authenticated, length
+):
+    path, credentials = strings_import_target
+    headers = credentials if authenticated else []
+    if length == "chunked":
+        headers = [*headers, (b"transfer-encoding", b"chunked")]
+    elif length == "understated":
+        headers = [*headers, (b"content-length", b"1")]
+    body = b'{"strings":{"k":"' + b"x" * (IMPORT_REQUEST_MAX_BYTES + 2 * CHUNK_SIZE) + b'"}}'
+    response, received = await upload(path, body, headers, content_type=b"application/json")
+    assert response.status_code == 413, response.text
+    assert IMPORT_REQUEST_MAX_BYTES < received <= IMPORT_REQUEST_MAX_BYTES + CHUNK_SIZE
+    assert received < len(body)
+
+
+@pytest.mark.asyncio
+async def test_strings_import_exact_request_limit_is_accepted(strings_import_target, monkeypatch):
+    path, credentials = strings_import_target
+    body = b'{"strings":{"hello":"world"},"base_language":"vi"}'
+    monkeypatch.setattr("app.upload_limits.IMPORT_REQUEST_MAX_BYTES", len(body))
+    response, received = await upload(path, body, credentials, content_type=b"application/json")
+    assert response.status_code == 200, response.text
+    assert response.json()["created"] == 1
+    assert received == len(body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [b"invalid", b"-1"])
+async def test_strings_import_invalid_content_length_returns_400(strings_import_target, length):
+    path, credentials = strings_import_target
+    response, received = await upload(
+        path,
+        b"{}",
+        [*credentials, (b"content-length", length)],
+        content_type=b"application/json",
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Invalid Content-Length"
+    assert received == 0
+
+
+@pytest.mark.asyncio
+async def test_strings_import_small_unauthenticated_and_malformed_json(strings_import_target):
+    path, credentials = strings_import_target
+    unauth, _ = await upload(path, b"{}", content_type=b"application/json")
+    assert unauth.status_code == 401, unauth.text
+
+    malformed, _ = await upload(path, b"{", credentials, content_type=b"application/json")
+    assert malformed.status_code == 422, malformed.text

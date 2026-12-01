@@ -108,6 +108,8 @@ _PLURAL_PREFIX = "{qa, plural, other {"
 
 MAX_NESTING = 20
 MAX_ISSUES = 50
+MAX_WORK_CHARS = 4 * TEXT_MAX_LENGTH  # 131_072
+MAX_BRANCH_CHECKS = 256
 # Warn when the translation is longer than both twice the source and source+40.
 LENGTH_RATIO = 2
 LENGTH_SLACK = 40
@@ -168,6 +170,25 @@ class _Side:
     limited: str | None = None
 
 
+@dataclass
+class _QaBudget:
+    chars: int = 0
+    checks: int = 0
+    exceeded: bool = False
+
+    def consume(self, source_len: int, translation_len: int) -> bool:
+        next_chars = self.chars + source_len + translation_len
+        next_checks = self.checks + 1
+        if self.checks > 0 and (
+            next_chars > MAX_WORK_CHARS or next_checks > MAX_BRANCH_CHECKS
+        ):
+            self.exceeded = True
+            return False
+        self.chars = next_chars
+        self.checks = next_checks
+        return True
+
+
 def check_translation(source: str, translation: str, locale: str) -> list[QaIssue]:
     """Compare one translation to its source. Never raises for bad input."""
     if len(source) > TEXT_MAX_LENGTH or len(translation) > TEXT_MAX_LENGTH:
@@ -199,7 +220,12 @@ def _check(
     *,
     check_length: bool = True,
     in_plural: bool = False,
+    budget: _QaBudget | None = None,
 ) -> list[QaIssue]:
+    is_root = budget is None
+    if budget is None:
+        budget = _QaBudget()
+        budget.consume(len(source), len(translation))
     source_shell, source_blocks = _split_branches(source, in_plural=in_plural)
     translation_shell, translation_blocks = _split_branches(translation, in_plural=in_plural)
     src = _examine(source_shell, in_plural=in_plural)
@@ -234,10 +260,13 @@ def _check(
     for block in translation_blocks:
         targets[block.kind, block.name].append(block)
     for block in source_blocks:
+        if budget.exceeded:
+            break
         matches = targets[block.kind, block.name]
         if not matches:
             continue  # The missing variable is already reported above.
         target = matches.popleft()
+        seen_pairs: set[tuple[str, str]] = set()
         for selector in sorted(block.selectors | target.selectors):
             if (
                 block.kind != "select"
@@ -252,8 +281,19 @@ def _check(
             if translated is None:
                 translated = (0, "")
             offset, text = translated
+            pair = (original[1], text)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            if not budget.consume(len(original[1]), len(text)):
+                break
             for issue in _check(
-                original[1], text, locale, check_length=False, in_plural=block.kind != "select"
+                original[1],
+                text,
+                locale,
+                check_length=False,
+                in_plural=block.kind != "select",
+                budget=budget,
             ):
                 issue = replace(
                     issue,
@@ -264,6 +304,22 @@ def _check(
                     issues.append(issue)
             if len(issues) >= MAX_ISSUES:
                 return issues
+            if budget.exceeded:
+                break
+    if (
+        is_root
+        and budget.exceeded
+        and len(issues) < MAX_ISSUES
+        and not any(issue.code == "qa_limit" for issue in issues)
+    ):
+        issues.append(
+            _issue(
+                "qa_limit",
+                "warning",
+                "QA skipped remaining ICU branch checks because the message exceeded the complexity budget.",
+                detail={"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS},
+            )
+        )
     length = _length_issue(source, translation) if check_length else None
     if length is not None:
         issues.append(length)

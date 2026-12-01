@@ -6,7 +6,12 @@ from babel.core import Locale
 
 from app.config import settings
 from app.limits import TEXT_MAX_LENGTH
-from app.services.translation_qa import MAX_NESTING, check_translation
+from app.services.translation_qa import (
+    MAX_BRANCH_CHECKS,
+    MAX_NESTING,
+    MAX_WORK_CHARS,
+    check_translation,
+)
 from tests.helpers import make_project, publish_strings
 
 
@@ -579,6 +584,50 @@ def test_decoded_html_attributes_do_not_crash_the_worker():
     shallow = '<a title="&lt;b>{name}&lt;/b>">Hello</a>'
     assert "qa_limit" not in _codes(shallow, shallow)
     assert "placeholder_missing" in _codes(shallow, shallow.replace("{name}", ""))
+
+
+def test_select_with_many_duplicate_fallback_branches_is_checked_quickly():
+    import time
+
+    sel_src = "{g, select, " + " ".join(f"k{i} {{x}}" for i in range(3000)) + " other {x}}"
+    big_other = "{g, select, other {" + "hello {name} " * 2000 + "}}"
+    assert len(sel_src) <= TEXT_MAX_LENGTH and len(big_other) <= TEXT_MAX_LENGTH
+    started = time.perf_counter()
+    issues = check_translation(sel_src, big_other, "en")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, elapsed
+    assert [issue.code for issue in issues] == ["placeholder_extra"]
+
+
+def test_distinct_branch_char_budget_emits_single_qa_limit():
+    import time
+
+    big_src = "{g, select, other {" + "hello " * 4000 + "}}"
+    sel_dst = "{g, select, " + " ".join(f"k{i} {{v{i}}}" for i in range(1800)) + " other {ok}}"
+    assert len(big_src) <= TEXT_MAX_LENGTH and len(sel_dst) <= TEXT_MAX_LENGTH
+    started = time.perf_counter()
+    issues = check_translation(big_src, sel_dst, "en")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, elapsed
+    assert [issue.code for issue in issues] == ["qa_limit"]
+    assert issues[0].severity == "warning"
+    assert issues[0].detail == {"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS}
+
+
+def test_distinct_branch_call_budget_emits_single_qa_limit():
+    import time
+
+    count = MAX_BRANCH_CHECKS + 150
+    sel_src = "{g, select, " + " ".join(f"k{i} {{v{i}}}" for i in range(count)) + " other {ok}}"
+    sel_dst = "{g, select, " + " ".join(f"k{i} {{w{i}}}" for i in range(count)) + " other {ok}}"
+    assert len(sel_src) <= TEXT_MAX_LENGTH and len(sel_dst) <= TEXT_MAX_LENGTH
+    started = time.perf_counter()
+    issues = check_translation(sel_src, sel_dst, "en")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, elapsed
+    assert [issue.code for issue in issues] == ["qa_limit"]
+    assert issues[0].severity == "warning"
+    assert issues[0].detail == {"max_chars": MAX_WORK_CHARS, "max_checks": MAX_BRANCH_CHECKS}
 
 
 def _return(text: str):

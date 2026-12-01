@@ -178,6 +178,7 @@ def _import_job_work(
 
 
 ASYNC_RESPONSES = {202: {"model": JobAcceptedOut, "description": "Import runs as a background job"}}
+IMPORT_RESPONSES = {**ASYNC_RESPONSES, 413: {"description": "Import request exceeds 21 MiB"}}
 
 
 def import_project(
@@ -240,12 +241,11 @@ router.add_api_route(
     import_project,
     methods=["POST"],
     response_model=ImportResult,
-    responses={**ASYNC_RESPONSES, 413: {"description": "Import request exceeds 21 MiB"}},
+    responses=IMPORT_RESPONSES,
     route_class_override=LimitedImportRoute,
 )
 
 
-@router.post("/strings/import", response_model=ImportResult, responses=ASYNC_RESPONSES)
 def import_strings_compat(
     payload: ImportPayload,
     project: ProjectAccess,
@@ -286,3 +286,13 @@ def import_strings_compat(
         db.commit()
     result.batch_id = batch_id
     return result
+
+
+router.add_api_route(
+    "/strings/import",
+    import_strings_compat,
+    methods=["POST"],
+    response_model=ImportResult,
+    responses=IMPORT_RESPONSES,
+    route_class_override=LimitedImportRoute,
+)
