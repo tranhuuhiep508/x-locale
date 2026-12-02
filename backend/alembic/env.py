@@ -1,9 +1,9 @@
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from alembic import context
-
 from app import models  # noqa: F401 — register all models on Base.metadata
 from app.config import require_postgres_database_url, settings
 from app.database import Base
@@ -38,6 +38,9 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+ALEMBIC_LOCK_KEY = "x-locale:alembic"
+
+
 def run_migrations_online() -> None:
     _configure_url()
     connectable = engine_from_config(
@@ -46,13 +49,30 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
+        connection.execute(
+            text("SELECT pg_advisory_lock(hashtext(:lock_key))"),
+            {"lock_key": ALEMBIC_LOCK_KEY},
         )
-        with context.begin_transaction():
-            context.run_migrations()
+        connection.commit()
+        try:
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                compare_type=True,
+            )
+            with context.begin_transaction():
+                context.run_migrations()
+        finally:
+            if not connection.invalidated:
+                try:
+                    connection.rollback()
+                    connection.execute(
+                        text("SELECT pg_advisory_unlock(hashtext(:lock_key))"),
+                        {"lock_key": ALEMBIC_LOCK_KEY},
+                    )
+                    connection.commit()
+                except SQLAlchemyError:
+                    pass
 
 
 if context.is_offline_mode():

@@ -1,7 +1,8 @@
-.env
 **/.env
-!.env.example
+**/.env.*
 !**/.env.example
+**/.x-locale
+**/.claude
 **/.venv
 **/node_modules
 **/__pycache__
@@ -11,3 +12,5 @@
 **/*.db
 .git
 frontend/dist
+backend/tests
+backend/benchmarks
