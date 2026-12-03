@@ -1021,7 +1021,12 @@ it('adopts updated fingerprint when browsing before editing, reuses cached pages
   })
   fireEvent.click(screen.getByRole('button', { name: /Restart workflow/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'Discard and restart' }))
-  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('textbox', { name: 'EN translation for login.0' }) as HTMLTextAreaElement)
+        .disabled
+    ).toBe(false)
+  )
   expect(vi.mocked(stringsApi.cliPushBatch).mock.calls.length).toBe(callsAfterBackToPage1 + 1)
 
   // Go back to page 2, edit, and publish with fp-newer while batch shrinks to 40 on refresh -> clamps to page 1
@@ -1079,7 +1084,15 @@ it('locks the workspace on post-edit fingerprint drift and disables pagination w
   // Restart, edit, save draft, and fail post-save refresh -> pagination stays disabled while stale
   fireEvent.click(screen.getByRole('button', { name: /Restart workflow/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'Discard and restart' }))
-  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  await waitFor(() => {
+    expect(
+      (screen.getByRole('textbox', { name: 'EN translation for login.0' }) as HTMLTextAreaElement)
+        .disabled
+    ).toBe(false)
+    expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(
+      false
+    )
+  })
   vi.mocked(stringsApi.cliPushBatch).mockRejectedValueOnce(new Error('Refresh offline'))
   fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
     target: { value: 'Saved edit' },

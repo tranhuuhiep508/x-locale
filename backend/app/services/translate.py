@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy.engine import Connection
-from sqlalchemy.orm import Session, joinedload, object_session, selectinload
+from sqlalchemy.orm import Session, joinedload, object_session
 
 from app.activity import attach_batch
 from app.ai import (
@@ -90,7 +90,7 @@ def _load_entries_by_ids(db: Session, ids: list[uuid.UUID]) -> list[StringEntry]
         return []
     entries = (
         db.query(StringEntry)
-        .options(selectinload(StringEntry.translations), joinedload(StringEntry.module))
+        .options(joinedload(StringEntry.translations), joinedload(StringEntry.module))
         .filter(_uuid_any(StringEntry.id, ids, "load_translate_ids"))
         .all()
     )
