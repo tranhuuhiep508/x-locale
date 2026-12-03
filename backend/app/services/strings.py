@@ -12,7 +12,10 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import (
+    String,
+    any_,
     asc,
+    bindparam,
     desc,
     distinct,
     exists,
@@ -24,6 +27,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.helpers import require_locale_code
@@ -136,6 +140,41 @@ def queue_or_soft_delete(entry: StringEntry) -> bool:
     return True
 
 
+def classify_publish_kind(
+    *,
+    deleted_at,
+    pending_delete: bool,
+    published_key: str | None,
+    status: TranslationStatus | str,
+    key: str,
+    module_id: uuid.UUID | None,
+    source_text: str | None,
+    published_module_id: uuid.UUID | None,
+    published_source_text: str | None,
+    translations: Sequence[tuple[str, str | None, str | None]],
+) -> str:
+    """Single source of truth for publish preview buckets and publishability."""
+    if deleted_at is not None:
+        return "noop"
+    if pending_delete:
+        return "removal"
+    if published_key is None:
+        return "new"
+    if (
+        key != published_key
+        or module_id != published_module_id
+        or source_text != published_source_text
+        or any(
+            (value or "") != (published_value if published_value is not None else "")
+            for _, value, published_value in translations
+        )
+    ):
+        return "update"
+    if _status_value(status) != TranslationStatus.public.value:
+        return "new"
+    return "noop"
+
+
 def has_unpublished_changes(entry: StringEntry | StringOut) -> bool:
     if entry.deleted_at is not None:
         return False
@@ -158,17 +197,65 @@ def has_unpublished_changes(entry: StringEntry | StringOut) -> bool:
 
 def is_publishable_entry(entry: StringEntry | StringOut) -> bool:
     """True when batch publish would change public for this row."""
-    if entry.deleted_at is not None:
-        return False
-    if entry.pending_delete:
-        return True
-    if entry.status != TranslationStatus.public:
-        return True
-    return has_unpublished_changes(entry)
+    return (
+        classify_publish_kind(
+            deleted_at=entry.deleted_at,
+            pending_delete=bool(entry.pending_delete),
+            published_key=entry.published_key,
+            status=entry.status,
+            key=entry.key,
+            module_id=entry.module_id,
+            source_text=entry.source_text,
+            published_module_id=entry.published_module_id,
+            published_source_text=entry.published_source_text,
+            translations=[
+                (t.locale, t.value, t.published_value) for t in (entry.translations or [])
+            ],
+        )
+        != "noop"
+    )
 
 
 def _status_value(status: TranslationStatus | str) -> str:
     return status.value if isinstance(status, TranslationStatus) else str(status)
+
+
+def _uuid_any(column, values: Collection[uuid.UUID], name: str):
+    return column == any_(bindparam(name, list(values), type_=ARRAY(column.type), unique=True))
+
+
+def _fingerprint_row_dict(
+    *,
+    entry_id: uuid.UUID,
+    key: str,
+    module_id: uuid.UUID | None,
+    source_text: str | None,
+    pending_delete: bool,
+    status: TranslationStatus | str,
+    published_key: str | None,
+    published_module_id: uuid.UUID | None,
+    published_source_text: str | None,
+    translations: Sequence[tuple[str, str | None, str | None]],
+) -> dict[str, object]:
+    return {
+        "id": str(entry_id),
+        "key": key,
+        "module_id": str(module_id) if module_id else None,
+        "source_text": source_text or "",
+        "pending_delete": bool(pending_delete),
+        "status": _status_value(status),
+        "published_key": published_key,
+        "published_module_id": str(published_module_id) if published_module_id else None,
+        "published_source_text": published_source_text,
+        "translations": [
+            {
+                "locale": locale,
+                "value": value or "",
+                "published_value": published_value,
+            }
+            for locale, value, published_value in translations
+        ],
+    }
 
 
 def compute_publish_fingerprint(
@@ -181,27 +268,20 @@ def compute_publish_fingerprint(
             continue
         translations = sorted(entry.translations or [], key=lambda item: item.locale)
         rows.append(
-            {
-                "id": str(entry.id),
-                "key": entry.key,
-                "module_id": str(entry.module_id) if entry.module_id else None,
-                "source_text": entry.source_text or "",
-                "pending_delete": bool(entry.pending_delete),
-                "status": _status_value(entry.status),
-                "published_key": entry.published_key,
-                "published_module_id": (
-                    str(entry.published_module_id) if entry.published_module_id else None
-                ),
-                "published_source_text": entry.published_source_text,
-                "translations": [
-                    {
-                        "locale": translation.locale,
-                        "value": translation.value or "",
-                        "published_value": translation.published_value,
-                    }
-                    for translation in translations
+            _fingerprint_row_dict(
+                entry_id=entry.id,
+                key=entry.key,
+                module_id=entry.module_id,
+                source_text=entry.source_text,
+                pending_delete=bool(entry.pending_delete),
+                status=entry.status,
+                published_key=entry.published_key,
+                published_module_id=entry.published_module_id,
+                published_source_text=entry.published_source_text,
+                translations=[
+                    (t.locale, t.value, t.published_value) for t in translations
                 ],
-            }
+            )
         )
     rows.sort(key=lambda row: str(row["id"]))
     return hash_review({"ids": [row["id"] for row in rows], "rows": rows})
@@ -337,16 +417,20 @@ def load_public_export_identities(
         )
     )
     if key_owner_ids is not None:
+        if not key_owner_ids:
+            return []
         owner_keys = [
             key
             for key in db.execute(
-                select(published_key).where(StringEntry.id.in_(key_owner_ids))
+                select(published_key).where(_uuid_any(StringEntry.id, key_owner_ids, "key_owner_ids"))
             ).scalars()
             if key
         ]
         if not owner_keys:
             return []
-        stmt = stmt.where(published_key.in_(owner_keys))
+        stmt = stmt.where(
+            published_key == any_(bindparam("owner_keys", owner_keys, type_=ARRAY(String), unique=True))
+        )
     return [
         (
             string_id,
@@ -794,10 +878,10 @@ def resolve_string_ids(
     filt,
 ) -> list[uuid.UUID]:
     if string_ids:
-        return list(string_ids)
+        return list(dict.fromkeys(string_ids))
     if filt is None:
         return []
-    q = filtered_string_query(db, project, filt)
+    q = filtered_string_query(db, project, filt, eager=False)
     return [row.id for row in q.with_entities(StringEntry.id).all()]
 
 
@@ -832,7 +916,10 @@ def load_string_entries(
             joinedload(StringEntry.module),
             joinedload(StringEntry.published_module),
         )
-        .filter(StringEntry.project_id == project_id, StringEntry.id.in_(ids))
+        .filter(
+            StringEntry.project_id == project_id,
+            _uuid_any(StringEntry.id, ids, "load_string_ids"),
+        )
     )
     if refresh:
         query = query.populate_existing()
@@ -1054,13 +1141,18 @@ def lock_strings(
     locked = [
         row[0]
         for row in db.query(StringEntry.id)
-        .filter(StringEntry.project_id == project_id, StringEntry.id.in_(ids))
+        .filter(
+            StringEntry.project_id == project_id,
+            _uuid_any(StringEntry.id, ids, "lock_string_ids"),
+        )
         .order_by(StringEntry.id)
         .with_for_update()
         .all()
     ]
     if locked:
-        db.query(Translation.id).filter(Translation.string_id.in_(locked)).order_by(
+        db.query(Translation.id).filter(
+            _uuid_any(Translation.string_id, locked, "lock_translation_string_ids")
+        ).order_by(
             Translation.id
         ).with_for_update().all()
     return locked
@@ -1277,15 +1369,51 @@ def apply_batch(db: Session, project: Project, payload: BatchRequest) -> BatchRe
 
         ids = resolve_string_ids(db, project, payload.string_ids, payload.filter)
         locked_ids = lock_strings(db, project_id, ids)
-        entries = load_string_entries(db, project_id, locked_ids, refresh=True)
 
         if action == "publish":
-            current = compute_publish_fingerprint(entries)
-            if not fingerprints_match(current, fingerprint):
+            from app.services.publish_preview import _SCAN_CHUNK_SIZE, scan_publish_review
+
+            scan = scan_publish_review(
+                db,
+                project,
+                locked_ids,
+                include_unchanged=False,
+                active_only=False,
+                load_page=False,
+                collect_publishable_ids=True,
+            )
+            if not fingerprints_match(scan.fingerprint, fingerprint):
                 raise HTTPException(
                     status_code=409,
                     detail={"code": PUBLISH_FINGERPRINT_MISMATCH},
                 )
+            if not locked_ids or not scan.publishable_ids:
+                return BatchResult(affected=0, batch_id=uuid.uuid4())
+            batch_id = uuid.uuid4()
+            attach_batch(db, batch_id, "batch")
+            affected = 0
+            for offset in range(0, len(scan.publishable_ids), _SCAN_CHUNK_SIZE):
+                chunk_ids = scan.publishable_ids[offset : offset + _SCAN_CHUNK_SIZE]
+                chunk_entries = load_string_entries(db, project_id, chunk_ids, refresh=True)
+                for entry in chunk_entries:
+                    if not is_publishable_entry(entry):
+                        continue
+                    if entry.pending_delete:
+                        mark_deleted(entry)
+                        affected += 1
+                    else:
+                        promote_string(entry)
+                        affected += 1
+                db.flush()
+                for entry in chunk_entries:
+                    for tr in entry.translations or []:
+                        db.expire(tr)
+                    db.expire(entry)
+            if affected:
+                guard_published_keys(db, project)
+            return BatchResult(affected=affected, batch_id=batch_id)
+
+        entries = load_string_entries(db, project_id, locked_ids, refresh=True)
 
         if not locked_ids:
             return BatchResult(affected=0, batch_id=uuid.uuid4())
@@ -1295,20 +1423,7 @@ def apply_batch(db: Session, project: Project, payload: BatchRequest) -> BatchRe
 
         affected = 0
 
-        if action == "publish":
-            for entry in entries:
-                if not is_publishable_entry(entry):
-                    continue
-                if entry.pending_delete:
-                    mark_deleted(entry)
-                    affected += 1
-                else:
-                    promote_string(entry)
-                    affected += 1
-            if affected:
-                db.flush()
-                guard_published_keys(db, project)
-        elif action == "unpublish":
+        if action == "unpublish":
             for entry in entries:
                 if entry.deleted_at is not None:
                     continue

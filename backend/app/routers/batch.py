@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.auth import ProjectAccess
 from app.database import DbSession
@@ -27,8 +28,14 @@ router = APIRouter(prefix="/projects/{project_id}", tags=["batch"])
 
 
 @router.get("/cli-push-batches/{batch_id}")
-def get_cli_push_batch(batch_id: UUID, project: ProjectAccess, db: DbSession) -> CliPushBatchOut:
-    return cli_push_batch(db, project, batch_id)
+def get_cli_push_batch(
+    batch_id: UUID,
+    project: ProjectAccess,
+    db: DbSession,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> CliPushBatchOut:
+    return cli_push_batch(db, project, batch_id, page=page, page_size=page_size)
 
 
 @router.post("/strings/publish-preview", response_model=PublishPreviewEntriesOut)

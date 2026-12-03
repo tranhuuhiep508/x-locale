@@ -835,3 +835,277 @@ it.each([false, true])('offers this save batch in the toast without leaving the 
     search: { page: 1, batch_id: publish ? 'publication' : 'draft-save' },
   })
 })
+
+it('handles server-paginated batches and publishes edits from multiple pages in one request', async () => {
+  const page1Entries = Array.from({ length: 50 }, (_, i) => entry(i))
+  const page2Entries = Array.from({ length: 50 }, (_, i) => entry(50 + i))
+  const makePage = (items: StringEntry[], page: number): CliPushBatch => ({
+    items,
+    fingerprint: 'full-batch-fp',
+    total: 120,
+    page,
+    page_size: 50,
+    counts: { new: 0, update: 120, removal: 0, noop: 0 },
+    missing_count: 0,
+    review_locales: ['en', 'ja'],
+    batch_id: 'push',
+    actor_label: 'Dev User',
+    created_at: null,
+    created_count: 0,
+    updated_count: 120,
+    excluded_count: 0,
+  })
+
+  vi.mocked(stringsApi.cliPushBatch).mockImplementation(async (_proj, _id, params) => {
+    const p = params?.page ?? 1
+    return structuredClone(makePage(p === 2 ? page2Entries : page1Entries, p))
+  })
+
+  show()
+  await screen.findByText('120 strings in this batch')
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: 'Edited page 1' },
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.50' })
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.50' }), {
+    target: { value: 'Edited page 2' },
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Publish batch' }))
+  await waitFor(() => expect(stringsApi.publishCliPushBatch).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(stringsApi.cliPushBatch).toHaveBeenLastCalledWith('demo', 'push', {
+      page: 2,
+      page_size: 50,
+    })
+  )
+  expect(vi.mocked(stringsApi.publishCliPushBatch).mock.calls[0][2]).toEqual({
+    fingerprint: 'full-batch-fp',
+    items: [
+      {
+        string_id: 's0',
+        expected_source_text: 'Nguồn mới',
+        translations: { en: 'Edited page 1' },
+        scores: { en: null },
+      },
+      {
+        string_id: 's50',
+        expected_source_text: 'Nguồn mới',
+        translations: { en: 'Edited page 2' },
+        scores: { en: null },
+      },
+    ],
+  })
+})
+
+it('uses proposal baselines for off-page AI translations without corrupting missing or publishable counts', async () => {
+  const page1Entries = Array.from({ length: 50 }, (_, i) => ({
+    ...entry(i),
+    source_text: 'Same',
+    published_source_text: 'Same',
+    has_unpublished_changes: false,
+  }))
+  const page1Batch: CliPushBatch = {
+    items: page1Entries,
+    fingerprint: 'fp-1',
+    total: 52,
+    page: 1,
+    page_size: 50,
+    counts: { new: 0, update: 0, removal: 0, noop: 52 },
+    missing_count: 1, // only s51:ja is missing
+    review_locales: ['en', 'ja'],
+    batch_id: 'push',
+    actor_label: 'Dev User',
+    created_at: null,
+    created_count: 0,
+    updated_count: 52,
+    excluded_count: 0,
+  }
+  vi.mocked(stringsApi.cliPushBatch).mockResolvedValue(structuredClone(page1Batch))
+  vi.mocked(stringsApi.translateProposals).mockResolvedValue({
+    items: [
+      ...page1Entries.map((e) => ({
+        ...proposal(Number(e.id.slice(1))),
+        source_text: 'Same',
+        translations: { en: 'Old', ja: '既存' },
+        existing_translations: { en: 'Old', ja: '既存' },
+        existing_publishable: false,
+      })),
+      {
+        string_id: 's50',
+        key: 'login.50',
+        source_text: 'Same',
+        status: 'public',
+        translations: { en: 'Updated 50', ja: '既存' },
+        existing_translations: { en: 'Old', ja: '既存' },
+        existing_publishable: false,
+      },
+      {
+        string_id: 's51',
+        key: 'login.51',
+        source_text: 'Same',
+        status: 'public',
+        translations: { en: 'Old', ja: '' },
+        existing_translations: { en: 'Old', ja: '' },
+        existing_publishable: false,
+      },
+    ],
+    locales: ['en', 'ja'],
+    job_id: null,
+    total: 52,
+    page: 1,
+    page_size: 52,
+  })
+
+  show()
+  await screen.findByText('52 strings in this batch')
+  expect(screen.getByText(/1 missing translations/)).toBeDefined()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+  await screen.findByText(/1 translations still need review/)
+  // s50 had existing EN translation so missingCount stays 1 (not 0 or negative), and publishableCount is 1
+  expect(screen.getByText(/1 missing translations/)).toBeDefined()
+  expect(screen.getByText(/1 changed strings/)).toBeDefined()
+})
+
+it('adopts updated fingerprint when browsing before editing, reuses cached pages, restarts cleanly from page 2, and clamps shrunk pages', async () => {
+  const page1Entries = Array.from({ length: 50 }, (_, i) => entry(i))
+  const page2Entries = Array.from({ length: 5 }, (_, i) => entry(50 + i))
+  let currentFp = 'fp-initial'
+  let currentTotal = 55
+
+  vi.mocked(stringsApi.cliPushBatch).mockImplementation(async (_proj, _id, params) => {
+    const p = params?.page ?? 1
+    const items = p === 1 ? page1Entries.slice(0, currentTotal) : currentTotal > 50 ? page2Entries : []
+    return structuredClone({
+      items,
+      fingerprint: currentFp,
+      total: currentTotal,
+      page: p,
+      page_size: 50,
+      counts: { new: 0, update: currentTotal, removal: 0, noop: 0 },
+      missing_count: 0,
+      review_locales: ['en', 'ja'],
+      batch_id: 'push',
+      actor_label: 'Dev User',
+      created_at: null,
+      created_count: 0,
+      updated_count: currentTotal,
+      excluded_count: 0,
+    })
+  })
+
+  show()
+  await screen.findByText('55 strings in this batch')
+
+  // Simulate server batch changing BEFORE user edits, then turning to page 2
+  currentFp = 'fp-newer'
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.50' })
+
+  // Page 2 -> Page 1 -> Page 2 with same fingerprint reuses cached page 2 without refetching
+  fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  const callsAfterBackToPage1 = vi.mocked(stringsApi.cliPushBatch).mock.calls.length
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.50' })
+  expect(vi.mocked(stringsApi.cliPushBatch).mock.calls.length).toBe(callsAfterBackToPage1)
+
+  // Make an edit on page 2 and click Restart workflow -> returns to page 1 with a single fetch
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.50' }), {
+    target: { value: 'Discard me' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: /Restart workflow/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard and restart' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  expect(vi.mocked(stringsApi.cliPushBatch).mock.calls.length).toBe(callsAfterBackToPage1 + 1)
+
+  // Go back to page 2, edit, and publish with fp-newer while batch shrinks to 40 on refresh -> clamps to page 1
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.50' })
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.50' }), {
+    target: { value: 'Fresh edit' },
+  })
+  currentTotal = 40
+  fireEvent.click(screen.getByRole('button', { name: 'Publish batch' }))
+  await waitFor(() => expect(stringsApi.publishCliPushBatch).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(stringsApi.publishCliPushBatch).mock.calls[0][2].fingerprint).toBe('fp-newer')
+  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+})
+
+it('locks the workspace on post-edit fingerprint drift and disables pagination when post-save refresh fails', async () => {
+  const page1Entries = Array.from({ length: 50 }, (_, i) => entry(i))
+  const page2Entries = Array.from({ length: 5 }, (_, i) => entry(50 + i))
+  let currentFp = 'fp-1'
+
+  vi.mocked(stringsApi.cliPushBatch).mockImplementation(async (_proj, _id, params) => {
+    const p = params?.page ?? 1
+    return structuredClone({
+      items: p === 2 ? page2Entries : page1Entries,
+      fingerprint: currentFp,
+      total: 55,
+      page: p,
+      page_size: 50,
+      counts: { new: 0, update: 55, removal: 0, noop: 0 },
+      missing_count: 0,
+      review_locales: ['en', 'ja'],
+      batch_id: 'push',
+      actor_label: 'Dev User',
+      created_at: null,
+      created_count: 0,
+      updated_count: 55,
+      excluded_count: 0,
+    })
+  })
+
+  show()
+  await screen.findByText('55 strings in this batch')
+
+  // Edit on page 1, then server fingerprint drifts before clicking Next page -> stale error locks workflow
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: 'Local edit' },
+  })
+  currentFp = 'fp-2'
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByText('The batch changed. Restart the workflow to review the latest content.')
+  expect((screen.getByRole('button', { name: 'Publish batch' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(true)
+
+  // Restart, edit, save draft, and fail post-save refresh -> pagination stays disabled while stale
+  fireEvent.click(screen.getByRole('button', { name: /Restart workflow/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard and restart' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  vi.mocked(stringsApi.cliPushBatch).mockRejectedValueOnce(new Error('Refresh offline'))
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: 'Saved edit' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+  await screen.findByRole('button', { name: 'Reload batch' })
+  expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('disables Save as draft when a staged AI cell is manually reverted back to its original value', async () => {
+  vi.mocked(stringsApi.translateProposals).mockResolvedValueOnce({
+    items: [{ ...proposal(), translations: { en: 'Generated', ja: '既存' } }],
+    locales: ['en', 'ja'],
+    job_id: null,
+    total: 1,
+    page: 1,
+    page_size: 50,
+  })
+  show()
+  await loaded()
+  fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+  await screen.findByText(/Translations are ready for review/)
+  expect((screen.getByRole('button', { name: 'Save as draft' }) as HTMLButtonElement).disabled).toBe(false)
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: 'Old' },
+  })
+  expect((screen.getByRole('button', { name: 'Save as draft' }) as HTMLButtonElement).disabled).toBe(true)
+})

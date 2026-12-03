@@ -1,44 +1,99 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useBlocker, useNavigate } from '@tanstack/react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { stringsApi } from '@/lib/api/strings'
 import { jobsApi, jobError } from '@/lib/api/jobs'
-import type { StringEntry, TranslateProposalItem } from '@/lib/api/types'
+import type { StringEntry, TranslateProposalItem, Translation } from '@/lib/api/types'
 import type { QaBaseline } from '@/features/strings/qa-issues'
 import { projectQuery } from '@/lib/queries'
 import { refreshProjectContent } from '@/lib/active-job'
 import { useToast } from '@/lib/toast'
-import {
-  buildPublishPreview,
-  isPublishFingerprintMismatch,
-} from '@/features/strings/publish-preview'
+import { isPublishFingerprintMismatch } from '@/features/strings/publish-preview'
+import { isReleased } from '@/features/strings/working-copy'
 
 import { buildBatchPublishItems, type BatchDraft } from './batch-publication'
 
+export const BATCH_PAGE_SIZE = 50
+
 type Draft = BatchDraft
+type ProposalBaseline = {
+  existing: Record<string, string>
+  publishable?: boolean | null
+}
+
 const message = (error: unknown) =>
   error instanceof Error ? error.message : 'Operation failed. Please retry.'
+
+function splitCell(cell: string): [string, string] {
+  const separator = cell.indexOf(':')
+  return [cell.slice(0, separator), cell.slice(separator + 1)]
+}
+
+function isEntryPublishableWithDrafts(
+  entry: StringEntry,
+  origTrans: Map<string, Translation> | undefined,
+  locales: readonly string[],
+  getDraft: (entryId: string, locale: string) => Draft | undefined
+): boolean {
+  if (entry.deleted_at) return false
+  if (entry.pending_delete) return true
+  if (!isReleased(entry)) return true
+  if (entry.status !== 'public') return true
+  if ((entry.key ?? '') !== (entry.published_key ?? '')) return true
+  if ((entry.module_slug ?? '') !== (entry.published_module_slug ?? '')) return true
+  if ((entry.source_text ?? '') !== (entry.published_source_text ?? '')) return true
+
+  const checked = new Set<string>()
+  if (origTrans) {
+    for (const [locale, tr] of origTrans) {
+      checked.add(locale)
+      const working = getDraft(entry.id, locale)?.value ?? tr.value ?? ''
+      if (working !== (tr.published_value ?? '')) return true
+    }
+  }
+  for (const locale of locales) {
+    if (checked.has(locale)) continue
+    const working = getDraft(entry.id, locale)?.value ?? ''
+    if (working !== '') return true
+  }
+  return false
+}
 
 export function useBatchWorkspace(projectRef: string, batchId: string) {
   const qc = useQueryClient()
   const toast = useToast()
   const navigate = useNavigate()
-  const key = ['cli-push-batch', projectRef, batchId] as const
   const { data: project } = useQuery(projectQuery(projectRef))
+  const [page, setPage] = useState(1)
+  const [serverPaginated, setServerPaginated] = useState(false)
+  const [action, setAction] = useState<'translate' | 'publish' | 'draft' | 'restart' | null>(null)
+  const requestPage = serverPaginated ? page : 1
+  const key = ['cli-push-batch', projectRef, batchId, requestPage] as const
   const query = useQuery({
     queryKey: key,
-    queryFn: () => stringsApi.cliPushBatch(projectRef, batchId),
+    queryFn: () =>
+      stringsApi.cliPushBatch(projectRef, batchId, {
+        page: requestPage,
+        page_size: BATCH_PAGE_SIZE,
+      }),
+    enabled: action !== 'restart',
+    placeholderData: serverPaginated ? keepPreviousData : undefined,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: 'always',
     staleTime: Infinity,
-    gcTime: 0,
   })
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
-  const draftsRef = useRef(drafts)
-  draftsRef.current = drafts
+
+  const [loadedEntries, setLoadedEntries] = useState<Record<string, StringEntry>>({})
+  const sessionFingerprint = useRef<string | null>(null)
+  const [stagedDrafts, setStagedDrafts] = useState<Record<string, Draft>>({})
+  const stagedDraftsRef = useRef(stagedDrafts)
+  stagedDraftsRef.current = stagedDrafts
+  const [proposalBaselines, setProposalBaselines] = useState<Record<string, ProposalBaseline>>({})
+  const [manualDrafts, setManualDrafts] = useState<Record<string, Draft>>({})
+  const manualDraftsRef = useRef(manualDrafts)
+  manualDraftsRef.current = manualDrafts
   const [qaBaselines, setQaBaselines] = useState<Record<string, QaBaseline>>({})
-  const [action, setAction] = useState<'translate' | 'publish' | 'draft' | 'restart' | null>(null)
   const [completion, setCompletion] = useState<'draft' | 'public' | null>(null)
   const [refreshError, setRefreshError] = useState('')
   const [generationStarted, setGenerationStarted] = useState(false)
@@ -55,9 +110,72 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     mounted.current = true
     return () => {
       mounted.current = false
+      qc.removeQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
     }
-  }, [])
-  const locales = (project?.target_languages ?? []).filter((l) => l !== project?.base_language)
+  }, [qc, projectRef, batchId])
+
+  useEffect(() => {
+    const data = query.data
+    if (!data || query.isPlaceholderData) return
+    const serverTotal = data.total ?? data.items.length
+    const maxPage = Math.max(1, Math.ceil(serverTotal / BATCH_PAGE_SIZE))
+    if (page > maxPage) {
+      setPage(maxPage)
+      return
+    }
+    const isMultiPage = data.total != null && data.total > data.items.length
+    if (isMultiPage && !serverPaginated) {
+      setServerPaginated(true)
+    }
+    if (sessionFingerprint.current === null) {
+      sessionFingerprint.current = data.fingerprint
+    } else if (data.fingerprint !== sessionFingerprint.current) {
+      if (stale) return
+      if (started) {
+        setStale(true)
+        setError('The batch changed. Restart the workflow to review the latest content.')
+        return
+      }
+      sessionFingerprint.current = data.fingerprint
+      setLoadedEntries(Object.fromEntries(data.items.map((item) => [item.id, item])))
+      qc.removeQueries({
+        queryKey: ['cli-push-batch', projectRef, batchId],
+        exact: false,
+        predicate: (q) => q.queryKey[3] !== requestPage,
+      })
+      return
+    }
+    if (stale) return
+    setLoadedEntries((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const item of data.items) {
+        if (next[item.id] !== item) {
+          next[item.id] = item
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [
+    query.data,
+    query.isPlaceholderData,
+    page,
+    requestPage,
+    serverPaginated,
+    started,
+    stale,
+    qc,
+    projectRef,
+    batchId,
+  ])
+
+  const locales = useMemo(
+    () => (project?.target_languages ?? []).filter((l) => l !== project?.base_language),
+    [project?.target_languages, project?.base_language]
+  )
+  const localeSet = useMemo(() => new Set(locales), [locales])
+
   const shouldBlock = started || (Boolean(action) && completion === null)
   const blocker = useBlocker({
     shouldBlockFn: () => shouldBlock,
@@ -65,15 +183,264 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     enableBeforeUnload: shouldBlock,
   })
 
+  // Tier 1: Base batch lookups — recomputed only when server batch data or project locales change.
+  const base = useMemo(() => {
+    const entriesById = new Map<string, StringEntry>()
+    const translationsByEntryId = new Map<string, Map<string, Translation>>()
+    const basePublishableIds = new Set<string>()
+    const extraLocales = new Set<string>()
+    let scannedMissing = 0
+
+    for (const item of Object.values(loadedEntries)) {
+      entriesById.set(item.id, item)
+    }
+    for (const item of query.data?.items ?? []) {
+      entriesById.set(item.id, item)
+    }
+
+    for (const entry of entriesById.values()) {
+      const trMap = new Map<string, Translation>()
+      for (const tr of entry.translations) {
+        trMap.set(tr.locale, tr)
+        if (!localeSet.has(tr.locale)) extraLocales.add(tr.locale)
+      }
+      translationsByEntryId.set(entry.id, trMap)
+      if (isEntryPublishableWithDrafts(entry, trMap, locales, () => undefined)) {
+        basePublishableIds.add(entry.id)
+      }
+      for (const locale of locales) {
+        if (!trMap.get(locale)?.value.trim()) scannedMissing += 1
+      }
+    }
+
+    const data = query.data
+    const total = data?.total ?? data?.items.length ?? 0
+    const basePublishableCount = data?.counts
+      ? data.counts.new + data.counts.update + data.counts.removal
+      : basePublishableIds.size
+    const baseMissingCount = data?.missing_count ?? scannedMissing
+    const reviewLocales = data?.review_locales
+      ? [...new Set([...locales, ...data.review_locales])]
+      : [...locales, ...extraLocales]
+
+    return {
+      entriesById,
+      translationsByEntryId,
+      basePublishableIds,
+      basePublishableCount,
+      baseMissingCount,
+      reviewLocales,
+      total,
+    }
+  }, [query.data, loadedEntries, locales, localeSet])
+
+  const baseEntriesRef = useRef(base.entriesById)
+  baseEntriesRef.current = base.entriesById
+
+  // Tier 2: AI-staged overlay — recomputed only when AI proposals arrive or base changes.
+  const afterStaged = useMemo(() => {
+    const touchedEntries = new Set<string>()
+    const changedCells = new Set<string>()
+    let draftCount = 0
+    let missingDelta = 0
+
+    for (const [cell, draft] of Object.entries(stagedDrafts)) {
+      const [entryId, locale] = splitCell(cell)
+      if (!localeSet.has(locale)) continue
+      draftCount += 1
+      touchedEntries.add(entryId)
+      const loadedMap = base.translationsByEntryId.get(entryId)
+      if (loadedMap) {
+        const origValue = loadedMap.get(locale)?.value ?? ''
+        if (draft.value !== origValue) changedCells.add(cell)
+        const origEmpty = !origValue.trim()
+        const nextEmpty = !draft.value.trim()
+        if (origEmpty && !nextEmpty) missingDelta -= 1
+        else if (!origEmpty && nextEmpty) missingDelta += 1
+      } else {
+        const pBase = proposalBaselines[entryId]
+        if (pBase) {
+          const origValue = pBase.existing[locale] ?? ''
+          if (draft.value !== origValue) changedCells.add(cell)
+          const origEmpty = !origValue.trim()
+          const nextEmpty = !draft.value.trim()
+          if (origEmpty && !nextEmpty) missingDelta -= 1
+          else if (!origEmpty && nextEmpty) missingDelta += 1
+        } else if (draft.value.trim()) {
+          changedCells.add(cell)
+        }
+      }
+    }
+
+    const addedPublishable = new Set<string>()
+    const removedPublishable = new Set<string>()
+    for (const entryId of touchedEntries) {
+      const entry = base.entriesById.get(entryId)
+      if (entry) {
+        const wasPub = base.basePublishableIds.has(entryId)
+        const nowPub = isEntryPublishableWithDrafts(
+          entry,
+          base.translationsByEntryId.get(entryId),
+          locales,
+          (id, loc) => stagedDrafts[`${id}:${loc}`]
+        )
+        if (!wasPub && nowPub) addedPublishable.add(entryId)
+        else if (wasPub && !nowPub) removedPublishable.add(entryId)
+      } else {
+        const pBase = proposalBaselines[entryId]
+        if (pBase && pBase.publishable === false) {
+          const changed = locales.some((loc) => {
+            const draft = stagedDrafts[`${entryId}:${loc}`]
+            return draft !== undefined && draft.value !== (pBase.existing[loc] ?? '')
+          })
+          if (changed) addedPublishable.add(entryId)
+        }
+      }
+    }
+
+    return {
+      draftCount,
+      changedCells,
+      missingCount: Math.max(0, base.baseMissingCount + missingDelta),
+      addedPublishable,
+      removedPublishable,
+      publishableCount:
+        base.basePublishableCount + addedPublishable.size - removedPublishable.size,
+    }
+  }, [base, stagedDrafts, proposalBaselines, locales, localeSet])
+
+  // Tier 3: Manual-edit overlay — iterates ONLY over human-edited cells (O(|manualDrafts|)).
+  const manualOverlay = useMemo(() => {
+    const touchedEntries = new Set<string>()
+    let draftCount = afterStaged.draftCount
+    let missingDelta = 0
+    let hasTranslationChanges = afterStaged.changedCells.size > 0
+    const revertedStagedChanges = new Set<string>()
+
+    for (const [cell, draft] of Object.entries(manualDrafts)) {
+      const [entryId, locale] = splitCell(cell)
+      if (!localeSet.has(locale)) continue
+      const staged = stagedDrafts[cell]
+      if (!staged) draftCount += 1
+      touchedEntries.add(entryId)
+      const origValue = base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? ''
+      if (draft.value !== origValue) {
+        hasTranslationChanges = true
+      } else if (afterStaged.changedCells.has(cell)) {
+        revertedStagedChanges.add(cell)
+      }
+      const prevValue = staged?.value ?? origValue
+      const prevEmpty = !prevValue.trim()
+      const nextEmpty = !draft.value.trim()
+      if (prevEmpty && !nextEmpty) missingDelta -= 1
+      else if (!prevEmpty && nextEmpty) missingDelta += 1
+    }
+    if (
+      afterStaged.changedCells.size > 0 &&
+      revertedStagedChanges.size === afterStaged.changedCells.size
+    ) {
+      hasTranslationChanges = Object.entries(manualDrafts).some(([cell, draft]) => {
+        const [entryId, locale] = splitCell(cell)
+        if (!localeSet.has(locale)) return false
+        const origValue = base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? ''
+        return draft.value !== origValue
+      })
+    }
+
+    const addedPublishable = new Set(afterStaged.addedPublishable)
+    const removedPublishable = new Set(afterStaged.removedPublishable)
+    for (const entryId of touchedEntries) {
+      const entry = base.entriesById.get(entryId)
+      if (!entry) continue
+      const wasBasePub = base.basePublishableIds.has(entryId)
+      const nowPub = isEntryPublishableWithDrafts(
+        entry,
+        base.translationsByEntryId.get(entryId),
+        locales,
+        (id, loc) => manualDrafts[`${id}:${loc}`] ?? stagedDrafts[`${id}:${loc}`]
+      )
+      addedPublishable.delete(entryId)
+      removedPublishable.delete(entryId)
+      if (!wasBasePub && nowPub) addedPublishable.add(entryId)
+      else if (wasBasePub && !nowPub) removedPublishable.add(entryId)
+    }
+
+    return {
+      draftCount,
+      hasTranslationChanges,
+      missingCount: Math.max(0, afterStaged.missingCount + missingDelta),
+      addedPublishable,
+      removedPublishable,
+      publishableCount:
+        base.basePublishableCount + addedPublishable.size - removedPublishable.size,
+    }
+  }, [base, afterStaged, stagedDrafts, manualDrafts, locales, localeSet])
+
+  const totalPages = Math.max(1, Math.ceil(base.total / BATCH_PAGE_SIZE))
+  const activePage = Math.min(page, totalPages)
+
+  // Tier 4: Visible page slice — merges drafts only for the <= 50 rows on screen.
+  const visibleData = useMemo(() => {
+    const rawItems = query.data?.items ?? []
+    const pageItems = serverPaginated
+      ? rawItems
+      : rawItems.slice((activePage - 1) * BATCH_PAGE_SIZE, activePage * BATCH_PAGE_SIZE)
+
+    const visibleTranslationMaps = new Map<string, Map<string, Translation>>()
+    const visible = pageItems.map((entry) => {
+      const origMap = base.translationsByEntryId.get(entry.id)
+      const mergedMap = new Map<string, Translation>()
+      const mergedList: Translation[] = []
+      const seenLocales = new Set<string>()
+      const allLocales = [...(origMap?.keys() ?? []), ...locales]
+      for (const locale of allLocales) {
+        if (seenLocales.has(locale)) continue
+        seenLocales.add(locale)
+        const original = origMap?.get(locale)
+        const cell = `${entry.id}:${locale}`
+        const draft = manualDrafts[cell] ?? stagedDrafts[cell]
+        const merged: Translation = {
+          id: original?.id ?? null,
+          updated_at: original?.updated_at ?? null,
+          locale,
+          value: draft?.value ?? original?.value ?? '',
+          published_value: original?.published_value ?? null,
+          confidence: draft ? draft.score : (original?.confidence ?? null),
+        }
+        mergedMap.set(locale, merged)
+        mergedList.push(merged)
+      }
+      visibleTranslationMaps.set(entry.id, mergedMap)
+      return { ...entry, translations: mergedList }
+    })
+
+    return { visible, visibleTranslationMaps }
+  }, [query.data, serverPaginated, activePage, base.translationsByEntryId, locales, stagedDrafts, manualDrafts])
+
+  const isPublishable = useCallback(
+    (entryId: string) => {
+      if (manualOverlay.addedPublishable.has(entryId)) return true
+      if (manualOverlay.removedPublishable.has(entryId)) return false
+      return base.basePublishableIds.has(entryId)
+    },
+    [base.basePublishableIds, manualOverlay.addedPublishable, manualOverlay.removedPublishable]
+  )
+
+  const originalValue = useCallback(
+    (entryId: string, locale: string) =>
+      base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? '',
+    [base.translationsByEntryId]
+  )
+
   function stage(items: TranslateProposalItem[]) {
     if (!mounted.current) return
-    const members = new Map(query.data?.items.map((entry) => [entry.id, entry]))
+    const members = baseEntriesRef.current
     if (
-      items.some(
-        (item) =>
-          !members.has(item.string_id) ||
-          members.get(item.string_id)?.source_text !== item.source_text
-      )
+      items.some((item) => {
+        const known = members.get(item.string_id)
+        if (!known) return !serverPaginated
+        return known.source_text !== item.source_text
+      })
     ) {
       setError(
         'The source changed during translation. Restart the workflow to load the latest batch.'
@@ -81,15 +448,19 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       setJobId(null)
       return
     }
-    const currentDrafts = draftsRef.current
+    const currentStaged = stagedDraftsRef.current
+    const currentManual = manualDraftsRef.current
     const successful = items.flatMap((item) =>
       Object.entries(item.translations)
-        .filter(
-          ([locale, value]) =>
-            requested.current.has(`${item.string_id}:${locale}`) &&
+        .filter(([locale, value]) => {
+          const cell = `${item.string_id}:${locale}`
+          return (
+            (serverPaginated ? localeSet.has(locale) : requested.current.has(cell)) &&
             value.trim() &&
-            !currentDrafts[`${item.string_id}:${locale}`]
-        )
+            !currentManual[cell] &&
+            !currentStaged[cell]
+          )
+        })
         .map(([locale, value]) => ({ item, locale, value }))
     )
     const newDrafts = Object.fromEntries(
@@ -98,8 +469,23 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         { value, source: item.source_text, score: item.scores?.[locale] ?? null },
       ])
     )
-    draftsRef.current = { ...currentDrafts, ...newDrafts }
-    setDrafts((previous) => ({ ...previous, ...newDrafts }))
+    const nextStaged = { ...currentStaged, ...newDrafts }
+    stagedDraftsRef.current = nextStaged
+    setStagedDrafts(nextStaged)
+    setProposalBaselines((previous) => {
+      let changed = false
+      const next = { ...previous }
+      for (const item of items) {
+        if (item.existing_translations !== undefined || item.existing_publishable !== undefined) {
+          next[item.string_id] = {
+            existing: item.existing_translations ?? {},
+            publishable: item.existing_publishable,
+          }
+          changed = true
+        }
+      }
+      return changed ? next : previous
+    })
     setQaBaselines((previous) => ({
       ...previous,
       ...Object.fromEntries(
@@ -111,30 +497,43 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     }))
     setJobId(null)
     const staged = new Set(successful.map(({ item, locale }) => `${item.string_id}:${locale}`))
-    const remaining = [...requested.current].filter(
-      (cell) => !currentDrafts[cell] && !staged.has(cell)
-    ).length
+    let remaining: number
+    if (serverPaginated) {
+      const filled = new Set<string>()
+      for (const cell of [...Object.keys(nextStaged), ...Object.keys(currentManual)]) {
+        const [, loc] = splitCell(cell)
+        if (localeSet.has(loc)) filled.add(cell)
+      }
+      remaining = Math.max(0, base.total * locales.length - filled.size)
+    } else {
+      remaining = [...requested.current].filter(
+        (cell) => !currentManual[cell] && !currentStaged[cell] && !staged.has(cell)
+      ).length
+    }
     setNotice(
       remaining
         ? `${remaining} translations still need review. Retry unresolved translations or edit them manually.`
         : 'Translations are ready for review. Save as draft to keep reviewing, or publish when ready.'
     )
   }
+
   function edit(entry: StringEntry, locale: string, value: string) {
-    if (operation.current || stale || !locales.includes(locale)) return
+    if (operation.current || stale || !localeSet.has(locale)) return
     setStarted(true)
     setCompletion(null)
     setNotice('')
     const next = { value, source: entry.source_text, score: null }
-    draftsRef.current = {
-      ...draftsRef.current,
-      [`${entry.id}:${locale}`]: next,
+    const cell = `${entry.id}:${locale}`
+    manualDraftsRef.current = {
+      ...manualDraftsRef.current,
+      [cell]: next,
     }
-    setDrafts((previous) => ({
+    setManualDrafts((previous) => ({
       ...previous,
-      [`${entry.id}:${locale}`]: next,
+      [cell]: next,
     }))
   }
+
   const job = useQuery({
     queryKey: ['batch-translation-job', jobId],
     queryFn: () => jobsApi.get(jobId!),
@@ -166,16 +565,32 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [job.data])
 
-  const remaining = (query.data?.items ?? []).flatMap((entry) =>
-    locales
-      .filter((locale) => !drafts[`${entry.id}:${locale}`])
-      .map((locale) => `${entry.id}:${locale}`)
-  )
-  const unresolved = generationStarted ? remaining : []
+  const totalTargetCells = base.total * locales.length
+  const remainingCount = Math.max(0, totalTargetCells - manualOverlay.draftCount)
+  const unresolvedCount = generationStarted ? remainingCount : 0
+
   async function translate() {
-    if (operation.current || !locales.length || jobId || stale || !remaining.length) return
-    requested.current = new Set(remaining)
-    if (!requested.current.size) return
+    if (operation.current || !locales.length || jobId || stale || remainingCount <= 0) return
+    const allDrafts = { ...stagedDraftsRef.current, ...manualDraftsRef.current }
+    if (!serverPaginated) {
+      const nextRequested = new Set<string>()
+      for (const entry of query.data?.items ?? []) {
+        for (const locale of locales) {
+          const cell = `${entry.id}:${locale}`
+          if (!allDrafts[cell]) nextRequested.add(cell)
+        }
+      }
+      requested.current = nextRequested
+      if (!requested.current.size) return
+    }
+
+    const excludeByEntry: Record<string, string[]> = {}
+    for (const cell of Object.keys(allDrafts)) {
+      const [id, locale] = splitCell(cell)
+      if (!localeSet.has(locale)) continue
+      ;(excludeByEntry[id] ??= []).push(locale)
+    }
+
     setGenerationStarted(true)
     operation.current = true
     setAction('translate')
@@ -191,12 +606,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         pending_delete: false,
         overwrite: true,
         locales,
-        exclude_cells: Object.fromEntries(
-          (query.data?.items ?? []).flatMap((entry) => {
-            const excluded = locales.filter((locale) => Boolean(drafts[`${entry.id}:${locale}`]))
-            return excluded.length ? [[entry.id, excluded]] : []
-          })
-        ),
+        exclude_cells: excludeByEntry,
       })
       if (!mounted.current) return
       if (result.job_id) setJobId(result.job_id)
@@ -208,26 +618,41 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       if (mounted.current) setAction(null)
     }
   }
+
   async function restart() {
     if (operation.current) return
     operation.current = true
     setAction('restart')
-    draftsRef.current = {}
-    setDrafts({})
+    setPage(1)
+    stagedDraftsRef.current = {}
+    manualDraftsRef.current = {}
+    setStagedDrafts({})
+    setProposalBaselines({})
+    setManualDrafts({})
+    setLoadedEntries({})
     setQaBaselines({})
     setJobId(null)
     setCompletion(null)
     setGenerationStarted(false)
     requested.current.clear()
+    sessionFingerprint.current = null
     setStarted(false)
     setStale(true)
     setError('')
     setRefreshError('')
     setNotice('')
     try {
-      const next = await stringsApi.cliPushBatch(projectRef, batchId)
+      const next = await stringsApi.cliPushBatch(projectRef, batchId, {
+        page: 1,
+        page_size: BATCH_PAGE_SIZE,
+      })
       if (!mounted.current) return
-      qc.setQueryData(key, next)
+      const isMultiPage = next.total != null && next.total > next.items.length
+      setServerPaginated(isMultiPage)
+      sessionFingerprint.current = next.fingerprint
+      setLoadedEntries(Object.fromEntries(next.items.map((item) => [item.id, item])))
+      qc.removeQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
+      qc.setQueryData(['cli-push-batch', projectRef, batchId, 1], next)
       setStale(false)
     } catch (e) {
       if (mounted.current) setError(message(e))
@@ -236,17 +661,23 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       if (mounted.current) setAction(null)
     }
   }
+
   async function save(publish: boolean) {
     const snapshot = query.data
-    if (!snapshot || operation.current || jobId || stale || (publish && unresolved.length)) return
+    if (!snapshot || operation.current || jobId || stale || (publish && unresolvedCount > 0))
+      return
     operation.current = true
     setAction(publish ? 'publish' : 'draft')
     setError('')
+    const allDrafts = { ...stagedDraftsRef.current, ...manualDraftsRef.current }
+    const orderedLoaded = [...base.entriesById.values()]
     try {
       const submit = publish ? stringsApi.publishCliPushBatch : stringsApi.saveCliPushBatch
       const result = await submit(projectRef, batchId, {
-        fingerprint: snapshot.fingerprint,
-        items: buildBatchPublishItems(snapshot.items, drafts),
+        fingerprint: sessionFingerprint.current || snapshot.fingerprint,
+        items: buildBatchPublishItems(orderedLoaded, allDrafts, {
+          includeUnlisted: serverPaginated,
+        }),
       })
       refreshProjectContent(qc, projectRef)
       const published = publish && result.affected > 0
@@ -276,11 +707,22 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       setNotice('')
       setStale(true)
       try {
-        const next = await stringsApi.cliPushBatch(projectRef, batchId)
+        const next = await stringsApi.cliPushBatch(projectRef, batchId, {
+          page: requestPage,
+          page_size: BATCH_PAGE_SIZE,
+        })
         if (!mounted.current) return
-        qc.setQueryData(key, next)
-        draftsRef.current = {}
-        setDrafts({})
+        const isMultiPage = next.total != null && next.total > next.items.length
+        setServerPaginated(isMultiPage)
+        sessionFingerprint.current = next.fingerprint
+        setLoadedEntries(Object.fromEntries(next.items.map((item) => [item.id, item])))
+        qc.removeQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
+        qc.setQueryData(['cli-push-batch', projectRef, batchId, requestPage], next)
+        stagedDraftsRef.current = {}
+        manualDraftsRef.current = {}
+        setStagedDrafts({})
+        setProposalBaselines({})
+        setManualDrafts({})
         setQaBaselines({})
         setStale(false)
       } catch (e) {
@@ -299,39 +741,27 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       if (mounted.current) setAction(null)
     }
   }
-  const items =
-    query.data?.items.map((entry) => ({
-      ...entry,
-      translations: [...new Set([...entry.translations.map((t) => t.locale), ...locales])].map(
-        (locale) => {
-          const original = entry.translations.find((t) => t.locale === locale)
-          const draft = drafts[`${entry.id}:${locale}`]
-          return {
-            id: original?.id ?? null,
-            updated_at: original?.updated_at ?? null,
-            locale,
-            value: draft?.value ?? original?.value ?? '',
-            published_value: original?.published_value ?? null,
-            confidence: draft ? draft.score : (original?.confidence ?? null),
-          }
-        }
-      ),
-    })) ?? []
+
   return {
     project,
     query,
-    batch: query.data ? { ...query.data, items } : undefined,
+    batch: query.data,
+    total: base.total,
+    activePage,
+    setPage,
+    visible: visibleData.visible,
+    visibleTranslationMaps: visibleData.visibleTranslationMaps,
+    reviewLocales: base.reviewLocales,
     locales,
-    hasDrafts: Object.keys(drafts).length > 0,
-    hasTranslationChanges: (query.data?.items ?? []).some((entry) =>
-      locales.some((locale) => {
-        const draft = drafts[`${entry.id}:${locale}`]
-        const saved = entry.translations.find((translation) => translation.locale === locale)
-        return draft !== undefined && draft.value !== (saved?.value ?? '')
-      })
-    ),
-    canTranslate: remaining.length > 0,
-    unresolvedCount: unresolved.length,
+    localeSet,
+    publishableCount: manualOverlay.publishableCount,
+    isPublishable,
+    missingCount: manualOverlay.missingCount,
+    originalValue,
+    hasDrafts: manualOverlay.draftCount > 0,
+    hasTranslationChanges: manualOverlay.hasTranslationChanges,
+    canTranslate: remainingCount > 0,
+    unresolvedCount,
     edit,
     busy: Boolean(action) || Boolean(jobId),
     publishing: action === 'publish',
@@ -365,6 +795,5 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       setJobId(null)
       setNotice('Generation stopped in this workflow. Nothing was saved.')
     },
-    preview: buildPublishPreview(items),
   }
 }

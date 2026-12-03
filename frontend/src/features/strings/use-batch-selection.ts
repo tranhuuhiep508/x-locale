@@ -6,7 +6,7 @@ import type { StringEntry } from '@/lib/api/types'
 import { queryKeys } from '@/lib/query-keys'
 import { batchActionSelection } from './batch-selection'
 
-/** Use visible rows directly; hydrate off-page selections with one read-only request. */
+/** Use visible rows directly; hydrate off-page selections with paged read-only requests. */
 export function useBatchSelection(
   projectId: string,
   rowSelection: RowSelectionState,
@@ -23,7 +23,27 @@ export function useBatchSelection(
   const needsLookup = ids.length > visibleSelected.length
   const selectedQuery = useQuery({
     queryKey: queryKeys.projects.strings.selection(projectId, ids),
-    queryFn: () => stringsApi.publishPreview(projectId, { string_ids: ids }),
+    queryFn: async ({ signal }) => {
+      const first = await stringsApi.publishPreview(projectId, {
+        string_ids: ids,
+        page_size: 200,
+      })
+      const total = first.total ?? first.items.length
+      if (total <= first.items.length || signal.aborted) return first
+      const pageSize = first.page_size ?? (first.items.length || 200)
+      const totalPages = Math.ceil(total / pageSize)
+      const byId = new Map<string, StringEntry>(first.items.map((item) => [item.id, item]))
+      for (let page = 2; page <= totalPages; page += 1) {
+        if (signal.aborted) break
+        const next = await stringsApi.publishPreview(projectId, {
+          string_ids: ids,
+          page,
+          page_size: pageSize,
+        })
+        for (const item of next.items) byId.set(item.id, item)
+      }
+      return { ...first, items: [...byId.values()] }
+    },
     enabled: needsLookup,
     retry: false,
   })

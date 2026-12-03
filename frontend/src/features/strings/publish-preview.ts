@@ -1,6 +1,11 @@
 import { differs, isReleased } from '@/features/strings/working-copy'
 import { ApiError } from '@/lib/api/client'
-import type { BatchFilter, BatchRequest, StringEntry } from '@/lib/api/types'
+import type {
+  BatchFilter,
+  BatchRequest,
+  PublishPreviewRequest,
+  StringEntry,
+} from '@/lib/api/types'
 import type { StringsSearch } from '@/lib/schemas'
 import { resolveStringTimeForApi } from '@/lib/time-range'
 
@@ -40,6 +45,8 @@ export type PublishPreview = {
 }
 
 export const PUBLISH_KIND_ORDER: PublishKind[] = ['new', 'update', 'removal', 'noop']
+
+export const PUBLISH_PREVIEW_PAGE_SIZE = 50
 
 export const PUBLISH_FINGERPRINT_MISMATCH = 'publish_fingerprint_mismatch'
 
@@ -261,12 +268,29 @@ export function previewCountLabel(counts: PublishPreviewCounts): string {
   return parts.join(' · ')
 }
 
+export function countPublishableChanges(counts: PublishPreviewCounts): number {
+  return counts.new + counts.update + counts.removal
+}
+
 export function hasPublishableChanges(preview: PublishPreview): boolean {
   return preview.publishableIds.length > 0
 }
 
-export function publishConfirmRequest(publishableIds: string[], fingerprint: string): BatchRequest {
-  return { action: 'publish', string_ids: publishableIds, fingerprint }
+export type PublishPreviewScope = Pick<PublishPreviewRequest, 'string_ids' | 'filter'>
+
+export function publishConfirmRequest(
+  target: string[] | PublishPreviewScope,
+  fingerprint: string,
+): BatchRequest {
+  if (Array.isArray(target)) {
+    return { action: 'publish', string_ids: target, fingerprint }
+  }
+  return {
+    action: 'publish',
+    ...(target.string_ids ? { string_ids: target.string_ids } : {}),
+    ...(target.filter ? { filter: target.filter } : {}),
+    fingerprint,
+  }
 }
 
 function errorCode(error: unknown): string | undefined {

@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy.engine import Connection
-from sqlalchemy.orm import Session, joinedload, object_session
+from sqlalchemy.orm import Session, joinedload, object_session, selectinload
 
 from app.activity import attach_batch
 from app.ai import (
@@ -40,7 +40,9 @@ from app.services.job_progress import write_job_progress
 from app.services.jobs import _finish, owned_job_connection
 from app.services.strings import (
     _missing_locales_clause,
+    _uuid_any,
     filtered_string_query,
+    is_publishable_entry,
     load_string_entries,
     validate_locales,
 )
@@ -79,7 +81,7 @@ def _entries_query(
     if not payload.overwrite:
         query = query.filter(_missing_locales_clause(db, locales))
     if payload.scope == "strings" and payload.string_ids:
-        query = query.filter(StringEntry.id.in_(payload.string_ids))
+        query = query.filter(_uuid_any(StringEntry.id, payload.string_ids, "translate_string_ids"))
     return query
 
 
@@ -88,8 +90,8 @@ def _load_entries_by_ids(db: Session, ids: list[uuid.UUID]) -> list[StringEntry]
         return []
     entries = (
         db.query(StringEntry)
-        .options(joinedload(StringEntry.translations), joinedload(StringEntry.module))
-        .filter(StringEntry.id.in_(ids))
+        .options(selectinload(StringEntry.translations), joinedload(StringEntry.module))
+        .filter(_uuid_any(StringEntry.id, ids, "load_translate_ids"))
         .all()
     )
     by_id = {entry.id: entry for entry in entries}
@@ -499,6 +501,10 @@ def _proposal_fields(
         "module_slug": entry.module.slug if entry.module else None,
         "module_name": entry.module.name if entry.module else None,
         "description": _description_for(entry, descriptions),
+        "existing_translations": {
+            t.locale: t.value for t in (entry.translations or []) if t.value
+        },
+        "existing_publishable": is_publishable_entry(entry),
     }
 
 

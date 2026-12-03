@@ -107,8 +107,8 @@ export const stringsApi = {
     api.post<BatchResult>(`/projects/${projectId}/cli-push-batches/${batchId}/draft`, body),
   publishCliPushBatch: (projectId: string, batchId: string, body: CliPushPublishRequest) =>
     api.post<BatchResult>(`/projects/${projectId}/cli-push-batches/${batchId}/publish`, body),
-  cliPushBatch: (projectId: string, batchId: string) =>
-    api.get<CliPushBatch>(`/projects/${projectId}/cli-push-batches/${batchId}`),
+  cliPushBatch: (projectId: string, batchId: string, params?: { page?: number; page_size?: number }) =>
+    api.get<CliPushBatch>(`/projects/${projectId}/cli-push-batches/${batchId}`, params),
   translateMemory: (projectId: string, body: TranslationMemoryRequest) =>
     api.post<TranslationMemoryResult>(`/projects/${projectId}/translate/memory`, body),
   list: (projectId: string, params: StringListParams) =>

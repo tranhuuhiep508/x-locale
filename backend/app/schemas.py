@@ -497,14 +497,33 @@ class BatchResult(BaseModel):
     batch_id: UUID
 
 
+PublishPreviewKind = Literal["new", "update", "removal", "noop"]
+PublishPreviewOrder = Literal["key", "kind"]
+
+
+class PublishPreviewCountsOut(BaseModel):
+    new: int = 0
+    update: int = 0
+    removal: int = 0
+    noop: int = 0
+
+
 class PublishPreviewRequest(BaseModel):
     string_ids: list[UUID] | None = None
     filter: BatchFilter | None = None
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+    kind: PublishPreviewKind | None = None
+    order: PublishPreviewOrder = "key"
 
 
 class PublishPreviewEntriesOut(BaseModel):
     items: list[StringOut]
     fingerprint: str
+    total: int = 0
+    page: int = 1
+    page_size: int = 50
+    counts: PublishPreviewCountsOut = Field(default_factory=PublishPreviewCountsOut)
 
 
 class CliPushBatchOut(PublishPreviewEntriesOut):
@@ -514,6 +533,8 @@ class CliPushBatchOut(PublishPreviewEntriesOut):
     created_count: int
     updated_count: int
     excluded_count: int
+    missing_count: int = 0
+    review_locales: list[str] = Field(default_factory=list)
 
 
 class CliPushPublishItem(BaseModel):
@@ -656,6 +677,8 @@ class TranslateProposalItem(BaseModel):
     issues: dict[str, list[QaIssueOut]] = Field(default_factory=dict)
     memory: dict[str, list[TranslationMemoryMatch]] = Field(default_factory=dict)
     memory_error: str | None = None
+    existing_translations: dict[str, str] = Field(default_factory=dict)
+    existing_publishable: bool | None = None
 
 
 class TranslateProposalsResult(BaseModel):

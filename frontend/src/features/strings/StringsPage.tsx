@@ -47,12 +47,17 @@ import {
 } from '@/features/strings/TranslateReviewDialog'
 import { PublishPreviewDialog } from '@/features/strings/PublishPreviewDialog'
 import {
+  PUBLISH_PREVIEW_PAGE_SIZE,
   buildPublishPreview,
+  countPublishableChanges,
   isPublishFingerprintMismatch,
   publicationErrorMessage,
   publishConfirmRequest,
   reviewPublishSource,
   searchToBatchFilter,
+  type PublishKind,
+  type PublishPreviewCounts,
+  type PublishPreviewScope,
 } from '@/features/strings/publish-preview'
 import {
   batchSuccessMessage,
@@ -282,7 +287,14 @@ export function StringsPage() {
   const [publishOpen, setPublishOpen] = useState(false)
   const [publishEntries, setPublishEntries] = useState<StringEntry[] | null>(null)
   const [publishFingerprint, setPublishFingerprint] = useState<string | null>(null)
-  const publishRequestRef = useRef<PublishPreviewRequest | null>(null)
+  const [publishPage, setPublishPage] = useState(1)
+  const [publishKind, setPublishKind] = useState<PublishKind | null>(null)
+  const [publishTotal, setPublishTotal] = useState(0)
+  const [publishCounts, setPublishCounts] = useState<PublishPreviewCounts | null>(null)
+  const publishRequestRef = useRef<PublishPreviewScope | null>(null)
+  const publishFingerprintRef = useRef<string | null>(null)
+  const publishHasEntriesRef = useRef(false)
+  const publishPreviewRequestId = useRef(0)
   const [searchInput, setSearchInput] = useState(search.q ?? '')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [density, setDensity] = useState<TableDensity>(readStoredDensity)
@@ -400,18 +412,55 @@ export function StringsPage() {
     qc.invalidateQueries({ queryKey: queryKeys.projects.activities.all(projectId) })
   }, [qc, projectId])
 
-  const previewMut = useMutation({
-    mutationFn: (body: PublishPreviewRequest) => stringsApi.publishPreview(projectId, body),
-    onSuccess: (res) => {
-      setPublishEntries(res.items)
-      setPublishFingerprint(res.fingerprint)
-    },
-    onError: () => {
-      toast.error('Failed to load publish preview')
-      setPublishOpen(false)
+  const resetPublishPreviewState = useCallback(
+    ({ close = false, clearScope = false }: { close?: boolean; clearScope?: boolean } = {}) => {
+      publishFingerprintRef.current = null
+      publishHasEntriesRef.current = false
       setPublishEntries(null)
       setPublishFingerprint(null)
-      publishRequestRef.current = null
+      setPublishPage(1)
+      setPublishKind(null)
+      setPublishTotal(0)
+      setPublishCounts(null)
+      if (close) setPublishOpen(false)
+      if (clearScope) publishRequestRef.current = null
+    },
+    [],
+  )
+
+  const previewMut = useMutation({
+    mutationFn: ({ body }: { body: PublishPreviewRequest; requestId: number }) =>
+      stringsApi.publishPreview(projectId, body),
+    onSuccess: (res, { body, requestId }) => {
+      if (requestId !== publishPreviewRequestId.current) return
+      const pinned = publishFingerprintRef.current
+      if (pinned !== null && res.fingerprint !== pinned) {
+        toast.info('Working copy changed. Review the updated preview.')
+        const scope = publishRequestRef.current
+        if (scope && ((body.page ?? 1) !== 1 || body.kind)) {
+          resetPublishPreviewState()
+          publishPreviewRequestId.current += 1
+          previewMut.mutate({
+            body: { ...scope, page: 1, page_size: PUBLISH_PREVIEW_PAGE_SIZE, order: 'kind' },
+            requestId: publishPreviewRequestId.current,
+          })
+          return
+        }
+      }
+      publishFingerprintRef.current = res.fingerprint
+      publishHasEntriesRef.current = true
+      setPublishEntries(res.items)
+      setPublishFingerprint(res.fingerprint)
+      setPublishTotal(res.total ?? res.items.length)
+      setPublishCounts(res.counts ?? null)
+      setPublishPage(res.page ?? body.page ?? 1)
+      setPublishKind(body.kind ?? null)
+    },
+    onError: (_err, { requestId }) => {
+      if (requestId !== publishPreviewRequestId.current) return
+      toast.error('Failed to load publish preview')
+      if (publishHasEntriesRef.current) return
+      resetPublishPreviewState({ close: true, clearScope: true })
     },
   })
 
@@ -426,10 +475,7 @@ export function StringsPage() {
       setRestoreLastConfirm(false)
       setUnpublishConfirm(false)
       if (req.action === 'publish') {
-        setPublishOpen(false)
-        setPublishEntries(null)
-        setPublishFingerprint(null)
-        publishRequestRef.current = null
+        resetPublishPreviewState({ close: true, clearScope: true })
       }
       const message = batchSuccessMessage(req.action, data.affected, selectedCount)
       if (message) {
@@ -443,9 +489,12 @@ export function StringsPage() {
       if (req.action === 'publish' && isPublishFingerprintMismatch(e)) {
         const body = publishRequestRef.current
         if (body) {
-          setPublishEntries(null)
-          setPublishFingerprint(null)
-          previewMut.mutate(body)
+          resetPublishPreviewState()
+          publishPreviewRequestId.current += 1
+          previewMut.mutate({
+            body: { ...body, page: 1, page_size: PUBLISH_PREVIEW_PAGE_SIZE, order: 'kind' },
+            requestId: publishPreviewRequestId.current,
+          })
         }
         toast.info('Working copy changed. Review the updated preview.')
         return
@@ -644,16 +693,51 @@ export function StringsPage() {
 
   const loadPublishPreview = previewMut.mutate
   const requestPublishPreview = useCallback(
-    (body: PublishPreviewRequest, opener: HTMLElement | null = null) => {
+    (body: PublishPreviewScope, opener: HTMLElement | null = null) => {
       dialogOpener.current = opener
       publishRequestRef.current = body
-      setPublishFingerprint(null)
-      setPublishEntries(null)
+      resetPublishPreviewState()
       setPublishOpen(true)
-      loadPublishPreview(body)
+      publishPreviewRequestId.current += 1
+      loadPublishPreview({
+        body: { ...body, page: 1, page_size: PUBLISH_PREVIEW_PAGE_SIZE, order: 'kind' },
+        requestId: publishPreviewRequestId.current,
+      })
     },
-    [loadPublishPreview],
+    [loadPublishPreview, resetPublishPreviewState],
   )
+
+  function handlePublishPageChange(nextPage: number) {
+    const scope = publishRequestRef.current
+    if (!scope || batchMut.isPending) return
+    publishPreviewRequestId.current += 1
+    loadPublishPreview({
+      body: {
+        ...scope,
+        page: nextPage,
+        page_size: PUBLISH_PREVIEW_PAGE_SIZE,
+        order: 'kind',
+        ...(publishKind ? { kind: publishKind } : {}),
+      },
+      requestId: publishPreviewRequestId.current,
+    })
+  }
+
+  function handlePublishKindChange(nextKind: PublishKind | null) {
+    const scope = publishRequestRef.current
+    if (!scope || batchMut.isPending) return
+    publishPreviewRequestId.current += 1
+    loadPublishPreview({
+      body: {
+        ...scope,
+        page: 1,
+        page_size: PUBLISH_PREVIEW_PAGE_SIZE,
+        order: 'kind',
+        ...(nextKind ? { kind: nextKind } : {}),
+      },
+      requestId: publishPreviewRequestId.current,
+    })
+  }
 
   const openEditor = useCallback((entry: StringEntry | null, opener: HTMLElement | null, tab: 'details' | 'history' = 'details') => {
     dialogOpener.current = opener
@@ -928,18 +1012,25 @@ export function StringsPage() {
   }
 
   function closePublishPreview() {
-    if (batchMut.isPending || previewMut.isPending) return
-    setPublishOpen(false)
-    setPublishEntries(null)
-    setPublishFingerprint(null)
-    publishRequestRef.current = null
+    if (batchMut.isPending) return
+    publishPreviewRequestId.current += 1
+    resetPublishPreviewState({ close: true, clearScope: true })
   }
 
   function confirmPublishPreview() {
-    if (!publishPreview || !publishFingerprint || publishPreview.publishableIds.length === 0) return
+    const scope = publishRequestRef.current
+    const effectiveCounts = publishCounts ?? publishPreview?.counts ?? null
+    if (!scope || !publishFingerprint || !effectiveCounts) return
+    const publishableCount = countPublishableChanges(effectiveCounts)
+    if (publishableCount === 0) return
+    const scopeTotal =
+      effectiveCounts.new +
+      effectiveCounts.update +
+      effectiveCounts.removal +
+      effectiveCounts.noop
     batchMut.mutate({
-      request: publishConfirmRequest(publishPreview.publishableIds, publishFingerprint),
-      selectedCount: publishEntries?.length ?? publishPreview.publishableIds.length,
+      request: publishConfirmRequest(scope, publishFingerprint),
+      selectedCount: scopeTotal || publishEntries?.length || publishableCount,
     })
   }
 
@@ -1389,8 +1480,16 @@ export function StringsPage() {
       <PublishPreviewDialog
         open={publishOpen}
         preview={publishPreview}
+        counts={publishCounts}
+        total={publishTotal}
+        page={publishPage}
+        pageSize={PUBLISH_PREVIEW_PAGE_SIZE}
         loading={previewMut.isPending && publishEntries == null}
+        pageLoading={previewMut.isPending && publishEntries != null}
         confirming={batchMut.isPending && publishOpen}
+        activeKind={publishKind}
+        onPageChange={handlePublishPageChange}
+        onKindChange={handlePublishKindChange}
         onClose={closePublishPreview}
         onCloseAutoFocus={restoreDialogFocus}
         onConfirm={confirmPublishPreview}

@@ -64,6 +64,7 @@ describe('useBatchSelection', () => {
     expect(result.current.checking).toBe(true)
     await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledWith('p1', {
       string_ids: ['deleted', 'pending'],
+      page_size: 200,
     }))
     resolve({ items: [deleted, pending], fingerprint: 'fp' })
     await waitFor(() => expect(result.current.ready).toBe(true))
@@ -103,5 +104,38 @@ describe('useBatchSelection', () => {
     await result.current.retry()
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.error).toBe(false)
+  })
+
+  it('fetches remaining selection pages with page_size 200 and deduplicates entries', async () => {
+    const { wrapper } = setup()
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: [entry('a', { pending_delete: true })],
+        fingerprint: 'fp',
+        total: 2,
+        page: 1,
+        page_size: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [entry('a', { pending_delete: true }), entry('b', { deleted_at: '2026-02-01T00:00:00Z' })],
+        fingerprint: 'fp',
+        total: 2,
+        page: 2,
+        page_size: 1,
+      })
+    const { result } = renderHook(() => useBatchSelection('p1', { a: true, b: true }, []), { wrapper })
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(1, 'p1', {
+      string_ids: ['a', 'b'],
+      page_size: 200,
+    })
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(2, 'p1', {
+      string_ids: ['a', 'b'],
+      page: 2,
+      page_size: 1,
+    })
+    expect(result.current.entries).toHaveLength(2)
+    expect(result.current.actions.discard_delete).toEqual(['a'])
+    expect(result.current.actions.restore).toEqual(['b'])
   })
 })

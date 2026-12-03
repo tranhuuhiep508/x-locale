@@ -603,3 +603,109 @@ def test_combined_undo_conflict_preserves_state_until_force_confirmation(client)
     restored = client.get(f"{root}/strings/{sid}").json()
     assert restored["status"] == "draft" and restored["published_key"] is None
     assert all(t["value"] == "" and t["published_value"] is None for t in restored["translations"])
+
+
+def test_cli_push_batch_paginates_with_full_counts_and_fingerprint(client):
+    pid = make_project(client, targets=["en", "ja"])["id"]
+    root = f"/api/projects/{pid}"
+    pushed = push(client, pid, {f"batch.key.{i:03d}": f"Nguồn {i}" for i in range(55)})
+    bid = pushed["batch_id"]
+
+    p1 = client.get(f"{root}/cli-push-batches/{bid}", params={"page": 1, "page_size": 20})
+    p2 = client.get(f"{root}/cli-push-batches/{bid}", params={"page": 2, "page_size": 20})
+    p3 = client.get(f"{root}/cli-push-batches/{bid}", params={"page": 3, "page_size": 20})
+    assert p1.status_code == 200 and p2.status_code == 200 and p3.status_code == 200
+
+    b1, b2, b3 = p1.json(), p2.json(), p3.json()
+    assert len(b1["items"]) == 20
+    assert len(b2["items"]) == 20
+    assert len(b3["items"]) == 15
+    assert b1["total"] == 55
+    assert b1["page"] == 1
+    assert b1["page_size"] == 20
+    assert b1["counts"] == {"new": 55, "update": 0, "removal": 0, "noop": 0}
+    assert b1["missing_count"] == 110
+    assert b1["review_locales"] == ["en", "ja"]
+    assert b1["fingerprint"] == b2["fingerprint"] == b3["fingerprint"]
+    keys = [item["key"] for b in (b1, b2, b3) for item in b["items"]]
+    assert len(set(keys)) == 55
+    assert keys == sorted(keys)
+
+
+def test_cli_push_chunked_save_and_publish_with_small_chunks(client, monkeypatch):
+    from app.services import publish_preview as pp
+
+    monkeypatch.setattr(pp, "_SCAN_CHUNK_SIZE", 5)
+    monkeypatch.setattr(pp, "_FINGERPRINT_SPOOL_BYTES", 256)
+
+    pid = make_project(client, targets=["en"])["id"]
+    root = f"/api/projects/{pid}"
+    pushed = push(client, pid, {f"chunk.{i:02d}": f"Nguồn {i}" for i in range(14)})
+    bid = pushed["batch_id"]
+
+    batch = workspace(client, pid, bid)
+    first_two = batch["items"][:2]
+    draft_res = client.post(
+        f"{root}/cli-push-batches/{bid}/draft",
+        json={
+            "fingerprint": batch["fingerprint"],
+            "items": [
+                {
+                    "string_id": item["id"],
+                    "expected_source_text": item["source_text"],
+                    "translations": {"en": f"Draft {item['key']}"},
+                }
+                for item in first_two
+            ],
+        },
+    )
+    assert draft_res.status_code == 200, draft_res.text
+    assert draft_res.json()["affected"] == 2
+
+    refreshed = workspace(client, pid, bid)
+    pub_res = client.post(
+        f"{root}/cli-push-batches/{bid}/publish",
+        json={"fingerprint": refreshed["fingerprint"], "items": []},
+    )
+    assert pub_res.status_code == 200, pub_res.text
+    assert pub_res.json()["affected"] == 14
+    assert all(
+        row["status"] == "public"
+        for row in client.get(f"{root}/strings", params={"page_size": 50}).json()["items"]
+    )
+
+
+def test_translate_proposals_include_existing_baseline(client, monkeypatch):
+    from app.ai import TranslatedCell
+    from app.services import translate as translate_service
+
+    pid = make_project(client, targets=["en", "ja"])["id"]
+    root = f"/api/projects/{pid}"
+    live = client.post(
+        f"{root}/strings",
+        json={
+            "key": "greet",
+            "source_text": "Xin chào",
+            "translations": {"en": "Hello", "ja": ""},
+            "status": "public",
+        },
+    ).json()
+
+    monkeypatch.setattr(
+        translate_service,
+        "translate_batch",
+        lambda base, items, on_progress=None: {
+            items[0].id: {
+                "en": TranslatedCell(text="Hi", confidence=90),
+                "ja": TranslatedCell(text="こんにちは", confidence=90),
+            }
+        },
+    )
+    res = client.post(
+        f"{root}/translate/proposals",
+        json={"scope": "strings", "string_ids": [live["id"]], "locales": ["en", "ja"], "overwrite": True},
+    )
+    assert res.status_code == 200, res.text
+    item = res.json()["items"][0]
+    assert item["existing_translations"] == {"en": "Hello"}
+    assert item["existing_publishable"] is False

@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Spinner } from '@/components/ui/spinner'
 import type { StringEntry } from '@/lib/api/types'
@@ -13,7 +14,15 @@ export function TranslatePublishReview({
   entries: StringEntry[] | null
   loading: boolean
 }) {
-  if (!entries) {
+  const preview = useMemo(
+    () => (entries ? buildPublishPreview(entries) : null),
+    [entries],
+  )
+  const empty = useMemo(
+    () => (entries ? emptyPublicLocales(entries) : []),
+    [entries],
+  )
+  if (!entries || !preview) {
     return (
       <div className="flex min-h-72 flex-col items-center justify-center gap-3 text-sm text-muted-foreground" aria-live="polite">
         {loading ? <Spinner /> : null}
@@ -21,8 +30,6 @@ export function TranslatePublishReview({
       </div>
     )
   }
-  const preview = buildPublishPreview(entries)
-  const empty = emptyPublicLocales(entries)
   return (
     <div className="flex flex-col gap-4 animate-step-fade" aria-busy={loading}>
       {empty.length > 0 ? (

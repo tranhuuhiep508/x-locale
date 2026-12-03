@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ReviewDialogBody,
   ReviewDialogContent,
@@ -7,18 +8,21 @@ import {
 import { CheckCircle } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DataPagination } from '@/components/ui/data-pagination'
 import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Spinner } from '@/components/ui/spinner'
 import {
   PUBLISH_KIND_ORDER,
+  PUBLISH_PREVIEW_PAGE_SIZE,
   PUBLISH_SECTION_LABEL,
-  hasPublishableChanges,
+  countPublishableChanges,
   previewCountLabel,
   rowsForKind,
   type PublishFieldChange,
   type PublishKind,
   type PublishPreview,
+  type PublishPreviewCounts,
   type PublishPreviewRow,
 } from '@/features/strings/publish-preview'
 import { cn } from '@/lib/utils'
@@ -130,7 +134,15 @@ function PreviewRow({ row }: { row: PublishPreviewRow }) {
   )
 }
 
-function Section({ kind, rows }: { kind: PublishKind; rows: PublishPreviewRow[] }) {
+function Section({
+  kind,
+  rows,
+  totalCount,
+}: {
+  kind: PublishKind
+  rows: PublishPreviewRow[]
+  totalCount?: number
+}) {
   if (rows.length === 0) return null
   return (
     <section className="flex flex-col gap-2.5" aria-label={PUBLISH_SECTION_LABEL[kind]}>
@@ -139,7 +151,7 @@ function Section({ kind, rows }: { kind: PublishKind; rows: PublishPreviewRow[] 
           {PUBLISH_SECTION_LABEL[kind]}
         </h3>
         <Badge variant="secondary" className="font-mono text-2xs tabular-nums">
-          {rows.length}
+          {totalCount ?? rows.length}
         </Badge>
       </div>
       <ul className="flex flex-col gap-2.5">
@@ -151,12 +163,79 @@ function Section({ kind, rows }: { kind: PublishKind; rows: PublishPreviewRow[] 
   )
 }
 
-export function PublishPreviewContent({ preview }: { preview: PublishPreview }) {
+export function PublishPreviewContent({
+  preview,
+  counts,
+  pageSize = PUBLISH_PREVIEW_PAGE_SIZE,
+  serverPaginated = false,
+  onClientPageChange,
+}: {
+  preview: PublishPreview
+  counts?: PublishPreviewCounts | null
+  pageSize?: number
+  serverPaginated?: boolean
+  onClientPageChange?: () => void
+}) {
+  const [clientState, setClientState] = useState<{ preview: PublishPreview; page: number }>({
+    preview,
+    page: 1,
+  })
+  const page = clientState.preview === preview ? clientState.page : 1
+  const orderedRows = useMemo(
+    () =>
+      serverPaginated
+        ? []
+        : PUBLISH_KIND_ORDER.flatMap((kind) => rowsForKind(preview, kind)),
+    [preview, serverPaginated],
+  )
+  const totalPages = Math.max(1, Math.ceil(orderedRows.length / pageSize))
+  const activePage = Math.min(page, totalPages)
+
+  const sections = useMemo(() => {
+    if (serverPaginated) {
+      return PUBLISH_KIND_ORDER.map((kind) => ({
+        kind,
+        rows: rowsForKind(preview, kind),
+        totalCount: counts?.[kind],
+      }))
+    }
+    const start = (activePage - 1) * pageSize
+    const slice = orderedRows.slice(start, start + pageSize)
+    const grouped: Record<PublishKind, PublishPreviewRow[]> = {
+      new: [],
+      update: [],
+      removal: [],
+      noop: [],
+    }
+    for (const row of slice) grouped[row.kind].push(row)
+    return PUBLISH_KIND_ORDER.map((kind) => ({
+      kind,
+      rows: grouped[kind],
+      totalCount: (counts ?? preview.counts)[kind],
+    }))
+  }, [serverPaginated, preview, counts, activePage, pageSize, orderedRows])
+
   return (
     <div className="flex flex-col gap-6">
-      {PUBLISH_KIND_ORDER.map((kind) => (
-        <Section key={kind} kind={kind} rows={rowsForKind(preview, kind)} />
+      {sections.map((section) => (
+        <Section
+          key={section.kind}
+          kind={section.kind}
+          rows={section.rows}
+          totalCount={section.totalCount}
+        />
       ))}
+      {!serverPaginated && orderedRows.length > pageSize ? (
+        <DataPagination
+          page={activePage}
+          pageSize={pageSize}
+          total={orderedRows.length}
+          onPageChange={(nextPage) => {
+            setClientState({ preview, page: nextPage })
+            onClientPageChange?.()
+          }}
+        />
+      ) : null}
     </div>
   )
 }
@@ -164,24 +243,54 @@ export function PublishPreviewContent({ preview }: { preview: PublishPreview }) 
 export function PublishPreviewDialog({
   open,
   preview,
+  counts,
+  total,
+  page = 1,
+  pageSize = PUBLISH_PREVIEW_PAGE_SIZE,
   loading,
+  pageLoading,
   confirming,
+  activeKind = null,
+  onPageChange,
+  onKindChange,
   onClose,
   onCloseAutoFocus,
   onConfirm,
 }: {
   open: boolean
   preview: PublishPreview | null
+  counts?: PublishPreviewCounts | null
+  total?: number
+  page?: number
+  pageSize?: number
   loading?: boolean
+  pageLoading?: boolean
   confirming?: boolean
+  activeKind?: PublishKind | null
+  onPageChange?: (page: number) => void
+  onKindChange?: (kind: PublishKind | null) => void
   onClose: () => void
   onCloseAutoFocus?: (event: Event) => void
   onConfirm: () => void
 }) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
+  }, [page, activeKind])
+
   const busy = Boolean(loading || confirming)
   const ready = preview != null && !loading
-  const publishable = ready && hasPublishableChanges(preview)
-  const countLabel = preview ? previewCountLabel(preview.counts) : ''
+  const effectiveCounts = counts ?? preview?.counts ?? null
+  const publishable =
+    ready && effectiveCounts != null && countPublishableChanges(effectiveCounts) > 0
+  const totalAll = effectiveCounts
+    ? effectiveCounts.new +
+      effectiveCounts.update +
+      effectiveCounts.removal +
+      effectiveCounts.noop
+    : 0
+  const effectiveTotal = total ?? totalAll
+  const countLabel = effectiveCounts ? previewCountLabel(effectiveCounts) : ''
   const description = !ready
     ? 'Comparing working copy to the last published snapshot…'
     : publishable
@@ -189,6 +298,9 @@ export function PublishPreviewDialog({
         ? `${countLabel}. Confirm publishes the working copy; Cancel leaves the catalog unchanged.`
         : 'Confirm publishes the working copy; Cancel leaves the catalog unchanged.'
       : 'Nothing in this set would change public.'
+
+  const serverPaginated = Boolean(onPageChange)
+  const showKindFilters = Boolean(onKindChange && effectiveCounts && totalAll > pageSize)
 
   return (
     <Dialog
@@ -203,7 +315,7 @@ export function PublishPreviewDialog({
           <DialogDescription>{description}</DialogDescription>
         </ReviewDialogHeader>
 
-        <ReviewDialogBody>
+        <ReviewDialogBody ref={bodyRef}>
           {loading || !preview ? (
             <div
               className="flex min-h-72 flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
@@ -218,8 +330,56 @@ export function PublishPreviewDialog({
               description="These strings are already in sync, or are deleted and cannot be published."
             />
           ) : (
-            <div className="animate-step-fade min-w-0 flex-1">
-              <PublishPreviewContent preview={preview} />
+            <div className="animate-step-fade min-w-0 flex-1" aria-busy={Boolean(pageLoading)}>
+              {showKindFilters && effectiveCounts && onKindChange ? (
+                <div
+                  className="mb-4 flex flex-wrap items-center gap-1.5"
+                  role="group"
+                  aria-label="Filter preview sections"
+                >
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={activeKind === null ? 'default' : 'outline'}
+                    disabled={busy || Boolean(pageLoading)}
+                    onClick={() => onKindChange(null)}
+                  >
+                    All ({totalAll})
+                  </Button>
+                  {PUBLISH_KIND_ORDER.filter((k) => effectiveCounts[k] > 0).map((kind) => (
+                    <Button
+                      key={kind}
+                      type="button"
+                      size="xs"
+                      variant={activeKind === kind ? 'default' : 'outline'}
+                      disabled={busy || Boolean(pageLoading)}
+                      onClick={() => onKindChange(kind)}
+                    >
+                      {PUBLISH_SECTION_LABEL[kind]} ({effectiveCounts[kind]})
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+              <div className={cn(pageLoading && 'pointer-events-none opacity-60 transition-opacity')}>
+                <PublishPreviewContent
+                  preview={preview}
+                  counts={effectiveCounts}
+                  pageSize={pageSize}
+                  serverPaginated={serverPaginated}
+                  onClientPageChange={() => {
+                    if (bodyRef.current) bodyRef.current.scrollTop = 0
+                  }}
+                />
+              </div>
+              {onPageChange ? (
+                <DataPagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={effectiveTotal}
+                  onPageChange={onPageChange}
+                  disabled={busy || Boolean(pageLoading)}
+                />
+              ) : null}
             </div>
           )}
         </ReviewDialogBody>
@@ -228,7 +388,7 @@ export function PublishPreviewDialog({
           <Button variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={onConfirm} disabled={!publishable || busy}>
+          <Button onClick={onConfirm} disabled={!publishable || busy || Boolean(pageLoading)}>
             {confirming ? (
               <Spinner data-icon="inline-start" />
             ) : (

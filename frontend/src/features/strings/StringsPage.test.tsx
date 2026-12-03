@@ -13,6 +13,8 @@ import { StringsPage } from './StringsPage'
 
 const navigate = vi.hoisted(() => vi.fn())
 const toastSuccess = vi.hoisted(() => vi.fn())
+const toastError = vi.hoisted(() => vi.fn())
+const toastInfo = vi.hoisted(() => vi.fn())
 const useSearch = vi.hoisted(() => vi.fn<() => StringsSearch>(() => ({})))
 const useLocation = vi.hoisted(() => vi.fn<() => number | undefined>())
 
@@ -31,7 +33,7 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('@/lib/toast', () => ({
-  useToast: () => ({ success: toastSuccess, error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
+  useToast: () => ({ success: toastSuccess, error: toastError, info: toastInfo, warning: vi.fn() }),
 }))
 
 vi.mock('@/lib/api/catalog', () => ({
@@ -400,6 +402,165 @@ describe('save and publish feedback', () => {
     expect(navigation.params).toEqual({ projectRef: 'demo-app' })
     expect(navigation.search({ status: 'draft', page: 2, page_size: 20 }))
       .toEqual({ page: 1, page_size: 20, batch_id: 'published-batch' })
+  })
+
+  it('paginates server publish preview and confirms using the filter scope', async () => {
+    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-paged',
+        total: 60,
+        page: 1,
+        page_size: 50,
+        counts: { new: 35, update: 25, removal: 0, noop: 0 },
+      })
+      .mockResolvedValueOnce({
+        items: [rows[1]],
+        fingerprint: 'fp-paged',
+        total: 60,
+        page: 2,
+        page_size: 50,
+        counts: { new: 35, update: 25, removal: 0, noop: 0 },
+      })
+    vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 60, batch_id: 'published-batch' })
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Review publish changes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Publish preview' })
+    await waitFor(() => expect(within(dialog).getByText('1–50 of 60')).toBeDefined())
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(1, 'demo-app', {
+      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      page: 1,
+      page_size: 50,
+      order: 'kind',
+    })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(within(dialog).getByText('51–60 of 60')).toBeDefined())
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(2, 'demo-app', {
+      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      page: 2,
+      page_size: 50,
+      order: 'kind',
+    })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(stringsApi.batch).toHaveBeenCalledWith('demo-app', {
+      action: 'publish',
+      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      fingerprint: 'fp-paged',
+    })
+  })
+
+  it('reloads page 1 and notifies when fingerprint changes during publish preview paging', async () => {
+    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-1',
+        total: 60,
+        page: 1,
+        page_size: 50,
+        counts: { new: 35, update: 25, removal: 0, noop: 0 },
+      })
+      .mockResolvedValueOnce({
+        items: [rows[1]],
+        fingerprint: 'fp-2',
+        total: 60,
+        page: 2,
+        page_size: 50,
+        counts: { new: 35, update: 25, removal: 0, noop: 0 },
+      })
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-2',
+        total: 60,
+        page: 1,
+        page_size: 50,
+        counts: { new: 35, update: 25, removal: 0, noop: 0 },
+      })
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Review publish changes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Publish preview' })
+    await waitFor(() => expect(within(dialog).getByText('1–50 of 60')).toBeDefined())
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(3))
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(3, 'demo-app', {
+      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      page: 1,
+      page_size: 50,
+      order: 'kind',
+    })
+    expect(toastInfo).toHaveBeenCalledWith('Working copy changed. Review the updated preview.')
+  })
+
+  it('keeps dialog open on page error, allows Cancel while paging, and uses full scope count for toast', async () => {
+    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-1',
+        total: 100,
+        page: 1,
+        page_size: 50,
+        counts: { new: 60, update: 10, removal: 0, noop: 30 },
+      })
+      .mockRejectedValueOnce(new Error('Network hiccup'))
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-1',
+        total: 10,
+        page: 1,
+        page_size: 50,
+        counts: { new: 60, update: 10, removal: 0, noop: 30 },
+      })
+    vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 70, batch_id: 'pub-1' })
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Review publish changes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Publish preview' })
+    await waitFor(() => expect(within(dialog).getByText('1–50 of 100')).toBeDefined())
+
+    // Page-2 error keeps dialog open on page 1
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('Failed to load publish preview'))
+    expect(screen.getByRole('dialog', { name: 'Publish preview' })).toBeDefined()
+    expect(within(dialog).getByText('1–50 of 100')).toBeDefined()
+
+    // Filter to Content updates (10) and publish -> toast reports 30 skipped out of 100 (not 10)
+    fireEvent.click(within(dialog).getByRole('button', { name: /Content updates \(10\)/ }))
+    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(3))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(toastSuccess).toHaveBeenCalledWith(
+      expect.stringContaining('30 selected strings skipped'),
+      expect.any(Object),
+    )
+
+    // Cancel closes the dialog even while a page request is in flight
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-2',
+        total: 100,
+        page: 1,
+        page_size: 50,
+        counts: { new: 60, update: 10, removal: 0, noop: 30 },
+      })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review publish changes' }))
+    const dialog2 = await screen.findByRole('dialog', { name: 'Publish preview' })
+    await waitFor(() => expect(within(dialog2).getByText('1–50 of 100')).toBeDefined())
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Next page' }))
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('restores keyboard focus when closing or confirming PublishPreviewDialog', async () => {

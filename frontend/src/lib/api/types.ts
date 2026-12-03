@@ -314,14 +314,31 @@ export interface BatchResult {
   batch_id: string
 }
 
+export type PublishPreviewKind = 'new' | 'update' | 'removal' | 'noop'
+
+export interface PublishPreviewCounts {
+  new: number
+  update: number
+  removal: number
+  noop: number
+}
+
 export interface PublishPreviewRequest {
   string_ids?: string[]
   filter?: BatchFilter
+  page?: number
+  page_size?: number
+  kind?: PublishPreviewKind
+  order?: 'key' | 'kind'
 }
 
 export interface PublishPreviewEntries {
   items: StringEntry[]
   fingerprint: string
+  total?: number
+  page?: number
+  page_size?: number
+  counts?: PublishPreviewCounts
 }
 
 // ── Translate ──────────────────────────────────────────────────────────
@@ -425,6 +442,8 @@ export interface TranslateProposalItem {
   issues?: Record<string, QaIssue[]>
   memory?: Record<string, TranslationMemoryMatch[]>
   memory_error?: string | null
+  existing_translations?: Record<string, string>
+  existing_publishable?: boolean | null
   /** Local review state, sent as exclude_cells when requesting AI. */
   memory_selected?: string[]
   /** Local review state: locale → id of the match the user chose. */
@@ -447,6 +466,8 @@ export interface CliPushBatch extends PublishPreviewEntries {
   created_count: number
   updated_count: number
   excluded_count: number
+  missing_count?: number
+  review_locales?: string[]
 }
 
 export interface CliPushPublishRequest {
