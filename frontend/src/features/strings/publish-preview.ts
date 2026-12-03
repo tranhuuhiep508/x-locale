@@ -3,13 +3,16 @@ import { ApiError } from '@/lib/api/client'
 import type {
   BatchFilter,
   BatchRequest,
+  PublishPreviewCounts,
+  PublishPreviewKind,
   PublishPreviewRequest,
   StringEntry,
 } from '@/lib/api/types'
 import type { StringsSearch } from '@/lib/schemas'
 import { resolveStringTimeForApi } from '@/lib/time-range'
 
-export type PublishKind = 'new' | 'update' | 'removal' | 'noop'
+export type { PublishPreviewCounts }
+export type PublishKind = PublishPreviewKind
 
 export type PublishFieldChange = {
   field: string
@@ -26,13 +29,6 @@ export type PublishPreviewRow = {
   kind: PublishKind
   summary: string
   fields: PublishFieldChange[]
-}
-
-export type PublishPreviewCounts = {
-  new: number
-  update: number
-  removal: number
-  noop: number
 }
 
 export type PublishPreview = {

@@ -62,6 +62,7 @@ class PublishReviewScan:
     total: int
     active_total: int
     counts: PublishPreviewCountsOut
+    page: int = 1
     missing_count: int = 0
     review_locales: list[str] = field(default_factory=list)
     publishable_ids: list[UUID] = field(default_factory=list)
@@ -213,10 +214,13 @@ def scan_publish_review(
 
     items: list[StringOut] = []
     total = active_total
+    effective_page = page
     if load_page:
         ordered_keys.sort(key=lambda item: (item[0], item[1], item[2]))
         total = len(ordered_keys)
-        start = (page - 1) * page_size
+        max_page = max(1, (total + page_size - 1) // page_size) if total else 1
+        effective_page = min(page, max_page)
+        start = (effective_page - 1) * page_size
         page_ids = [uid for _, _, _, uid in ordered_keys[start : start + page_size]]
         page_order = {uid: idx for idx, uid in enumerate(page_ids)}
         page_entries = load_string_entries(db, project.id, page_ids)
@@ -230,6 +234,7 @@ def scan_publish_review(
         total=total,
         active_total=active_total,
         counts=PublishPreviewCountsOut(**counts),
+        page=effective_page,
         missing_count=missing_count,
         review_locales=review_locales,
         publishable_ids=publishable_ids,
@@ -259,7 +264,7 @@ def list_publish_preview_entries(
         items=scan.items,
         fingerprint=scan.fingerprint,
         total=scan.total,
-        page=payload.page,
+        page=scan.page,
         page_size=payload.page_size,
         counts=scan.counts,
     )
@@ -313,7 +318,7 @@ def cli_push_batch(
         items=scan.items,
         fingerprint=scan.fingerprint,
         total=scan.total,
-        page=page,
+        page=scan.page,
         page_size=page_size,
         counts=scan.counts,
         batch_id=batch_id,

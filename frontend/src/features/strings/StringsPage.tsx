@@ -439,11 +439,7 @@ export function StringsPage() {
         const scope = publishRequestRef.current
         if (scope && ((body.page ?? 1) !== 1 || body.kind)) {
           resetPublishPreviewState()
-          publishPreviewRequestId.current += 1
-          previewMut.mutate({
-            body: { ...scope, page: 1, page_size: PUBLISH_PREVIEW_PAGE_SIZE, order: 'kind' },
-            requestId: publishPreviewRequestId.current,
-          })
+          dispatchPublishPreview(scope)
           return
         }
       }
@@ -463,6 +459,24 @@ export function StringsPage() {
       resetPublishPreviewState({ close: true, clearScope: true })
     },
   })
+
+  const loadPublishPreview = previewMut.mutate
+  const dispatchPublishPreview = useCallback(
+    (scope: PublishPreviewScope, page = 1, kind: PublishKind | null = null) => {
+      publishPreviewRequestId.current += 1
+      loadPublishPreview({
+        body: {
+          ...scope,
+          page,
+          page_size: PUBLISH_PREVIEW_PAGE_SIZE,
+          order: 'kind',
+          ...(kind ? { kind } : {}),
+        },
+        requestId: publishPreviewRequestId.current,
+      })
+    },
+    [loadPublishPreview],
+  )
 
   const batchMut = useMutation({
     mutationFn: ({ request }: SelectionBatchRequest) => stringsApi.batch(projectId, request),
@@ -490,11 +504,7 @@ export function StringsPage() {
         const body = publishRequestRef.current
         if (body) {
           resetPublishPreviewState()
-          publishPreviewRequestId.current += 1
-          previewMut.mutate({
-            body: { ...body, page: 1, page_size: PUBLISH_PREVIEW_PAGE_SIZE, order: 'kind' },
-            requestId: publishPreviewRequestId.current,
-          })
+          dispatchPublishPreview(body)
         }
         toast.info('Working copy changed. Review the updated preview.')
         return
@@ -691,52 +701,27 @@ export function StringsPage() {
     requestMissingPage(page)
   }
 
-  const loadPublishPreview = previewMut.mutate
   const requestPublishPreview = useCallback(
     (body: PublishPreviewScope, opener: HTMLElement | null = null) => {
       dialogOpener.current = opener
       publishRequestRef.current = body
       resetPublishPreviewState()
       setPublishOpen(true)
-      publishPreviewRequestId.current += 1
-      loadPublishPreview({
-        body: { ...body, page: 1, page_size: PUBLISH_PREVIEW_PAGE_SIZE, order: 'kind' },
-        requestId: publishPreviewRequestId.current,
-      })
+      dispatchPublishPreview(body)
     },
-    [loadPublishPreview, resetPublishPreviewState],
+    [dispatchPublishPreview, resetPublishPreviewState],
   )
 
   function handlePublishPageChange(nextPage: number) {
     const scope = publishRequestRef.current
     if (!scope || batchMut.isPending) return
-    publishPreviewRequestId.current += 1
-    loadPublishPreview({
-      body: {
-        ...scope,
-        page: nextPage,
-        page_size: PUBLISH_PREVIEW_PAGE_SIZE,
-        order: 'kind',
-        ...(publishKind ? { kind: publishKind } : {}),
-      },
-      requestId: publishPreviewRequestId.current,
-    })
+    dispatchPublishPreview(scope, nextPage, publishKind)
   }
 
   function handlePublishKindChange(nextKind: PublishKind | null) {
     const scope = publishRequestRef.current
     if (!scope || batchMut.isPending) return
-    publishPreviewRequestId.current += 1
-    loadPublishPreview({
-      body: {
-        ...scope,
-        page: 1,
-        page_size: PUBLISH_PREVIEW_PAGE_SIZE,
-        order: 'kind',
-        ...(nextKind ? { kind: nextKind } : {}),
-      },
-      requestId: publishPreviewRequestId.current,
-    })
+    dispatchPublishPreview(scope, 1, nextKind)
   }
 
   const openEditor = useCallback((entry: StringEntry | null, opener: HTMLElement | null, tab: 'details' | 'history' = 'details') => {

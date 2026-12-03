@@ -394,3 +394,33 @@ def test_load_and_lock_strings_compile_to_postgres_any(client):
     string_selects = [s for s in statements if "FROM strings" in s and "WHERE" in s]
     assert string_selects
     assert all("= ANY" in s and " IN (" not in s for s in string_selects)
+
+
+def test_publish_preview_clamps_out_of_range_page(client):
+    project = _project(client, "Clamp Page")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+
+    # Empty preview clamps page=5 to page=1
+    empty = client.post(
+        f"{root}/strings/publish-preview",
+        json={"filter": {}, "page": 5, "page_size": 2},
+    )
+    assert empty.status_code == 200
+    assert empty.json()["page"] == 1
+    assert empty.json()["total"] == 0
+    assert empty.json()["items"] == []
+
+    for i in range(3):
+        _create_string(client, pid, key=f"k.{i:02d}", source=f"Source {i}")
+
+    # 3 rows with page_size=2 -> max_page=2; requesting page=5 returns page=2 with the last row
+    clamped = client.post(
+        f"{root}/strings/publish-preview",
+        json={"filter": {}, "page": 5, "page_size": 2},
+    )
+    assert clamped.status_code == 200
+    body = clamped.json()
+    assert body["total"] == 3
+    assert body["page"] == 2
+    assert [row["key"] for row in body["items"]] == ["k.02"]
