@@ -563,6 +563,51 @@ describe('save and publish feedback', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('resets publish preview back to All when an active kind filter empties without a fingerprint change', async () => {
+    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-same',
+        total: 100,
+        page: 1,
+        page_size: 50,
+        counts: { new: 40, update: 0, removal: 0, noop: 60 },
+      })
+      .mockResolvedValueOnce({
+        items: [],
+        fingerprint: 'fp-same',
+        total: 0,
+        page: 1,
+        page_size: 50,
+        counts: { new: 40, update: 0, removal: 0, noop: 0 },
+      })
+      .mockResolvedValueOnce({
+        items: [rows[0]],
+        fingerprint: 'fp-same',
+        total: 40,
+        page: 1,
+        page_size: 50,
+        counts: { new: 40, update: 0, removal: 0, noop: 0 },
+      })
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Review publish changes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Publish preview' })
+    await waitFor(() => expect(within(dialog).getByText('1–50 of 100')).toBeDefined())
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /No-op \(60\)/ }))
+    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(3))
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(3, 'demo-app', {
+      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      page: 1,
+      page_size: 50,
+      order: 'kind',
+    })
+    await waitFor(() => expect(within(dialog).getByText(rows[0].key)).toBeDefined())
+  })
+
   it('restores keyboard focus when closing or confirming PublishPreviewDialog', async () => {
     useSearch.mockReturnValue({ status: 'draft', page: 1, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })

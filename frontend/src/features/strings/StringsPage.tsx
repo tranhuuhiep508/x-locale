@@ -443,6 +443,16 @@ export function StringsPage() {
           return
         }
       }
+      if (
+        body.kind &&
+        res.items.length === 0 &&
+        res.counts &&
+        countPublishableChanges(res.counts) > 0 &&
+        publishRequestRef.current
+      ) {
+        dispatchPublishPreview(publishRequestRef.current, 1, null)
+        return
+      }
       publishFingerprintRef.current = res.fingerprint
       publishHasEntriesRef.current = true
       setPublishEntries(res.items)

@@ -134,11 +134,17 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       }
       sessionFingerprint.current = data.fingerprint
       if (page > maxPage) {
-        setLoadedEntries({})
+        const clampedReady = data.page === maxPage && (data.items.length > 0 || serverTotal === 0)
+        setLoadedEntries(
+          clampedReady ? Object.fromEntries(data.items.map((item) => [item.id, item])) : {}
+        )
         qc.removeQueries({
           queryKey: ['cli-push-batch', projectRef, batchId],
           exact: false,
         })
+        if (clampedReady) {
+          qc.setQueryData(['cli-push-batch', projectRef, batchId, maxPage], data)
+        }
         setPage(maxPage)
         return
       }
@@ -258,25 +264,20 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       draftCount += 1
       touchedEntries.add(entryId)
       const loadedMap = base.translationsByEntryId.get(entryId)
-      if (loadedMap) {
-        const origValue = loadedMap.get(locale)?.value ?? ''
+      const pBase = loadedMap ? undefined : proposalBaselines[entryId]
+      const origValue = loadedMap
+        ? (loadedMap.get(locale)?.value ?? '')
+        : pBase
+          ? (pBase.existing[locale] ?? '')
+          : null
+      if (origValue !== null) {
         if (draft.value !== origValue) changedCells.add(cell)
         const origEmpty = !origValue.trim()
         const nextEmpty = !draft.value.trim()
         if (origEmpty && !nextEmpty) missingDelta -= 1
         else if (!origEmpty && nextEmpty) missingDelta += 1
-      } else {
-        const pBase = proposalBaselines[entryId]
-        if (pBase) {
-          const origValue = pBase.existing[locale] ?? ''
-          if (draft.value !== origValue) changedCells.add(cell)
-          const origEmpty = !origValue.trim()
-          const nextEmpty = !draft.value.trim()
-          if (origEmpty && !nextEmpty) missingDelta -= 1
-          else if (!origEmpty && nextEmpty) missingDelta += 1
-        } else if (draft.value.trim()) {
-          changedCells.add(cell)
-        }
+      } else if (draft.value.trim()) {
+        changedCells.add(cell)
       }
     }
 

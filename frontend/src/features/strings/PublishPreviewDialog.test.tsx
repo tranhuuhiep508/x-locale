@@ -154,4 +154,26 @@ describe('PublishPreviewDialog', () => {
     fireEvent.click(cancel)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps the All section filter visible when activeKind is set even if totalAll shrinks below pageSize', () => {
+    const onKindChange = vi.fn()
+    render(
+      <PublishPreviewDialog
+        open
+        preview={buildPublishPreview([])}
+        counts={{ new: 40, update: 0, removal: 0, noop: 0 }}
+        total={0}
+        page={1}
+        pageSize={50}
+        activeKind="noop"
+        onKindChange={onKindChange}
+        onPageChange={vi.fn()}
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Publish preview' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /All \(40\)/ }))
+    expect(onKindChange).toHaveBeenCalledWith(null)
+  })
 })

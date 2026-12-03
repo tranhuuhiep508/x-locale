@@ -307,8 +307,7 @@ export function PublishPreviewDialog({
   const showKindFilters = Boolean(
     onKindChange &&
       effectiveCounts &&
-      totalAll > pageSize &&
-      (populatedKinds > 1 || activeKind !== null)
+      ((totalAll > pageSize && populatedKinds > 1) || activeKind !== null)
   )
 
   return (

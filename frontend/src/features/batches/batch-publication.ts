@@ -16,30 +16,21 @@ export function buildBatchPublishItems(
     changes.push([locale, draft])
     byString.set(id, changes)
   }
-  const seen = new Set<string>()
+  const entryIds = entries.map((entry) => entry.id)
+  const seen = new Set(entryIds)
+  const orderedIds = options?.includeUnlisted
+    ? [...entryIds, ...[...byString.keys()].filter((id) => !seen.has(id)).sort()]
+    : entryIds
   const result: CliPushPublishRequest['items'] = []
-  for (const entry of entries) {
-    seen.add(entry.id)
-    const changes = byString.get(entry.id)
+  for (const id of orderedIds) {
+    const changes = byString.get(id)
     if (!changes) continue
     result.push({
-      string_id: entry.id,
+      string_id: id,
       expected_source_text: changes[0][1].source,
       translations: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.value])),
       scores: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.score])),
     })
-  }
-  if (options?.includeUnlisted) {
-    const unlistedIds = [...byString.keys()].filter((id) => !seen.has(id)).sort()
-    for (const id of unlistedIds) {
-      const changes = byString.get(id)!
-      result.push({
-        string_id: id,
-        expected_source_text: changes[0][1].source,
-        translations: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.value])),
-        scores: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.score])),
-      })
-    }
   }
   return result
 }
