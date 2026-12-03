@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from rich.text import Text
+
 from x_locale_cli.client import (
     api_client,
     is_job_accepted,
@@ -174,13 +176,13 @@ def _exit_if_blocking(snapshot: StatusSnapshot) -> None:
 
 
 def _wait_for_push_job(http: Any, job_id: str) -> Any:
-    with console.status(f"Server is importing (job {job_id})...") as status:
+    with console.status(Text(f"Server is importing (job {job_id})...")) as status:
         return wait_for_job(
             http,
             job_id,
             action="Push",
             on_progress=lambda progress: status.update(
-                f"Server is importing (job {job_id}): {progress_label(progress)}"
+                Text(f"Server is importing (job {job_id}): {progress_label(progress)}")
             ),
         )
 

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import typer
+from rich.text import Text
 
 from x_locale_cli.commands import COMMANDS
 from x_locale_cli.console import console
@@ -26,7 +27,7 @@ def _register(command: Callable[..., Any]) -> None:
         try:
             return command(*args, **kwargs)
         except XLocaleError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(Text(str(exc), style="red"))
             raise typer.Exit(1) from exc
         except XLocaleExit as exc:
             raise typer.Exit(exc.code) from exc

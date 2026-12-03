@@ -1,0 +1,447 @@
+"""Regression coverage for CLI release audit #14."""
+
+import json
+import os
+import stat
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from threading import Barrier
+
+import pytest
+from typer.testing import CliRunner
+
+from tests.sync_support import sync_state
+from tests.test_init import fake_bootstrap
+from tests.test_sync_safety import Api, config_for, workspace
+from x_locale_cli.app import app
+from x_locale_cli.config import CONFIG_FILE, load_config, save_config
+from x_locale_cli.errors import XLocaleError
+from x_locale_cli.io import apply_pull_export, load_json_file, prepare_pull_export
+from x_locale_cli.models import ChangeItem, Config
+from x_locale_cli.ops import pull_translations
+from x_locale_cli.push_index import atomic_write_push_index, index_file_path, load_push_index, scope_from_config
+from x_locale_cli.report import _print_change_section
+from x_locale_cli.validation import validate_export
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("stage: prod", "stage"),
+        ("stage: ''", "stage"),
+        ("layout: modulr", "layout"),
+        ("layout: null", "layout"),
+        ("locales: true", "locales"),
+        ("stage: [", "YAML"),
+        ("- public", "mapping"),
+        ("false", "mapping"),
+    ],
+)
+def test_invalid_config_exits_cleanly(workspace, contents, message):
+    CONFIG_FILE.write_text(contents, encoding="utf-8")
+    result = CliRunner().invoke(app, ["pull"])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert message in result.output
+
+
+@pytest.mark.parametrize(
+    ("address", "expected_url"),
+    [
+        ("example.test", "https://example.test"),
+        ("localhost.:8000", "http://localhost.:8000"),
+        ("[::1]:8000", "http://[::1]:8000"),
+        ("http://example.test", "http://example.test"),
+    ],
+)
+def test_init_uses_environment_key_without_saving_it(workspace, monkeypatch, address, expected_url):
+    monkeypatch.setenv("X_LOCALE_API_KEY", " fixture-env-key ")
+    with fake_bootstrap():
+        result = CliRunner().invoke(app, ["init", "-u", address, "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "fixture-env-key" not in CONFIG_FILE.read_text(encoding="utf-8")
+    assert load_config().api_url == expected_url
+    assert load_config().api_key == "fixture-env-key"
+
+
+def test_explicit_init_key_precedes_environment(workspace, monkeypatch):
+    monkeypatch.setenv("X_LOCALE_API_KEY", "env-key")
+    with fake_bootstrap():
+        result = CliRunner().invoke(app, ["init", "--api-key", "flag-key", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert load_config().api_key == "flag-key"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission modes")
+def test_config_is_private_before_atomic_replace(workspace, monkeypatch):
+    CONFIG_FILE.write_text("previous", encoding="utf-8")
+    CONFIG_FILE.chmod(0o644)
+    replace_file = os.replace
+    replacements = []
+
+    def check_replace(source, destination):
+        assert stat.S_IMODE(source.stat().st_mode) == 0o600
+        assert destination.read_text(encoding="utf-8") == "previous"
+        replacements.append(destination)
+        replace_file(source, destination)
+
+    monkeypatch.setattr(os, "replace", check_replace)
+    previous_mask = os.umask(0)
+    try:
+        save_config(Config(api_url="https://example.test", api_key="fixture"))
+    finally:
+        os.umask(previous_mask)
+    assert replacements == [CONFIG_FILE]
+    assert stat.S_IMODE(CONFIG_FILE.stat().st_mode) == 0o600
+
+
+def test_push_index_concurrent_writers_publish_complete_snapshot(workspace, monkeypatch):
+    scope = scope_from_config(Config(api_url="https://example.test", api_key="fixture"))
+    replace_file = os.replace
+    ready = Barrier(2, timeout=5)
+    documents = [{"one": "first"}, {"two": "second"}]
+
+    def replace_after_both_writes(source, destination):
+        ready.wait()
+        replace_file(source, destination)
+
+    monkeypatch.setattr(os, "replace", replace_after_both_writes)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda entries: atomic_write_push_index(scope, entries), documents))
+    assert json.loads(index_file_path().read_text(encoding="utf-8"))["entries"] in documents
+    assert list(index_file_path().parent.iterdir()) == [index_file_path()]
+
+
+def test_push_index_failed_replace_cleans_up(workspace, monkeypatch):
+    scope = scope_from_config(Config(api_url="https://example.test", api_key="fixture"))
+    atomic_write_push_index(scope, {"old": "digest"})
+
+    def fail_replace(source, destination):
+        raise OSError("fixture failure")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="fixture failure"):
+        atomic_write_push_index(scope, {})
+    assert json.loads(index_file_path().read_text(encoding="utf-8"))["entries"] == {"old": "digest"}
+    assert list(index_file_path().parent.iterdir()) == [index_file_path()]
+
+
+def test_pull_prints_bracketed_keys_and_output_path(workspace, capsys):
+    config = config_for(workspace)
+    config = replace(config, output_dir="locales[red]")
+    key = "label[/dim] [red]"
+    api = Api(config, {"vi": {key: "fixture"}, "en": {}})
+    with api.client:
+        pull_translations(config, client=api.client)
+    output = capsys.readouterr().out
+    assert key in output
+    assert "locales[red]" in output
+
+
+def test_pull_error_prints_bracketed_path(workspace):
+    CONFIG_FILE.write_text(
+        "project_slug: fixture\noutput_dir: 'locales[/dim]'\n", encoding="utf-8"
+    )
+    result = CliRunner().invoke(app, ["push"])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert "[/dim]" in result.output
+
+
+def test_locale_json_accepts_bom(tmp_path):
+    path = tmp_path / "locale.json"
+    path.write_text('{"hello": "Xin chào",}', encoding="utf-8-sig")
+    assert load_json_file(path) == {"hello": "Xin chào"}
+
+
+def test_locale_json_read_errors_name_file(tmp_path):
+    path = tmp_path / "missing.json"
+    with pytest.raises(XLocaleError, match="missing.json"):
+        load_json_file(path)
+
+
+def test_pull_replaces_corrupt_existing_locale(workspace):
+    config = config_for(workspace)
+    (config.output_path / "vi.json").write_bytes(b"\xff")
+    api = Api(config, {"vi": {"hello": "Xin chào"}, "en": {"hello": "Hello"}})
+    with api.client:
+        pull_translations(config, client=api.client)
+    assert load_json_file(config.output_path / "en.json") == {"hello": "Hello"}
+    assert load_json_file(config.output_path / "vi.json") == {"hello": "Xin chào"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_pull_prune_plans_to_unlink_the_locale_symlink(workspace, layout):
+    config = replace(config_for(workspace, layout), locales=["vi", "ko"])
+    root = config.output_path
+    target = root / "fixture.json"
+    target.write_text('{"fixture": "keep"}', encoding="utf-8")
+    folder = root if layout == "flat" else root / "auth"
+    link = folder / "ko.json"
+    link.symlink_to(target)
+    export = {"vi": {"hello": "new"}}
+    if layout == "modular":
+        export = {
+            "modules": {"auth": {"vi": {"hello": "new"}}},
+            "unassigned": {"vi": {}},
+            "manifest": {"modules": ["auth"], "locales": ["vi"], "base_language": "vi"},
+        }
+    validated = validate_export(config, export, sync_state(config, locales=["vi"]))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.prune_paths == [link]
+    apply_pull_export(plan)
+    assert not link.is_symlink()
+    assert target.read_text(encoding="utf-8") == '{"fixture": "keep"}'
+
+
+def test_malformed_yaml_reports_location_without_source_text(workspace):
+    CONFIG_FILE.write_text("api_key: [fixture-key: :", encoding="utf-8")
+    result = CliRunner().invoke(app, ["pull"])
+    assert result.exit_code == 1
+    assert "line 1" in result.output
+    assert "fixture-key" not in result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_pull_preserves_an_active_locale_symlink_chain(workspace):
+    config = replace(config_for(workspace), locales=["vi", "ko"])
+    current = config.output_path / "vi.json"
+    intermediate = config.output_path / "ko.json"
+    stored = config.output_path / "stored.json"
+    current.rename(stored)
+    current.symlink_to(intermediate.name)
+    intermediate.symlink_to(stored.name)
+    export = {"vi": {"hello": "updated"}}
+    validated = validate_export(config, export, sync_state(config, locales=["vi"]))
+    plan = prepare_pull_export(config, validated, output_root=config.output_path, write_manifest=False)
+    assert plan.prune_paths == []
+    apply_pull_export(plan)
+    assert current.is_symlink()
+    assert intermediate.is_symlink()
+    assert load_json_file(current) == {"hello": "updated"}
+
+
+@pytest.mark.parametrize("flag, label", [("--api-url", "API URL"), ("--web-url", "Web URL")])
+def test_init_rejects_malformed_origins(workspace, flag, label):
+    result = CliRunner().invoke(app, ["init", "--api-key", "fixture", flag, "[bad", "--yes"])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert label in result.output
+    assert not CONFIG_FILE.exists()
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "invalid UTF-8"])
+def test_push_index_load_handles_bom_and_invalid_encoding(workspace, encoding):
+    config = Config(api_url="https://example.test", api_key="fixture")
+    entries = {"key": "digest"}
+    atomic_write_push_index(scope_from_config(config), entries)
+    path = index_file_path()
+    if encoding == "utf-8-sig":
+        path.write_text(path.read_text(encoding="utf-8"), encoding=encoding)
+        assert load_push_index(config).entries == entries
+    else:
+        path.write_bytes(b"\xff")
+        assert load_push_index(config) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_pruning_keeps_directory_aliases_used_by_active_locales(workspace):
+    config = replace(config_for(workspace), locales=["vi", "ko"])
+    root = config.output_path
+    current = root / "vi.json"
+    stored = root / "stored"
+    stored.mkdir()
+    current.rename(stored / "source.json")
+    alias = root / "ko.json"
+    alias.symlink_to(stored.name, target_is_directory=True)
+    current.symlink_to(alias.name + "/source.json")
+
+    export = {"vi": {"hello": "updated"}}
+    validated = validate_export(config, export, sync_state(config, locales=["vi"]))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.prune_paths == []
+    apply_pull_export(plan)
+    assert load_json_file(current) == {"hello": "updated"}
+
+
+def test_change_summary_prints_emoji_like_key_literally(capsys):
+    key = ":warning: [/dim]"
+    _print_change_section("Changed", [ChangeItem(key=key)])
+    assert key in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("address", ["https://example\t.test", "https://256.0.0.1"])
+def test_init_rejects_api_urls_that_httpx_cannot_use(workspace, address):
+    result = CliRunner().invoke(
+        app, ["init", "--api-key", "fixture", "--api-url", address, "--yes"]
+    )
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert "API URL" in result.output
+
+
+@pytest.mark.parametrize("contents", ["unused: 2026-02-31", "unused: !!int invalid"])
+def test_config_handles_yaml_constructor_errors(workspace, contents):
+    CONFIG_FILE.write_text(contents, encoding="utf-8")
+    result = CliRunner().invoke(app, ["pull"])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert "Invalid YAML" in result.output
+    assert "unused" not in result.output
+
+
+def test_blank_configured_key_falls_back_to_environment(workspace, monkeypatch):
+    CONFIG_FILE.write_text("api_key: '   '\n", encoding="utf-8")
+    monkeypatch.setenv("X_LOCALE_API_KEY", "fixture-key")
+    assert load_config().api_key == "fixture-key"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        '{"version": 1e999, "entries": {}}',
+        '{"version": ' + "9" * 5000 + ', "entries": {}}',
+        '{"version": 2, "unknown": ' + "[" * 2000 + "0" + "]" * 2000 + "}",
+    ],
+)
+def test_push_index_ignores_unusable_json(workspace, document):
+    config = Config(api_url="https://example.test", api_key="fixture")
+    index_file_path().write_text(document, encoding="utf-8")
+    assert load_push_index(config) is None
+
+
+def test_pull_replaces_existing_json_that_exceeds_decoder_limits(workspace):
+    config = config_for(workspace)
+    (config.output_path / "vi.json").write_text(
+        "[" * 2000 + "0" + "]" * 2000, encoding="utf-8"
+    )
+    api = Api(config, {"vi": {"hello": "Xin chào"}, "en": {"hello": "Hello"}})
+    with api.client:
+        pull_translations(config, client=api.client)
+    assert load_json_file(config.output_path / "vi.json") == {"hello": "Xin chào"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_disabled_manifest_preserves_directory_alias_used_by_locale(workspace):
+    config = config_for(workspace, "modular")
+    root = config.output_path
+    current = root / "auth/vi.json"
+    stored = root / "stored"
+    stored.mkdir()
+    current.rename(stored / "source.json")
+    alias = root / "manifest.json"
+    alias.symlink_to(stored.name, target_is_directory=True)
+    current.symlink_to("../manifest.json/source.json")
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    validated = validate_export(config, export, sync_state(config))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.manifest_path is None
+    result = apply_pull_export(plan)
+    assert not result.manifest_deleted
+    assert load_json_file(current) == {"hello": "updated"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+@pytest.mark.parametrize("unselected_alias", [True, False])
+def test_pruning_checks_if_an_unselected_locale_depends_on_the_link(workspace, unselected_alias):
+    config = replace(config_for(workspace), locales=["vi", "ko"])
+    root = config.output_path
+    stale = root / "ko.json"
+    stale.symlink_to("vi.json")
+    untouched = root / "en.json"
+    if unselected_alias:
+        untouched.symlink_to(stale.name)
+    export = {"vi": {"hello": "updated"}, "en": {"hello": "Hello"}}
+    validated = validate_export(config, export, sync_state(config))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.prune_paths == ([] if unselected_alias else [stale])
+    apply_pull_export(plan)
+    assert load_json_file(root / "vi.json") == {"hello": "updated"}
+    if unselected_alias:
+        assert load_json_file(untouched) == {"hello": "updated"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_pruning_preserves_unselected_alias_in_symlinked_module(workspace):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    module = root / "auth"
+    storage = root / ".stored"
+    module.rename(storage)
+    module.symlink_to(storage.name, target_is_directory=True)
+    other = root / "other"
+    other.mkdir()
+    stale = other / "ko.json"
+    stale.symlink_to("../.stored/vi.json")
+    unselected = storage / "en.json"
+    unselected.symlink_to("../other/ko.json")
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+
+    validated = validate_export(config, export, sync_state(config))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.prune_paths == []
+    apply_pull_export(plan)
+    assert load_json_file(module / "en.json") == {"hello": "updated"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_pruning_preserves_unselected_alias_in_retired_symlinked_module(workspace):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    storage = root / ".stored"
+    storage.mkdir()
+    retired = root / "retired"
+    retired.symlink_to(storage.name, target_is_directory=True)
+    stale = root / "auth/ko.json"
+    stale.symlink_to("vi.json")
+    (storage / "en.json").symlink_to("../auth/ko.json")
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+
+    validated = validate_export(config, export, sync_state(config))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.prune_paths == []
+    apply_pull_export(plan)
+    assert load_json_file(retired / "en.json") == {"hello": "updated"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_prune_alias_inspection_failure_exits_before_writing(workspace, monkeypatch):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    protected = root / "protected"
+    protected.mkdir()
+    target = root / "auth/vi.json"
+    stale = root / "auth/ko.json"
+    stale.symlink_to(target.name)
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    real_iterdir = Path.iterdir
+
+    def iterdir(path):
+        if path == protected:
+            raise PermissionError("fixture: directory listing denied")
+        return real_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    validated = validate_export(config, export, sync_state(config))
+    with pytest.raises(XLocaleError, match="inspect locale aliases"):
+        prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert load_json_file(target) == {"k": "Local"}
+    assert stale.is_symlink()

@@ -4,24 +4,24 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
+from rich.text import Text
 
 from x_locale_cli.config import CONFIG_DIR
 from x_locale_cli.console import console
 from x_locale_cli.errors import JobFailedError
-from x_locale_cli.io import scoped_key
+from x_locale_cli.io import _atomic_write_text, scoped_key
 from x_locale_cli.models import UNASSIGNED_SLUG, Config, Layout, PulledFileReport, Stage
 
 PUSH_INDEX_VERSION = 2
 ALLOWLISTED_PUSH_REJECT_STATUSES = frozenset({400, 401, 403, 404, 409, 413, 415, 422})
 INDEX_NAME = "push-index.json"
 PENDING_NAME = "push-index.pending"
-_TMP_NAME = "push-index.json.tmp"
 _KEY_BATCH_HINT = 500
 
 
@@ -91,26 +91,23 @@ def scopes_match(stored: PushIndexScope, current: PushIndexScope) -> bool:
 
 
 def _parse_scope(raw: dict[str, Any]) -> PushIndexScope | None:
-    try:
-        return PushIndexScope(
-            version=int(raw.get("version", 0)),
-            project_id=str(raw.get("project_id", "")),
-            api_origin=str(raw.get("api_origin", "")),
-            output_dir=str(raw.get("output_dir", "")),
-            layout=str(raw.get("layout", "")),
-            base_locale=str(raw.get("base_locale", "")),
-        )
-    except (TypeError, ValueError):
+    version = raw.get("version")
+    if type(version) is not int or version != PUSH_INDEX_VERSION:
         return None
+    return PushIndexScope(
+        version=version,
+        project_id=str(raw.get("project_id", "")),
+        api_origin=str(raw.get("api_origin", "")),
+        output_dir=str(raw.get("output_dir", "")),
+        layout=str(raw.get("layout", "")),
+        base_locale=str(raw.get("base_locale", "")),
+    )
 
 
 def load_push_index(config: Config) -> LoadedPushIndex | None:
-    path = index_file_path()
-    if not path.exists():
-        return None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        raw = json.loads(index_file_path().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(raw, dict):
         return None
@@ -164,11 +161,13 @@ def compute_push_diff(
                 "(project, API URL, output dir, layout, or base language). "
                 "Performing a full push."
             )
-    elif not full and loaded is None and index_file_path().exists() and not pending_active:
-        console.print(
-            "[yellow]Warning:[/yellow] push-index.json is missing or invalid. "
-            "Performing a full push."
-        )
+    elif not full and loaded is None and not pending_active:
+        with suppress(OSError):
+            if index_file_path().exists():
+                console.print(
+                    "[yellow]Warning:[/yellow] push-index.json is missing or invalid. "
+                    "Performing a full push."
+                )
 
     use_full = full or pending_active or not index_usable
     if use_full:
@@ -256,15 +255,8 @@ def _index_document(scope: PushIndexScope, entries: dict[str, str]) -> dict[str,
 
 
 def atomic_write_push_index(scope: PushIndexScope, entries: dict[str, str]) -> None:
-    config_dir = CONFIG_DIR
-    config_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = config_dir / _TMP_NAME
-    final_path = index_file_path()
     payload = json.dumps(_index_document(scope, entries), ensure_ascii=False, indent=2) + "\n"
-    tmp_path.write_text(payload, encoding="utf-8")
-    with tmp_path.open("rb") as fh:
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, final_path)
+    _atomic_write_text(index_file_path(), payload)
 
 
 def delete_push_index() -> None:
@@ -343,8 +335,11 @@ def apply_index_after_success(
         return True
     except OSError as exc:
         console.print(
-            f"[yellow]Warning:[/yellow] Push was accepted by the server but push-index.json "
-            f"could not be saved ({exc}). The next push may resend the same keys."
+            Text.assemble(
+                ("Warning:", "yellow"),
+                " Push was accepted by the server but push-index.json "
+                f"could not be saved ({exc}). The next push may resend the same keys.",
+            )
         )
         return False
 
@@ -387,8 +382,10 @@ def refresh_push_index_after_pull(
                 )
             except OSError as exc:
                 console.print(
-                    f"[yellow]Warning:[/yellow] Locale files were written but push-index could "
-                    f"not be removed ({exc})."
+                    Text.assemble(
+                        ("Warning:", "yellow"),
+                        f" Locale files were written but push-index could not be removed ({exc}).",
+                    )
                 )
         return
 
@@ -422,6 +419,8 @@ def refresh_push_index_after_pull(
             clear_push_pending()
     except OSError as exc:
         console.print(
-            f"[yellow]Warning:[/yellow] Locale files were written but push-index.json "
-            f"could not be updated ({exc})."
+            Text.assemble(
+                ("Warning:", "yellow"),
+                f" Locale files were written but push-index.json could not be updated ({exc}).",
+            )
         )

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.table import Table
+from rich.text import Text
 
 from x_locale_cli.console import console
 from x_locale_cli.io import file_module_locale, scoped_key
@@ -115,13 +116,15 @@ def _removed_extra(
 
 
 def print_report_header(command: str, details: list[str]) -> None:
-    suffix = f"  [dim]{' · '.join(details)}[/dim]" if details else ""
-    console.print(f"\n[bold]{command}[/bold]{suffix}")
+    header = Text.assemble("\n", (command, "bold"))
+    if details:
+        header.append("  " + " · ".join(details), style="dim")
+    console.print(header)
 
 
 def print_phase(name: str) -> None:
     console.print()
-    console.rule(f"[bold]{name}[/bold]", align="left")
+    console.rule(Text(name, style="bold"), align="left")
 
 
 def _print_counts(rows: list[tuple[str, int]]) -> None:
@@ -159,26 +162,23 @@ def _print_change_section(
         return
     heading = f"{title} ({count})"
     console.print()
-    if style:
-        console.print(f"[{style}]{heading}[/]")
-    else:
-        console.print(heading)
+    console.print(Text(heading, style=style))
     if hint:
-        console.print(f"[dim]{hint}[/dim]")
+        console.print(Text(hint, style="dim"))
     shown = items[:limit]
     if shown:
         key_width = max(len(item.key) for item in shown)
         for item in shown:
             if item.extra:
-                console.print(f"    {item.key:<{key_width}}  [dim]{item.extra}[/dim]")
+                console.print(Text.assemble(f"    {item.key:<{key_width}}  ", (item.extra, "dim")))
             else:
-                console.print(f"    {item.key}")
+                console.print(Text(f"    {item.key}"))
     remaining = count - len(shown)
     if remaining > 0:
         console.print(f"    … and {remaining} more")
     if action:
         for line in action.split("\n"):
-            console.print(f"  [dim]{line}[/dim]")
+            console.print(Text(f"  {line}", style="dim"))
 
 
 def print_issue_sections(
@@ -286,7 +286,7 @@ def print_pull_report(
         footer += f"  ·  removed {len(deleted)} file(s)"
     if manifest_written is not None:
         footer += f"  ·  manifest {manifest_written.name}"
-    console.print(f"\n[dim]{footer}[/dim]")
+    console.print(Text(f"\n{footer}", style="dim"))
 
 
 def push_review_line(
@@ -438,14 +438,17 @@ def print_push_report(
         web_base=web_base,
     )
     if review:
-        console.print(review, markup=False, highlight=False, soft_wrap=True)
+        console.print(Text(review), highlight=False, soft_wrap=True)
 
 
 def print_status(snapshot: StatusSnapshot) -> None:
     issues = snapshot.issues
     console.print(
-        f"\n[bold]x-locale Status[/bold]  project={snapshot.project_id}  "
-        f"layout={snapshot.layout}  stage={snapshot.stage}\n"
+        Text.assemble(
+            "\n",
+            ("x-locale Status", "bold"),
+            f"  project={snapshot.project_id}  layout={snapshot.layout}  stage={snapshot.stage}\n",
+        )
     )
 
     summary = Table(show_header=True)

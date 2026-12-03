@@ -151,6 +151,17 @@ locales: [vi, en, ko, ja]        # Locales to pull (all if omitted)
 manifest: true                   # Write manifest.json on modular pull
 ```
 
+
+Use `X_LOCALE_API_KEY` to supply the project key in CI. `loc init` uses
+it when `--api-key` is omitted and leaves it out of the saved config.
+Subsequent commands use the environment variable when `api_key` is missing or
+empty in the config. Keep the variable set for those commands.
+
+A hostname passed to `loc init --api-url` without a scheme uses HTTPS.
+Loopback hosts default to HTTP, and an explicit HTTP or HTTPS scheme is honored.
+The same defaults apply to schemeless review origins set through `web_url`
+or `XLOCALE_WEB_URL`.
+
 `web_url` is optional. Existing configs keep working without it. When it is
 omitted, `loc push` builds the review link from `api_url`. Set it when the
 UI is served separately from the API — local dev uses the API on port 8000 and

@@ -4,20 +4,23 @@ import sys
 from typing import Annotated, Any, Optional
 
 import typer
-from rich.markup import escape
+from httpx import URL, InvalidURL
+from rich.text import Text
 
 from x_locale_cli.client import api_client, request_json
-from x_locale_cli.config import CONFIG_FILE, save_config
+from x_locale_cli.config import API_KEY_ENV, CONFIG_FILE, environment_api_key, save_config
 from x_locale_cli.console import console
 from x_locale_cli.errors import XLocaleError
 from x_locale_cli.models import (
     DEFAULT_API_URL,
     DEFAULT_BASE_LANGUAGE,
+    DEFAULT_LAYOUT,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_STAGE,
     Config,
     Layout,
     Stage,
+    is_absolute_http_url,
     normalize_web_base,
     parse_layout,
 )
@@ -28,7 +31,10 @@ _STAGE_CHOICES = ", ".join(item.value for item in Stage)
 def init(
     api_key: Annotated[
         Optional[str],
-        typer.Option("-k", "--api-key", help="Project API key (xlocale_…). Prompted if omitted."),
+        typer.Option(
+            "-k", "--api-key",
+            help=f"API key. Prompts if omitted unless {API_KEY_ENV} is set.",
+        ),
     ] = None,
     api_url: Annotated[
         Optional[str],
@@ -95,7 +101,9 @@ def init(
         )
     )
     web_url = _resolve_web_url(web_url, prompt=wizard)
-    api_key = _require_api_key(api_key, prompt=wizard)
+    explicit_key = (api_key or "").strip()
+    env_key = "" if explicit_key else environment_api_key()
+    api_key = _require_api_key(explicit_key or env_key, prompt=wizard)
 
     console.print("Discovering project…", highlight=False)
     project = _discover_project(api_url, api_key)
@@ -109,7 +117,7 @@ def init(
         )
     target_languages: list[str] = project.get("target_languages") or []
     locales = [project_base, *[lc for lc in target_languages if lc != project_base]]
-    effective_layout = layout if layout is not None else parse_layout(project.get("layout"))
+    effective_layout = layout if layout is not None else parse_layout(project.get("layout", DEFAULT_LAYOUT))
 
     _print_discovered(
         name=project_name,
@@ -130,7 +138,7 @@ def init(
     config = Config(
         api_url=api_url,
         project_slug=project_slug,
-        api_key=api_key,
+        api_key="" if env_key else api_key,
         output_dir=output_dir,
         layout=effective_layout,
         stage=stage,
@@ -143,15 +151,17 @@ def init(
 
     save_config(config)
     console.print(
-        f"[green]Initialized[/green] project=[bold]{escape(project_name)}[/bold] ({project_slug})",
+        Text.assemble(("Initialized", "green"), " project=", (project_name, "bold"), f" ({project_slug})"),
         highlight=False,
     )
     console.print(
-        f"  Base: {project_base}  ·  Locales: {', '.join(locales)}"
-        f"  ·  Layout: {effective_layout.value}  ·  Stage: {stage.value}",
+        Text(
+            f"  Base: {project_base}  ·  Locales: {', '.join(locales)}"
+            f"  ·  Layout: {effective_layout.value}  ·  Stage: {stage.value}"
+        ),
         highlight=False,
     )
-    console.print(f"Config saved to [bold]{CONFIG_FILE}[/bold]", highlight=False)
+    console.print(Text.assemble("Config saved to ", (str(CONFIG_FILE), "bold")), highlight=False)
 
 
 def _stdin_is_tty() -> bool:
@@ -179,26 +189,31 @@ def _use_wizard(
     )
 
 
+def _normalize_url(url: str, *, label: str) -> str:
+    try:
+        normalized = normalize_web_base(url)
+        if is_absolute_http_url(normalized):
+            URL(normalized)
+            return normalized
+    except (ValueError, InvalidURL):
+        pass
+    raise XLocaleError(f"{label} must be an HTTP or HTTPS URL with a host.")
+
+
 def _normalize_api_url(url: str) -> str:
-    cleaned = url.strip()
-    if not cleaned:
+    if not url.strip():
         raise XLocaleError("API URL is required.")
-    if "://" not in cleaned:
-        cleaned = f"http://{cleaned}"
-    return cleaned.rstrip("/")
+    return _normalize_url(url, label="API URL")
 
 
 def _resolve_web_url(value: Optional[str], *, prompt: bool) -> str:
-    if value is not None:
-        return normalize_web_base(value)
-    if not prompt:
-        return ""
-    console.print(
-        "Web URL is optional. Leave blank to use the API origin.",
-        highlight=False,
-    )
-    typed = str(typer.prompt("Web URL", default="", show_default=False))
-    return normalize_web_base(typed)
+    if value is None and prompt:
+        console.print(
+            "Web URL is optional. Leave blank to use the API origin.",
+            highlight=False,
+        )
+        value = str(typer.prompt("Web URL", default="", show_default=False))
+    return _normalize_url(value, label="Web URL") if value and value.strip() else ""
 
 
 def _value_or_prompt(
@@ -219,7 +234,10 @@ def _require_api_key(value: Optional[str], *, prompt: bool) -> str:
     if value is not None and value.strip():
         return value.strip()
     if not prompt:
-        raise XLocaleError("API key is required. Pass -k/--api-key or run `loc init` in a terminal.")
+        raise XLocaleError(
+            f"API key is required. Pass -k/--api-key, set {API_KEY_ENV}, "
+            "or run `loc init` in a terminal."
+        )
     hide_input = sys.stdin.isatty()
     while True:
         typed = str(typer.prompt("API key", hide_input=hide_input)).strip()
@@ -258,10 +276,10 @@ def _print_discovered(
     locales: list[str],
     layout: Layout,
 ) -> None:
-    console.print(f"Found: [bold]{escape(name)}[/bold]", highlight=False)
-    console.print(f"  slug:    {project_slug}", highlight=False)
-    console.print(f"  base:    {base}", highlight=False)
-    console.print(f"  locales: {', '.join(locales) if locales else '—'}", highlight=False)
+    console.print(Text.assemble("Found: ", (name, "bold")), highlight=False)
+    console.print(Text(f"  slug:    {project_slug}"), highlight=False)
+    console.print(Text(f"  base:    {base}"), highlight=False)
+    console.print(Text(f"  locales: {', '.join(locales) if locales else '—'}"), highlight=False)
     console.print(f"  layout:  {layout.value}  (from project)", highlight=False)
 
 

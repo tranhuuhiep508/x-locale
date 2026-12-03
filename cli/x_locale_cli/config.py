@@ -2,32 +2,52 @@
 
 from __future__ import annotations
 
+import os
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
 
 from x_locale_cli.errors import XLocaleError
+from x_locale_cli.io import _atomic_write_text
 from x_locale_cli.models import Config, Layout, Stage, parse_locales
 
 CONFIG_DIR = Path(".x-locale")
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
+API_KEY_ENV = "X_LOCALE_API_KEY"
+
+
+def environment_api_key() -> str:
+    return os.environ.get(API_KEY_ENV, "").strip()
 
 
 def load_config(path: Path = CONFIG_FILE) -> Config:
-    if not path.exists():
-        raise XLocaleError("No config found. Run `loc init` first.")
-    with path.open("r", encoding="utf-8") as fh:
-        return Config.from_dict(yaml.safe_load(fh) or {})
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise XLocaleError("No config found. Run `loc init` first.") from exc
+    except (OSError, UnicodeError) as exc:
+        raise XLocaleError(f"Could not read config {path}: {exc}") from exc
+    except (yaml.YAMLError, ValueError, LookupError, AttributeError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        location = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+        raise XLocaleError(f"Invalid YAML in {path}{location}.") from exc
+    if not isinstance(data, dict):
+        raise XLocaleError(f"Expected a YAML mapping in {path}.")
+
+    try:
+        config = Config.from_dict(data)
+    except XLocaleError as exc:
+        raise XLocaleError(f"Invalid config {path}: {exc}") from exc
+    return config if config.api_key else replace(config, api_key=environment_api_key())
 
 
 def save_config(config: Config, path: Path = CONFIG_FILE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(config.to_dict(), fh, sort_keys=False)
+    text = yaml.safe_dump(config.to_dict(), sort_keys=False)
     try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        _atomic_write_text(path, text, file_mode=0o600)
+    except OSError as exc:
+        raise XLocaleError(f"Could not save config {path}: {exc}") from exc
 
 
 def require_project_ref(config: Config) -> str:

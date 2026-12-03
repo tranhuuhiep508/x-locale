@@ -7,6 +7,7 @@ import os
 import stat
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -59,13 +60,18 @@ def _value_preview(value: str, width: int = 40) -> str:
 
 def load_json_file(path: Path) -> Any:
     """Load JSON from *path*, tolerating trailing commas from common formatters."""
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise XLocaleError(f"Could not read JSON in {path}: {exc}") from exc
     try:
         return json.loads(_without_trailing_commas(text))
     except json.JSONDecodeError as exc:
         raise XLocaleError(
             f"Invalid JSON in {path}: {exc.msg} (line {exc.lineno}, column {exc.colno})"
         ) from exc
+    except (ValueError, RecursionError) as exc:
+        raise XLocaleError(f"Invalid JSON in {path}: {exc}") from exc
 
 
 def parse_locale_json(data: dict[str, Any]) -> dict[str, str]:
@@ -224,13 +230,14 @@ def build_modular_push_body(
     return {"modules": {slug: {base_language: strings} for slug, strings in modules.items()}}
 
 
-def resolve_under_output(output_dir: Path, *parts: str) -> Path:
-    """Resolve a file path and ensure it stays under output_dir."""
+def resolve_under_output(output_dir: Path, *parts: str, follow_leaf: bool = True) -> Path:
+    """Resolve a path within output_dir, retaining the last entry for unlinking."""
     for part in parts:
         if not part or part in (".", "..") or "/" in part or "\\" in part:
             raise XLocaleError(f"Unsafe path segment: {part!r}")
     root = output_dir.resolve()
-    target = (root.joinpath(*parts)).resolve()
+    candidate = root.joinpath(*parts)
+    target = candidate.resolve() if follow_leaf else candidate.parent.resolve() / candidate.name
     try:
         target.relative_to(root)
     except ValueError as exc:
@@ -238,17 +245,23 @@ def resolve_under_output(output_dir: Path, *parts: str) -> Path:
     return target
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _atomic_write_text(path: Path, text: str, *, file_mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
+    opener = partial(os.open, mode=file_mode) if file_mode is not None else None
     try:
-        # Exclusive creation keeps normal umask permissions without changing the process umask.
-        with open(path.parent / f".{uuid4().hex}.tmp", mode="x", encoding="utf-8") as stream:
+        # Exclusive creation gives each writer its own temporary file.
+        with open(
+            path.parent / f".{uuid4().hex}.tmp", mode="x", encoding="utf-8", opener=opener
+        ) as stream:
             temporary = Path(stream.name)
+            if file_mode is not None:
+                temporary.chmod(file_mode)
             stream.write(text)
             stream.flush()
-            if path.exists():
-                temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+            if file_mode is None:
+                with suppress(FileNotFoundError):
+                    temporary.chmod(stat.S_IMODE(path.stat().st_mode))
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
@@ -335,10 +348,12 @@ def _owned_locale_paths(
     paths: list[tuple[Path, str]] = []
     for locale in scope:
         if layout is Layout.flat:
-            target = resolve_under_output(output_root, f"{locale}.json")
+            target = resolve_under_output(output_root, f"{locale}.json", follow_leaf=False)
             paths.append((target, locale))
             continue
-        unassigned = resolve_under_output(output_root, UNASSIGNED_SLUG, f"{locale}.json")
+        unassigned = resolve_under_output(
+            output_root, UNASSIGNED_SLUG, f"{locale}.json", follow_leaf=False
+        )
         paths.append((unassigned, locale))
         if not output_root.is_dir():
             continue
@@ -347,7 +362,9 @@ def _owned_locale_paths(
                 continue
             if child.name.startswith(".") or child.name.startswith("_"):
                 continue
-            target = resolve_under_output(output_root, child.name, f"{locale}.json")
+            target = resolve_under_output(
+                output_root, child.name, f"{locale}.json", follow_leaf=False
+            )
             paths.append((target, locale))
     return paths
 
@@ -403,42 +420,107 @@ def prepare_pull_export(
         raise XLocaleError(f"Expected an output directory, got file '{output_root}'")
     scope = pull_scope_locales(config, data)
     writes: list[tuple[Path, dict[str, str]]] = []
-    expected: set[Path] = set()
+    retained_entries: set[Path] = set()
+    inspected_entries: set[Path] = set()
     manifest_path = None
+    manifest_target = None
     manifest = None
     base_touched = False
+
+    def retain_links(path: Path) -> None:
+        # An active locale can depend on a symlink in the middle of its path.
+        for entry in (*path.parents, path):
+            if entry in inspected_entries:
+                continue
+            inspected_entries.add(entry)
+            if entry.is_symlink():
+                link = entry.parent.resolve() / entry.name
+                if link not in retained_entries:
+                    retained_entries.add(link)
+                    retain_links(link.parent / link.readlink())
+
+    def retain_write_path(*parts: str) -> Path:
+        target = resolve_under_output(output_root, *parts)
+        retain_links(output_root.joinpath(*parts))
+        return target
+
+    def plan_write(strings: dict[str, str], *parts: str) -> None:
+        writes.append((retain_write_path(*parts), strings))
+
     if config.layout is Layout.modular:
         for slug, maps in data["modules"].items():
             for locale in scope:
                 if locale in maps:
                     base_touched |= locale == config.base_language
-                    writes.append(
-                        (resolve_under_output(output_root, slug, f"{locale}.json"), maps[locale])
-                    )
+                    plan_write(maps[locale], slug, f"{locale}.json")
         unassigned = {
             locale: data["unassigned"][locale] for locale in scope if locale in data["unassigned"]
         }
         if any(unassigned.values()):
             for locale, strings in unassigned.items():
                 base_touched |= locale == config.base_language
-                writes.append(
-                    (resolve_under_output(output_root, UNASSIGNED_SLUG, f"{locale}.json"), strings)
-                )
-        manifest_path = resolve_under_output(output_root, "manifest.json")
+                plan_write(strings, UNASSIGNED_SLUG, f"{locale}.json")
         if write_manifest:
             manifest = data["manifest"]
+            manifest_path = manifest_target = retain_write_path("manifest.json")
+        else:
+            manifest_target = resolve_under_output(output_root, "manifest.json")
+            manifest_path = resolve_under_output(output_root, "manifest.json", follow_leaf=False)
     else:
         for locale in scope:
             if locale in data:
                 base_touched |= locale == config.base_language
-                writes.append((resolve_under_output(output_root, f"{locale}.json"), data[locale]))
-    expected.update(path for path, _ in writes)
-    if len(expected) != len(writes) or manifest_path in expected:
+                plan_write(data[locale], f"{locale}.json")
+    expected = {path for path, _ in writes}
+    if len(expected) != len(writes) or manifest_target in expected:
         raise XLocaleError("Locale files and manifest must resolve to distinct paths")
     if manifest is not None:
         expected.add(manifest_path)
     owned = _owned_locale_paths(output_root, config.layout, scope)
-    prune = list(dict.fromkeys(path for path, _ in owned if path not in expected and path.exists()))
+    owned_paths = {path for path, _ in owned}
+    unlink_candidates = owned_paths - expected - retained_entries
+    if manifest is None and manifest_path is not None:
+        unlink_candidates.add(manifest_path)
+    if any(path.is_symlink() for path in unlink_candidates):
+        # An unselected locale can still use a link that this pull would prune.
+        directories = {path.parent for path in owned_paths}
+        try:
+            if config.layout is Layout.modular:
+                root = output_root.resolve()
+                for module_path in root.iterdir():
+                    if module_path.name != UNASSIGNED_SLUG and (
+                        module_path.name.startswith((".", "_")) or module_path.suffix
+                    ):
+                        continue
+                    if not module_path.is_symlink():
+                        continue
+                    with suppress(RuntimeError):  # Path.resolve() raises on loops in older Python.
+                        directory = module_path.resolve()
+                        if directory.is_relative_to(root) and directory.is_dir():
+                            retain_links(module_path)
+                            directories.add(directory)
+            for directory in sorted(directories):
+                if not directory.is_dir():
+                    continue
+                for entry in directory.iterdir():
+                    if (
+                        entry.suffix == ".json"
+                        and entry not in unlink_candidates
+                        and entry.is_symlink()
+                    ):
+                        retain_links(entry)
+        except OSError as exc:
+            raise XLocaleError(f"Could not inspect locale aliases under {output_root}: {exc}") from exc
+    if manifest is None and manifest_path in retained_entries:
+        manifest_path = None
+    kept_paths = expected | retained_entries
+    prune = list(
+        dict.fromkeys(
+            path
+            for path, _ in owned
+            if path not in kept_paths and (path.is_symlink() or path.exists())
+        )
+    )
     pruned_paths = set(prune)
     base_touched |= any(
         locale == config.base_language and path in pruned_paths for path, locale in owned
@@ -451,7 +533,7 @@ def prepare_pull_export(
         *prune,
         *([manifest_path] if manifest_path else []),
     ]:
-        if path.exists() and not path.is_file():
+        if not path.is_symlink() and path.exists() and not path.is_file():
             raise XLocaleError(f"Expected a locale file, got directory '{path}'")
         for parent in path.parents:
             if parent.exists() and not parent.is_dir():
@@ -483,13 +565,13 @@ def apply_pull_export(plan: PullPlan) -> PullApplyResult:
                 json.dumps(plan.manifest, ensure_ascii=False, indent=2) + "\n",
             )
             manifest_written = plan.manifest_path
-        elif plan.manifest_path.exists():
+        elif plan.manifest_path.is_symlink() or plan.manifest_path.exists():
             plan.manifest_path.unlink()
             manifest_deleted = True
     deleted: list[Path] = []
     pruned_reports: list[PulledFileReport] = []
     for path in plan.prune_paths:
-        old_strings = _read_old_string_map(path)
+        old_strings = {} if path.is_symlink() else _read_old_string_map(path)
         pruned_reports.append(
             PulledFileReport(
                 path=path, keys=sorted(old_strings), removed_keys=sorted(old_strings), written=False

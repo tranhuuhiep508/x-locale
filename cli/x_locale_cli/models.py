@@ -6,9 +6,12 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+from x_locale_cli.errors import XLocaleError
 
 DEFAULT_API_URL = "http://localhost:8000"
 DEFAULT_OUTPUT_DIR = "./locales"
@@ -40,29 +43,23 @@ def parse_locales(value: str | list[str] | None) -> list[str] | None:
         return None
     if isinstance(value, list):
         return [str(item).strip() for item in value if str(item).strip()]
+    if not isinstance(value, str):
+        raise XLocaleError("Invalid locales: expected a list or comma-separated string.")
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
-def parse_layout(value: Any, default: Layout = DEFAULT_LAYOUT) -> Layout:
-    if isinstance(value, Layout):
-        return value
-    if value is None or value == "":
-        return default
+def parse_layout(value: Any) -> Layout:
     try:
-        return Layout(str(value))
-    except ValueError:
-        return default
+        return Layout(value)
+    except ValueError as exc:
+        raise XLocaleError("Invalid layout. Expected flat or modular.") from exc
 
 
-def parse_stage(value: Any, default: Stage = DEFAULT_STAGE) -> Stage:
-    if isinstance(value, Stage):
-        return value
-    if value is None or value == "":
-        return default
+def parse_stage(value: Any) -> Stage:
     try:
-        return Stage(str(value))
-    except ValueError:
-        return default
+        return Stage(value)
+    except ValueError as exc:
+        raise XLocaleError("Invalid stage. Expected draft or public.") from exc
 
 
 @dataclass(frozen=True)
@@ -87,12 +84,12 @@ class Config:
         locales = parse_locales(raw.get("locales")) or []
         return cls(
             api_url=str(raw.get("api_url") or DEFAULT_API_URL),
-            api_key=str(raw.get("api_key") or ""),
+            api_key=str(raw.get("api_key") or "").strip(),
             project_id=str(raw.get("project_id") or ""),
             project_slug=str(raw.get("project_slug") or ""),
             output_dir=str(raw.get("output_dir") or DEFAULT_OUTPUT_DIR),
-            layout=parse_layout(raw.get("layout")),
-            stage=parse_stage(raw.get("stage")),
+            layout=parse_layout(raw.get("layout", DEFAULT_LAYOUT)),
+            stage=parse_stage(raw.get("stage", DEFAULT_STAGE)),
             base_language=str(raw.get("base_language") or DEFAULT_BASE_LANGUAGE),
             locales=locales,
             manifest=bool(raw.get("manifest", False)),
@@ -103,9 +100,10 @@ class Config:
         data: dict[str, Any] = {"api_url": self.api_url}
         if self.web_url:
             data["web_url"] = self.web_url
+        if self.api_key:
+            data["api_key"] = self.api_key
         data.update(
             {
-                "api_key": self.api_key,
                 "output_dir": self.output_dir,
                 "layout": self.layout.value,
                 "stage": self.stage.value,
@@ -153,18 +151,38 @@ class Config:
 
 def is_absolute_http_url(url: str) -> bool:
     """True when ``url`` has an http(s) scheme and a host."""
-    parsed = urlsplit(url.strip())
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+    url = url.strip()
+    if any(ord(char) < 32 or ord(char) == 127 for char in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in {"http", "https"}
+        and bool(host)
+        and not any(char.isspace() for char in host)
+        and port != 0
+    )
 
 
 def normalize_web_base(url: str) -> str:
-    """Trim a configured web origin and add ``http://`` when the scheme is omitted."""
+    """Trim a web origin and default schemeless URLs to HTTPS, except loopback."""
     cleaned = url.strip()
-    if not cleaned:
-        return ""
-    if "://" not in cleaned:
-        cleaned = f"http://{cleaned}"
-    return cleaned.rstrip("/")
+    if not cleaned or "://" in cleaned:
+        return cleaned.rstrip("/")
+    host = urlsplit(f"//{cleaned}").hostname
+    if host in {"localhost", "localhost."}:
+        return f"http://{cleaned}".rstrip("/")
+    if host:
+        try:
+            if ip_address(host).is_loopback:
+                return f"http://{cleaned}".rstrip("/")
+        except ValueError:
+            pass
+    return f"https://{cleaned}".rstrip("/")
 
 
 def web_base_from_api_url(api_url: str) -> str:
@@ -194,7 +212,10 @@ def resolve_web_base(
     if not explicit:
         env = os.environ if environ is None else environ
         explicit = env.get("XLOCALE_WEB_URL", "").strip()
-    candidate = normalize_web_base(explicit) if explicit else web_base_from_api_url(config.api_url)
+    try:
+        candidate = normalize_web_base(explicit) if explicit else web_base_from_api_url(config.api_url)
+    except ValueError:
+        return None
     if not is_absolute_http_url(candidate):
         return None
     return candidate.rstrip("/")
