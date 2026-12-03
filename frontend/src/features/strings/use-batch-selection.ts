@@ -27,7 +27,6 @@ export function useBatchSelection(
     queryKey: queryKeys.projects.strings.selection(projectId, ids),
     queryFn: async ({ signal }) => {
       const byId = new Map<string, StringEntry>()
-      let last: Awaited<ReturnType<typeof stringsApi.publishPreview>> | undefined
       for (let i = 0; i < ids.length; i += SELECTION_CHUNK_SIZE) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
         const chunk = ids.slice(i, i + SELECTION_CHUNK_SIZE)
@@ -37,16 +36,15 @@ export function useBatchSelection(
           signal,
         )
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-        last = res
         for (const item of res.items) byId.set(item.id, item)
       }
-      return { ...(last ?? { fingerprint: '' }), items: [...byId.values()] }
+      return [...byId.values()]
     },
     enabled: needsLookup,
     retry: false,
   })
   const entries = useMemo(
-    () => needsLookup ? selectedQuery.data?.items ?? [] : visibleSelected,
+    () => (needsLookup ? selectedQuery.data ?? [] : visibleSelected),
     [needsLookup, selectedQuery.data, visibleSelected],
   )
   const actions = useMemo(() => batchActionSelection(entries), [entries])

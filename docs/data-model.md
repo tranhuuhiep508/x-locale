@@ -256,7 +256,7 @@ New JSON-body CLI pushes record activity `batch_kind=cli_push`; file imports kee
 `import`/`excel_import`. Historical batches are not reclassified. The endpoint
 `GET /api/projects/{project_id}/cli-push-batches/{batch_id}` resolves unique activity
 members within the project and returns metadata, paginated active working/published rows
-(`page=1`, `page_size=200` by default, up to `500`, plus batch-wide `total`, `counts`,
+(`page=1`, `page_size=200` by default, up to `200`, plus batch-wide `total`, `counts`,
 `missing_count`, and `review_locales`), excluded lifecycle counts, and the existing
 publication fingerprint. An unknown,
 other-project, or non-CLI batch returns 404; an entirely excluded batch returns an
