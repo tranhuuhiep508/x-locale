@@ -301,7 +301,15 @@ export function PublishPreviewDialog({
       : 'Nothing in this set would change public.'
 
   const serverPaginated = Boolean(onPageChange)
-  const showKindFilters = Boolean(onKindChange && effectiveCounts && totalAll > pageSize)
+  const populatedKinds = effectiveCounts
+    ? PUBLISH_KIND_ORDER.filter((k) => effectiveCounts[k] > 0).length
+    : 0
+  const showKindFilters = Boolean(
+    onKindChange &&
+      effectiveCounts &&
+      totalAll > pageSize &&
+      (populatedKinds > 1 || activeKind !== null)
+  )
 
   return (
     <Dialog

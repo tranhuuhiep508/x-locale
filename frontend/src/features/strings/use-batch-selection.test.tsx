@@ -62,10 +62,13 @@ describe('useBatchSelection', () => {
     rerender({ rows: [deleted] })
     expect(result.current.ready).toBe(false)
     expect(result.current.checking).toBe(true)
-    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledWith('p1', {
-      string_ids: ['deleted', 'pending'],
-      page_size: 200,
-    }))
+    await waitFor(() =>
+      expect(stringsApi.publishPreview).toHaveBeenCalledWith(
+        'p1',
+        { string_ids: ['deleted', 'pending'], page: 1, page_size: 200 },
+        expect.any(AbortSignal),
+      ),
+    )
     resolve({ items: [deleted, pending], fingerprint: 'fp' })
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.actions.discard_delete).toEqual(['pending'])
@@ -106,72 +109,97 @@ describe('useBatchSelection', () => {
     expect(result.current.error).toBe(false)
   })
 
-  it('fetches remaining selection pages with page_size 200 and deduplicates entries', async () => {
+  it('chunks large off-page selections into 200-ID requests and deduplicates entries', async () => {
     const { wrapper } = setup()
+    const selected: Record<string, boolean> = {}
+    const allIds: string[] = []
+    for (let i = 0; i < 201; i += 1) {
+      const id = `id-${String(i).padStart(3, '0')}`
+      selected[id] = true
+      allIds.push(id)
+    }
     vi.mocked(stringsApi.publishPreview)
       .mockResolvedValueOnce({
-        items: [entry('a', { pending_delete: true })],
-        fingerprint: 'fp',
-        total: 2,
+        items: allIds.slice(0, 200).map((id, idx) => entry(id, idx === 0 ? { pending_delete: true } : {})),
+        fingerprint: 'fp1',
+        total: 200,
         page: 1,
-        page_size: 1,
+        page_size: 200,
       })
       .mockResolvedValueOnce({
-        items: [entry('a', { pending_delete: true }), entry('b', { deleted_at: '2026-02-01T00:00:00Z' })],
-        fingerprint: 'fp',
-        total: 2,
-        page: 2,
-        page_size: 1,
+        items: [entry(allIds[200], { deleted_at: '2026-02-01T00:00:00Z' })],
+        fingerprint: 'fp2',
+        total: 1,
+        page: 1,
+        page_size: 200,
       })
-    const { result } = renderHook(() => useBatchSelection('p1', { a: true, b: true }, []), { wrapper })
+    const { result } = renderHook(() => useBatchSelection('p1', selected, []), { wrapper })
     await waitFor(() => expect(result.current.ready).toBe(true))
-    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(1, 'p1', {
-      string_ids: ['a', 'b'],
-      page_size: 200,
-    })
-    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(2, 'p1', {
-      string_ids: ['a', 'b'],
-      page: 2,
-      page_size: 1,
-    })
-    expect(result.current.entries).toHaveLength(2)
-    expect(result.current.actions.discard_delete).toEqual(['a'])
-    expect(result.current.actions.restore).toEqual(['b'])
+    expect(stringsApi.publishPreview).toHaveBeenCalledTimes(2)
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(
+      1,
+      'p1',
+      { string_ids: allIds.slice(0, 200), page: 1, page_size: 200 },
+      expect.any(AbortSignal),
+    )
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(
+      2,
+      'p1',
+      { string_ids: allIds.slice(200, 201), page: 1, page_size: 200 },
+      expect.any(AbortSignal),
+    )
+    expect(result.current.entries).toHaveLength(201)
+    expect(result.current.actions.discard_delete).toEqual(['id-000'])
+    expect(result.current.actions.restore).toEqual(['id-200'])
   })
 
-  it('does not commit truncated results to cache when aborted mid-pagination', async () => {
+  it('forwards AbortSignal and does not commit truncated chunks when aborted mid-hydration', async () => {
     const { client, wrapper } = setup()
-    let resolvePage1!: (value: {
+    const selected: Record<string, boolean> = {}
+    const allIds: string[] = []
+    for (let i = 0; i < 201; i += 1) {
+      const id = `id-${String(i).padStart(3, '0')}`
+      selected[id] = true
+      allIds.push(id)
+    }
+    let receivedSignal: AbortSignal | undefined
+    let resolveChunk1!: (value: {
       items: StringEntry[]
       fingerprint: string
       total: number
       page: number
       page_size: number
     }) => void
-    vi.mocked(stringsApi.publishPreview).mockImplementationOnce(
-      () => new Promise((done) => { resolvePage1 = done }),
-    )
+    vi.mocked(stringsApi.publishPreview).mockImplementationOnce((_project, _body, signal) => {
+      receivedSignal = signal
+      return new Promise((done) => {
+        resolveChunk1 = done
+      })
+    })
     const { rerender } = renderHook(
-      ({ selected }) => useBatchSelection('p1', selected, []),
-      { wrapper, initialProps: { selected: { a: true, b: true } as Record<string, boolean> } },
+      ({ sel }) => useBatchSelection('p1', sel, []),
+      { wrapper, initialProps: { sel: selected as Record<string, boolean> } },
     )
     await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1))
-    // Cancel the in-flight query before page 1 resolves (e.g. user changes selection)
-    const cancelPromise = client.cancelQueries({ queryKey: queryKeys.projects.strings.selection('p1', ['a', 'b']) })
-    rerender({ selected: {} })
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal?.aborted).toBe(false)
+    const cancelPromise = client.cancelQueries({
+      queryKey: queryKeys.projects.strings.selection('p1', allIds),
+    })
+    rerender({ sel: {} })
     await cancelPromise
-    resolvePage1({
-      items: [entry('a', { pending_delete: true })],
-      fingerprint: 'fp',
-      total: 2,
+    expect(receivedSignal?.aborted).toBe(true)
+    resolveChunk1({
+      items: allIds.slice(0, 200).map((id) => entry(id)),
+      fingerprint: 'fp1',
+      total: 200,
       page: 1,
-      page_size: 1,
+      page_size: 200,
     })
     await Promise.resolve()
-    // Page 2 must not be fetched and truncated page 1 must not be cached
     expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1)
     expect(
-      client.getQueryData(queryKeys.projects.strings.selection('p1', ['a', 'b'])),
+      client.getQueryData(queryKeys.projects.strings.selection('p1', allIds)),
     ).toBeUndefined()
   })
 })

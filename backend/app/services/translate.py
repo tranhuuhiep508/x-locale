@@ -315,7 +315,7 @@ def save_translations(
         for row in db.query(StringEntry.id)
         .filter(
             StringEntry.project_id == project.id,
-            StringEntry.id.in_(ids),
+            _uuid_any(StringEntry.id, ids, "apply_translate_ids"),
             StringEntry.deleted_at.is_(None),
         )
         .order_by(StringEntry.id)
@@ -324,7 +324,9 @@ def save_translations(
     ]
     if not locked_ids:
         return 0, []
-    db.query(Translation.id).filter(Translation.string_id.in_(locked_ids)).order_by(
+    db.query(Translation.id).filter(
+        _uuid_any(Translation.string_id, locked_ids, "apply_translate_locked_ids")
+    ).order_by(
         Translation.id
     ).with_for_update().all()
     refreshed = load_string_entries(db, project.id, locked_ids, refresh=True)
@@ -608,14 +610,14 @@ def commit_proposals(
     # Lock parents separately: the eager translation join has a nullable side.
     db.query(StringEntry.id).filter(
         StringEntry.project_id == project.id,
-        StringEntry.id.in_(ids),
+        _uuid_any(StringEntry.id, ids, "apply_proposal_lock_ids"),
     ).order_by(StringEntry.id).with_for_update().all()
     entries = (
         db.query(StringEntry)
         .options(joinedload(StringEntry.translations))
         .filter(
             StringEntry.project_id == project.id,
-            StringEntry.id.in_(ids),
+            _uuid_any(StringEntry.id, ids, "apply_proposal_load_ids"),
             StringEntry.deleted_at.is_(None),
         )
         .populate_existing()

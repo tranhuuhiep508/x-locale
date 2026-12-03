@@ -1122,3 +1122,94 @@ it('disables Save as draft when a staged AI cell is manually reverted back to it
   })
   expect((screen.getByRole('button', { name: 'Save as draft' }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+it('refreshes page 1 cleanly when an unedited batch shrinks to fewer pages before clicking Next page', async () => {
+  const initialPage1 = Array.from({ length: 50 }, (_, i) => entry(i))
+  const shrunkPage1 = Array.from({ length: 40 }, (_, i) => entry(i))
+  let shrunk = false
+
+  vi.mocked(stringsApi.cliPushBatch).mockImplementation(async (_proj, _id, params) => {
+    const p = params?.page ?? 1
+    if (!shrunk) {
+      return structuredClone({
+        items: p === 2 ? Array.from({ length: 5 }, (_, i) => entry(50 + i)) : initialPage1,
+        fingerprint: 'fp-1',
+        total: 55,
+        page: p,
+        page_size: 50,
+        counts: { new: 0, update: 55, removal: 0, noop: 0 },
+        missing_count: 0,
+        review_locales: ['en', 'ja'],
+        batch_id: 'push',
+        actor_label: 'Dev User',
+        created_at: null,
+        created_count: 0,
+        updated_count: 55,
+        excluded_count: 0,
+      })
+    }
+    return structuredClone({
+      items: p === 1 ? shrunkPage1 : [],
+      fingerprint: 'fp-shrunk',
+      total: 40,
+      page: p,
+      page_size: 50,
+      counts: { new: 0, update: 40, removal: 0, noop: 0 },
+      missing_count: 0,
+      review_locales: ['en', 'ja'],
+      batch_id: 'push',
+      actor_label: 'Dev User',
+      created_at: null,
+      created_count: 0,
+      updated_count: 40,
+      excluded_count: 0,
+    })
+  })
+
+  show()
+  await screen.findByText('55 strings in this batch')
+
+  shrunk = true
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByText('40 strings in this batch')
+  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  expect(screen.queryByText(/The batch changed/)).toBeNull()
+  expect(screen.getByText('40 strings in this batch')).toBeDefined()
+})
+
+it('marks the workspace stale when an edited batch shrinks to fewer pages before clicking Next page', async () => {
+  const initialPage1 = Array.from({ length: 50 }, (_, i) => entry(i))
+  let shrunk = false
+
+  vi.mocked(stringsApi.cliPushBatch).mockImplementation(async (_proj, _id, params) => {
+    const p = params?.page ?? 1
+    return structuredClone({
+      items: !shrunk ? (p === 2 ? Array.from({ length: 5 }, (_, i) => entry(50 + i)) : initialPage1) : [],
+      fingerprint: shrunk ? 'fp-shrunk' : 'fp-1',
+      total: shrunk ? 40 : 55,
+      page: p,
+      page_size: 50,
+      counts: { new: 0, update: shrunk ? 40 : 55, removal: 0, noop: 0 },
+      missing_count: 0,
+      review_locales: ['en', 'ja'],
+      batch_id: 'push',
+      actor_label: 'Dev User',
+      created_at: null,
+      created_count: 0,
+      updated_count: shrunk ? 40 : 55,
+      excluded_count: 0,
+    })
+  })
+
+  show()
+  await screen.findByText('55 strings in this batch')
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: 'Local edit' },
+  })
+  shrunk = true
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByText('The batch changed. Restart the workflow to review the latest content.')
+  expect((screen.getByRole('button', { name: 'Publish batch' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull()
+})

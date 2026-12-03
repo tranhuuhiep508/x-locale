@@ -337,17 +337,60 @@ def test_scan_publish_review_matches_compute_publish_fingerprint_exactly(client,
             pass
 
 
-def test_load_and_lock_strings_compile_to_postgres_any():
+def test_load_and_lock_strings_compile_to_postgres_any(client):
     import uuid
 
-    from sqlalchemy import select
+    from sqlalchemy import event, select
     from sqlalchemy.dialects.postgresql import psycopg as pg_psycopg
 
-    from app.models import StringEntry
+    from app.database import get_db
+    from app.main import app
+    from app.models import Project, StringEntry, Translation
+    from app.schemas import TranslateApplyItem
     from app.services.strings import _uuid_any
+    from app.services.translate import commit_proposals
 
     ids = [uuid.uuid4() for _ in range(3)]
-    stmt = select(StringEntry.id).where(_uuid_any(StringEntry.id, ids, "test_ids"))
-    sql = str(stmt.compile(dialect=pg_psycopg.dialect()))
-    assert "= ANY" in sql
-    assert " IN (" not in sql
+    for col in (StringEntry.id, Translation.string_id):
+        stmt = select(col).where(_uuid_any(col, ids, "test_ids"))
+        sql = str(stmt.compile(dialect=pg_psycopg.dialect()))
+        assert "= ANY" in sql
+        assert " IN (" not in sql
+
+    project = _project(client, "Translate ANY SQL")
+    pid = project["id"]
+    s1 = _create_string(client, pid, key="k1", source="Xin chào")
+
+    gen = app.dependency_overrides[get_db]()
+    db = next(gen)
+    statements: list[str] = []
+
+    def _record(_conn, _cursor, statement, _params, _context, _executemany):
+        statements.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        proj_obj = db.get(Project, uuid.UUID(pid))
+        assert proj_obj is not None
+        commit_proposals(
+            db,
+            proj_obj,
+            [
+                TranslateApplyItem(
+                    string_id=uuid.UUID(s1["id"]),
+                    expected_source_text="Xin chào",
+                    translations={"en": "Hello"},
+                )
+            ],
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+    string_selects = [s for s in statements if "FROM strings" in s and "WHERE" in s]
+    assert string_selects
+    assert all("= ANY" in s and " IN (" not in s for s in string_selects)

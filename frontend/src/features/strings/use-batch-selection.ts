@@ -6,7 +6,9 @@ import type { StringEntry } from '@/lib/api/types'
 import { queryKeys } from '@/lib/query-keys'
 import { batchActionSelection } from './batch-selection'
 
-/** Use visible rows directly; hydrate off-page selections with paged read-only requests. */
+const SELECTION_CHUNK_SIZE = 200
+
+/** Use visible rows directly; hydrate off-page selections in 200-ID read-only chunks. */
 export function useBatchSelection(
   projectId: string,
   rowSelection: RowSelectionState,
@@ -24,27 +26,21 @@ export function useBatchSelection(
   const selectedQuery = useQuery({
     queryKey: queryKeys.projects.strings.selection(projectId, ids),
     queryFn: async ({ signal }) => {
-      const first = await stringsApi.publishPreview(projectId, {
-        string_ids: ids,
-        page_size: 200,
-      })
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-      const total = first.total ?? first.items.length
-      if (total <= first.items.length) return first
-      const pageSize = first.page_size ?? (first.items.length || 200)
-      const totalPages = Math.ceil(total / pageSize)
-      const byId = new Map<string, StringEntry>(first.items.map((item) => [item.id, item]))
-      for (let page = 2; page <= totalPages; page += 1) {
+      const byId = new Map<string, StringEntry>()
+      let last: Awaited<ReturnType<typeof stringsApi.publishPreview>> | undefined
+      for (let i = 0; i < ids.length; i += SELECTION_CHUNK_SIZE) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-        const next = await stringsApi.publishPreview(projectId, {
-          string_ids: ids,
-          page,
-          page_size: pageSize,
-        })
+        const chunk = ids.slice(i, i + SELECTION_CHUNK_SIZE)
+        const res = await stringsApi.publishPreview(
+          projectId,
+          { string_ids: chunk, page: 1, page_size: SELECTION_CHUNK_SIZE },
+          signal,
+        )
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-        for (const item of next.items) byId.set(item.id, item)
+        last = res
+        for (const item of res.items) byId.set(item.id, item)
       }
-      return { ...first, items: [...byId.values()] }
+      return { ...(last ?? { fingerprint: '' }), items: [...byId.values()] }
     },
     enabled: needsLookup,
     retry: false,

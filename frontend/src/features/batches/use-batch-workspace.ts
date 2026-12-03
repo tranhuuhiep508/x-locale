@@ -117,12 +117,9 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
   useEffect(() => {
     const data = query.data
     if (!data || query.isPlaceholderData) return
+    if (stale) return
     const serverTotal = data.total ?? data.items.length
     const maxPage = Math.max(1, Math.ceil(serverTotal / BATCH_PAGE_SIZE))
-    if (page > maxPage) {
-      setPage(maxPage)
-      return
-    }
     const isMultiPage = data.total != null && data.total > data.items.length
     if (isMultiPage && !serverPaginated) {
       setServerPaginated(true)
@@ -130,13 +127,21 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     if (sessionFingerprint.current === null) {
       sessionFingerprint.current = data.fingerprint
     } else if (data.fingerprint !== sessionFingerprint.current) {
-      if (stale) return
       if (started) {
         setStale(true)
         setError('The batch changed. Restart the workflow to review the latest content.')
         return
       }
       sessionFingerprint.current = data.fingerprint
+      if (page > maxPage) {
+        setLoadedEntries({})
+        qc.removeQueries({
+          queryKey: ['cli-push-batch', projectRef, batchId],
+          exact: false,
+        })
+        setPage(maxPage)
+        return
+      }
       setLoadedEntries(Object.fromEntries(data.items.map((item) => [item.id, item])))
       qc.removeQueries({
         queryKey: ['cli-push-batch', projectRef, batchId],
@@ -145,7 +150,10 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       })
       return
     }
-    if (stale) return
+    if (page > maxPage) {
+      setPage(maxPage)
+      return
+    }
     setLoadedEntries((prev) => {
       let changed = false
       const next = { ...prev }
