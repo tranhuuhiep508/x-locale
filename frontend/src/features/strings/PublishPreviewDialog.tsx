@@ -279,6 +279,7 @@ export function PublishPreviewDialog({
   }, [page, activeKind])
 
   const busy = Boolean(loading || confirming)
+  const canDismiss = !confirming
   const ready = preview != null && !loading
   const effectiveCounts = counts ?? preview?.counts ?? null
   const publishable =
@@ -306,7 +307,7 @@ export function PublishPreviewDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onClose()
+        if (!next && canDismiss) onClose()
       }}
     >
       <ReviewDialogContent onCloseAutoFocus={onCloseAutoFocus}>
@@ -385,7 +386,7 @@ export function PublishPreviewDialog({
         </ReviewDialogBody>
 
         <ReviewDialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Button variant="outline" onClick={onClose} disabled={!canDismiss}>
             Cancel
           </Button>
           <Button onClick={onConfirm} disabled={!publishable || busy || Boolean(pageLoading)}>

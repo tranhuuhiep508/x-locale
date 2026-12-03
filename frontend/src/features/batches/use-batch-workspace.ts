@@ -347,32 +347,33 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       })
     }
 
-    const addedPublishable = new Set(afterStaged.addedPublishable)
-    const removedPublishable = new Set(afterStaged.removedPublishable)
+    const manualPublishableOverrides = new Map<string, boolean>()
+    let publishableDelta = 0
     for (const entryId of touchedEntries) {
       const entry = base.entriesById.get(entryId)
       if (!entry) continue
-      const wasBasePub = base.basePublishableIds.has(entryId)
+      const wasAfterStagedPub = afterStaged.addedPublishable.has(entryId)
+        ? true
+        : afterStaged.removedPublishable.has(entryId)
+          ? false
+          : base.basePublishableIds.has(entryId)
       const nowPub = isEntryPublishableWithDrafts(
         entry,
         base.translationsByEntryId.get(entryId),
         locales,
         (id, loc) => manualDrafts[`${id}:${loc}`] ?? stagedDrafts[`${id}:${loc}`]
       )
-      addedPublishable.delete(entryId)
-      removedPublishable.delete(entryId)
-      if (!wasBasePub && nowPub) addedPublishable.add(entryId)
-      else if (wasBasePub && !nowPub) removedPublishable.add(entryId)
+      manualPublishableOverrides.set(entryId, nowPub)
+      if (!wasAfterStagedPub && nowPub) publishableDelta += 1
+      else if (wasAfterStagedPub && !nowPub) publishableDelta -= 1
     }
 
     return {
       draftCount,
       hasTranslationChanges,
       missingCount: Math.max(0, afterStaged.missingCount + missingDelta),
-      addedPublishable,
-      removedPublishable,
-      publishableCount:
-        base.basePublishableCount + addedPublishable.size - removedPublishable.size,
+      manualPublishableOverrides,
+      publishableCount: afterStaged.publishableCount + publishableDelta,
     }
   }, [base, afterStaged, stagedDrafts, manualDrafts, locales, localeSet])
 
@@ -419,11 +420,18 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
 
   const isPublishable = useCallback(
     (entryId: string) => {
-      if (manualOverlay.addedPublishable.has(entryId)) return true
-      if (manualOverlay.removedPublishable.has(entryId)) return false
+      const manual = manualOverlay.manualPublishableOverrides.get(entryId)
+      if (manual !== undefined) return manual
+      if (afterStaged.addedPublishable.has(entryId)) return true
+      if (afterStaged.removedPublishable.has(entryId)) return false
       return base.basePublishableIds.has(entryId)
     },
-    [base.basePublishableIds, manualOverlay.addedPublishable, manualOverlay.removedPublishable]
+    [
+      base.basePublishableIds,
+      afterStaged.addedPublishable,
+      afterStaged.removedPublishable,
+      manualOverlay.manualPublishableOverrides,
+    ]
   )
 
   const originalValue = useCallback(
@@ -518,7 +526,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
   }
 
   function edit(entry: StringEntry, locale: string, value: string) {
-    if (operation.current || stale || !localeSet.has(locale)) return
+    if (operation.current || query.isPlaceholderData || stale || !localeSet.has(locale)) return
     setStarted(true)
     setCompletion(null)
     setNotice('')
@@ -570,7 +578,15 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
   const unresolvedCount = generationStarted ? remainingCount : 0
 
   async function translate() {
-    if (operation.current || !locales.length || jobId || stale || remainingCount <= 0) return
+    if (
+      operation.current ||
+      query.isPlaceholderData ||
+      !locales.length ||
+      jobId ||
+      stale ||
+      remainingCount <= 0
+    )
+      return
     const allDrafts = { ...stagedDraftsRef.current, ...manualDraftsRef.current }
     if (!serverPaginated) {
       const nextRequested = new Set<string>()
@@ -642,6 +658,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     setRefreshError('')
     setNotice('')
     try {
+      await qc.cancelQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
       const next = await stringsApi.cliPushBatch(projectRef, batchId, {
         page: 1,
         page_size: BATCH_PAGE_SIZE,
@@ -664,7 +681,14 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
 
   async function save(publish: boolean) {
     const snapshot = query.data
-    if (!snapshot || operation.current || jobId || stale || (publish && unresolvedCount > 0))
+    if (
+      !snapshot ||
+      operation.current ||
+      query.isPlaceholderData ||
+      jobId ||
+      stale ||
+      (publish && unresolvedCount > 0)
+    )
       return
     operation.current = true
     setAction(publish ? 'publish' : 'draft')
@@ -707,6 +731,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       setNotice('')
       setStale(true)
       try {
+        await qc.cancelQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
         const next = await stringsApi.cliPushBatch(projectRef, batchId, {
           page: requestPage,
           page_size: BATCH_PAGE_SIZE,
@@ -763,6 +788,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     canTranslate: remainingCount > 0,
     unresolvedCount,
     edit,
+    paging: query.isPlaceholderData,
     busy: Boolean(action) || Boolean(jobId),
     publishing: action === 'publish',
     savingDraft: action === 'draft',

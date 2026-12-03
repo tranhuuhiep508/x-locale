@@ -84,6 +84,7 @@ def scan_publish_review(
     collect_publishable_ids: bool = False,
     collect_write_meta: bool = False,
 ) -> PublishReviewScan:
+    # Sort by str(uid) before chunking so the streamed SHA-256 matches compute_publish_fingerprint's global row order.
     unique_ids = sorted(set(ids), key=str)
     counts = {"new": 0, "update": 0, "removal": 0, "noop": 0}
     ordered_keys: list[tuple[int, str, str, UUID]] = []

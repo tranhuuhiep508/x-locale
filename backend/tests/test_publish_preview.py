@@ -252,6 +252,91 @@ def test_publish_preview_order_kind_puts_changes_before_noops(client):
     assert by_kind["counts"] == by_key["counts"] == {"new": 3, "update": 0, "removal": 0, "noop": 6}
 
 
+def test_scan_publish_review_matches_compute_publish_fingerprint_exactly(client, monkeypatch):
+    import uuid
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import Project, StringEntry
+    from app.services import publish_preview as pp
+    from app.services.strings import compute_publish_fingerprint, load_string_entries
+
+    monkeypatch.setattr(pp, "_SCAN_CHUNK_SIZE", 3)
+    monkeypatch.setattr(pp, "_FINGERPRINT_SPOOL_BYTES", 128)
+
+    project = _project(client, "Fingerprint Parity")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+
+    # Mix of new (Unicode), updated, pending_delete, noop, and soft-deleted rows across >3 chunks
+    for i in range(4):
+        _create_string(
+            client,
+            pid,
+            key=f"new.{i}",
+            source=f"Xin chào {i} 日本語",
+            translations={"en": f"Hello {i}", "ja": ""},
+        )
+    upd = _create_string(
+        client,
+        pid,
+        key="upd.0",
+        source="Cũ",
+        translations={"en": "Old", "ja": "古い"},
+        status="public",
+    )
+    assert (
+        client.patch(
+            f"{root}/strings/{upd['id']}",
+            json={"source_text": "Mới", "translations": {"en": "New"}},
+        ).status_code
+        == 200
+    )
+    rem = _create_string(
+        client, pid, key="rem.0", source="Xóa", translations={"en": "Del"}, status="public"
+    )
+    assert client.delete(f"{root}/strings/{rem['id']}").status_code == 204
+    tomb = _create_string(client, pid, key="tomb.0", source="Ẩn", translations={"en": "Gone"})
+    assert client.delete(f"{root}/strings/{tomb['id']}").status_code == 204
+    for i in range(3):
+        _create_string(
+            client,
+            pid,
+            key=f"noop.{i}",
+            source=f"Ổn {i}",
+            translations={"en": f"OK {i}", "ja": f"はい {i}"},
+            status="public",
+        )
+
+    gen = app.dependency_overrides[get_db]()
+    db = next(gen)
+    try:
+        proj_uuid = uuid.UUID(pid)
+        proj_obj = db.get(Project, proj_uuid)
+        assert proj_obj is not None
+        all_ids = [
+            row[0]
+            for row in db.query(StringEntry.id).filter(StringEntry.project_id == proj_uuid).all()
+        ]
+        entries = load_string_entries(db, proj_uuid, all_ids)
+        active = [e for e in entries if e.deleted_at is None and not e.pending_delete]
+
+        scan_pub = pp.scan_publish_review(
+            db, proj_obj, all_ids, include_unchanged=False, active_only=False
+        )
+        assert scan_pub.fingerprint == compute_publish_fingerprint(entries, include_unchanged=False)
+
+        scan_all = pp.scan_publish_review(
+            db, proj_obj, all_ids, include_unchanged=True, active_only=True
+        )
+        assert scan_all.fingerprint == compute_publish_fingerprint(active, include_unchanged=True)
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+
+
 def test_load_and_lock_strings_compile_to_postgres_any():
     import uuid
 

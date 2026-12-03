@@ -134,4 +134,24 @@ describe('PublishPreviewDialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /Content updates \(5\)/ }))
     expect(onKindChange).toHaveBeenCalledWith('update')
   })
+
+  it('allows Cancel during initial loading while keeping Publish disabled', () => {
+    const onClose = vi.fn()
+    render(
+      <PublishPreviewDialog
+        open
+        loading
+        preview={null}
+        onClose={onClose}
+        onConfirm={vi.fn()}
+      />
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Publish preview' })
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+    const publish = within(dialog).getByRole('button', { name: 'Publish' }) as HTMLButtonElement
+    expect(cancel.disabled).toBe(false)
+    expect(publish.disabled).toBe(true)
+    fireEvent.click(cancel)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

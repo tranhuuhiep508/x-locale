@@ -138,4 +138,40 @@ describe('useBatchSelection', () => {
     expect(result.current.actions.discard_delete).toEqual(['a'])
     expect(result.current.actions.restore).toEqual(['b'])
   })
+
+  it('does not commit truncated results to cache when aborted mid-pagination', async () => {
+    const { client, wrapper } = setup()
+    let resolvePage1!: (value: {
+      items: StringEntry[]
+      fingerprint: string
+      total: number
+      page: number
+      page_size: number
+    }) => void
+    vi.mocked(stringsApi.publishPreview).mockImplementationOnce(
+      () => new Promise((done) => { resolvePage1 = done }),
+    )
+    const { rerender } = renderHook(
+      ({ selected }) => useBatchSelection('p1', selected, []),
+      { wrapper, initialProps: { selected: { a: true, b: true } as Record<string, boolean> } },
+    )
+    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1))
+    // Cancel the in-flight query before page 1 resolves (e.g. user changes selection)
+    const cancelPromise = client.cancelQueries({ queryKey: queryKeys.projects.strings.selection('p1', ['a', 'b']) })
+    rerender({ selected: {} })
+    await cancelPromise
+    resolvePage1({
+      items: [entry('a', { pending_delete: true })],
+      fingerprint: 'fp',
+      total: 2,
+      page: 1,
+      page_size: 1,
+    })
+    await Promise.resolve()
+    // Page 2 must not be fetched and truncated page 1 must not be cached
+    expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1)
+    expect(
+      client.getQueryData(queryKeys.projects.strings.selection('p1', ['a', 'b'])),
+    ).toBeUndefined()
+  })
 })

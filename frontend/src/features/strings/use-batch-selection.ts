@@ -28,18 +28,20 @@ export function useBatchSelection(
         string_ids: ids,
         page_size: 200,
       })
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
       const total = first.total ?? first.items.length
-      if (total <= first.items.length || signal.aborted) return first
+      if (total <= first.items.length) return first
       const pageSize = first.page_size ?? (first.items.length || 200)
       const totalPages = Math.ceil(total / pageSize)
       const byId = new Map<string, StringEntry>(first.items.map((item) => [item.id, item]))
       for (let page = 2; page <= totalPages; page += 1) {
-        if (signal.aborted) break
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
         const next = await stringsApi.publishPreview(projectId, {
           string_ids: ids,
           page,
           page_size: pageSize,
         })
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
         for (const item of next.items) byId.set(item.id, item)
       }
       return { ...first, items: [...byId.values()] }

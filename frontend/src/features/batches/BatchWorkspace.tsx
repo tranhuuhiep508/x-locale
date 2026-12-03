@@ -26,6 +26,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
     query,
     project,
     busy,
+    paging,
     locales,
     localeSet,
     batch,
@@ -194,6 +195,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                     onClick={() => void workspace.translate()}
                     disabled={
                       busy ||
+                      paging ||
                       !workspace.canTranslate ||
                       workspace.stale ||
                       !locales.length ||
@@ -509,7 +511,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                               <Textarea
                                 id={id}
                                 lang={locale}
-                                disabled={busy || workspace.stale}
+                                disabled={busy || paging || workspace.stale}
                                 readOnly={isReadOnly}
                                 rows={2}
                                 className={cn(
@@ -546,7 +548,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
             pageSize={BATCH_PAGE_SIZE}
             total={total}
             onPageChange={setPage}
-            disabled={busy || workspace.stale || query.isPlaceholderData}
+            disabled={busy || workspace.stale || paging}
           />
 
           {missing > 0 && (
@@ -600,7 +602,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
               <Button
                 variant="outline"
                 size="sm"
-                disabled={busy || workspace.stale || !workspace.hasTranslationChanges}
+                disabled={busy || paging || workspace.stale || !workspace.hasTranslationChanges}
                 onClick={() => void workspace.saveDraft()}
               >
                 {workspace.savingDraft ? (
@@ -614,6 +616,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                 size="sm"
                 disabled={
                   busy ||
+                  paging ||
                   workspace.stale ||
                   workspace.unresolvedCount > 0 ||
                   (!publishable && !workspace.hasTranslationChanges)
