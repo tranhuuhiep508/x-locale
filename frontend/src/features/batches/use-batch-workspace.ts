@@ -643,18 +643,41 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     }
   }
 
-  async function restart() {
-    if (operation.current) return
-    operation.current = true
-    setAction('restart')
-    setPage(1)
+  function clearDraftState() {
     stagedDraftsRef.current = {}
     manualDraftsRef.current = {}
     setStagedDrafts({})
     setProposalBaselines({})
     setManualDrafts({})
-    setLoadedEntries({})
     setQaBaselines({})
+  }
+
+  async function reloadBatchPage(targetPage: number) {
+    await qc.cancelQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
+    const next = await stringsApi.cliPushBatch(projectRef, batchId, {
+      page: targetPage,
+      page_size: BATCH_PAGE_SIZE,
+    })
+    if (!mounted.current) return false
+    const isMultiPage = next.total != null && next.total > next.items.length
+    const resolvedPage = isMultiPage ? (next.page ?? targetPage) : 1
+    setServerPaginated(isMultiPage)
+    setPage(resolvedPage)
+    sessionFingerprint.current = next.fingerprint
+    setLoadedEntries(Object.fromEntries(next.items.map((item) => [item.id, item])))
+    qc.removeQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
+    qc.setQueryData(['cli-push-batch', projectRef, batchId, resolvedPage], next)
+    setStale(false)
+    return true
+  }
+
+  async function restart() {
+    if (operation.current) return
+    operation.current = true
+    setAction('restart')
+    setPage(1)
+    clearDraftState()
+    setLoadedEntries({})
     setJobId(null)
     setCompletion(null)
     setGenerationStarted(false)
@@ -666,19 +689,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     setRefreshError('')
     setNotice('')
     try {
-      await qc.cancelQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
-      const next = await stringsApi.cliPushBatch(projectRef, batchId, {
-        page: 1,
-        page_size: BATCH_PAGE_SIZE,
-      })
-      if (!mounted.current) return
-      const isMultiPage = next.total != null && next.total > next.items.length
-      setServerPaginated(isMultiPage)
-      sessionFingerprint.current = next.fingerprint
-      setLoadedEntries(Object.fromEntries(next.items.map((item) => [item.id, item])))
-      qc.removeQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
-      qc.setQueryData(['cli-push-batch', projectRef, batchId, 1], next)
-      setStale(false)
+      await reloadBatchPage(1)
     } catch (e) {
       if (mounted.current) setError(message(e))
     } finally {
@@ -739,25 +750,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       setNotice('')
       setStale(true)
       try {
-        await qc.cancelQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
-        const next = await stringsApi.cliPushBatch(projectRef, batchId, {
-          page: requestPage,
-          page_size: BATCH_PAGE_SIZE,
-        })
-        if (!mounted.current) return
-        const isMultiPage = next.total != null && next.total > next.items.length
-        setServerPaginated(isMultiPage)
-        sessionFingerprint.current = next.fingerprint
-        setLoadedEntries(Object.fromEntries(next.items.map((item) => [item.id, item])))
-        qc.removeQueries({ queryKey: ['cli-push-batch', projectRef, batchId], exact: false })
-        qc.setQueryData(['cli-push-batch', projectRef, batchId, requestPage], next)
-        stagedDraftsRef.current = {}
-        manualDraftsRef.current = {}
-        setStagedDrafts({})
-        setProposalBaselines({})
-        setManualDrafts({})
-        setQaBaselines({})
-        setStale(false)
+        if (await reloadBatchPage(requestPage)) clearDraftState()
       } catch (e) {
         if (mounted.current)
           setRefreshError(`Your changes were saved, but the batch could not refresh. ${message(e)}`)

@@ -175,45 +175,30 @@ def classify_publish_kind(
     return "noop"
 
 
+def _entry_publish_kind(entry: StringEntry | StringOut) -> str:
+    return classify_publish_kind(
+        deleted_at=entry.deleted_at,
+        pending_delete=bool(entry.pending_delete),
+        published_key=entry.published_key,
+        status=entry.status,
+        key=entry.key,
+        module_id=entry.module_id,
+        source_text=entry.source_text,
+        published_module_id=entry.published_module_id,
+        published_source_text=entry.published_source_text,
+        translations=[
+            (t.locale, t.value, t.published_value) for t in (entry.translations or [])
+        ],
+    )
+
+
 def has_unpublished_changes(entry: StringEntry | StringOut) -> bool:
-    if entry.deleted_at is not None:
-        return False
-    if entry.pending_delete:
-        return True
-    if entry.published_key is None:
-        return False
-    if entry.key != entry.published_key:
-        return True
-    if entry.module_id != entry.published_module_id:
-        return True
-    if entry.source_text != entry.published_source_text:
-        return True
-    for translation in entry.translations or []:
-        published = translation.published_value if translation.published_value is not None else ""
-        if (translation.value or "") != published:
-            return True
-    return False
+    return _entry_publish_kind(entry) in ("update", "removal")
 
 
 def is_publishable_entry(entry: StringEntry | StringOut) -> bool:
     """True when batch publish would change public for this row."""
-    return (
-        classify_publish_kind(
-            deleted_at=entry.deleted_at,
-            pending_delete=bool(entry.pending_delete),
-            published_key=entry.published_key,
-            status=entry.status,
-            key=entry.key,
-            module_id=entry.module_id,
-            source_text=entry.source_text,
-            published_module_id=entry.published_module_id,
-            published_source_text=entry.published_source_text,
-            translations=[
-                (t.locale, t.value, t.published_value) for t in (entry.translations or [])
-            ],
-        )
-        != "noop"
-    )
+    return _entry_publish_kind(entry) != "noop"
 
 
 def _status_value(status: TranslationStatus | str) -> str:

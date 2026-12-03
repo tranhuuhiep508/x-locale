@@ -1213,3 +1213,62 @@ it('marks the workspace stale when an edited batch shrinks to fewer pages before
   expect((screen.getByRole('button', { name: 'Publish batch' }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull()
 })
+
+it('caches a server-clamped post-save refresh under the resolved page without an extra fetch', async () => {
+  const page1Entries = Array.from({ length: 50 }, (_, i) => entry(i))
+  const page2Entries = Array.from({ length: 5 }, (_, i) => entry(50 + i))
+  let shrunk = false
+
+  vi.mocked(stringsApi.cliPushBatch).mockImplementation(async (_proj, _id, params) => {
+    const requested = params?.page ?? 1
+    if (shrunk) {
+      return structuredClone({
+        items: page1Entries.slice(0, 40),
+        fingerprint: 'fp-after',
+        total: 40,
+        page: 1,
+        page_size: 50,
+        counts: { new: 0, update: 40, removal: 0, noop: 0 },
+        missing_count: 0,
+        review_locales: ['en', 'ja'],
+        batch_id: 'push',
+        actor_label: 'Dev User',
+        created_at: null,
+        created_count: 0,
+        updated_count: 40,
+        excluded_count: 0,
+      })
+    }
+    return structuredClone({
+      items: requested === 2 ? page2Entries : page1Entries,
+      fingerprint: 'fp-1',
+      total: 55,
+      page: requested,
+      page_size: 50,
+      counts: { new: 0, update: 55, removal: 0, noop: 0 },
+      missing_count: 0,
+      review_locales: ['en', 'ja'],
+      batch_id: 'push',
+      actor_label: 'Dev User',
+      created_at: null,
+      created_count: 0,
+      updated_count: 55,
+      excluded_count: 0,
+    })
+  })
+
+  show()
+  await screen.findByText('55 strings in this batch')
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await screen.findByRole('textbox', { name: 'EN translation for login.50' })
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.50' }), {
+    target: { value: 'Edited' },
+  })
+
+  const callsBeforeSave = vi.mocked(stringsApi.cliPushBatch).mock.calls.length
+  shrunk = true
+  fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+  await screen.findByText('40 strings in this batch')
+  await screen.findByRole('textbox', { name: 'EN translation for login.0' })
+  expect(vi.mocked(stringsApi.cliPushBatch).mock.calls.length).toBe(callsBeforeSave + 1)
+})
