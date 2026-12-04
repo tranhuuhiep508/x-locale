@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Hashable
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,37 @@ from x_locale_cli.models import Config, Layout, Stage, parse_locales
 CONFIG_DIR = Path(".x-locale")
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
 API_KEY_ENV = "X_LOCALE_API_KEY"
+_MERGE_KEY = object()
+
+
+class _DuplicateConfigKey(yaml.constructor.ConstructorError):
+    pass
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        # Check explicit keys before applying merge defaults. An alias can reuse a
+        # mapping that has already been flattened.
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            keys: set[Hashable] = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    key = _MERGE_KEY
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                if not isinstance(key, Hashable):
+                    continue
+                if key in keys:
+                    raise _DuplicateConfigKey(problem_mark=key_node.start_mark)
+                keys.add(key)
+        super().flatten_mapping(node)
 
 
 def environment_api_key() -> str:
@@ -23,7 +55,7 @@ def environment_api_key() -> str:
 
 def load_config(path: Path = CONFIG_FILE) -> Config:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_ConfigLoader)
     except FileNotFoundError as exc:
         raise XLocaleError("No config found. Run `loc init` first.") from exc
     except (OSError, UnicodeError) as exc:
@@ -31,7 +63,8 @@ def load_config(path: Path = CONFIG_FILE) -> Config:
     except (yaml.YAMLError, ValueError, LookupError, AttributeError, RecursionError) as exc:
         mark = getattr(exc, "problem_mark", None)
         location = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
-        raise XLocaleError(f"Invalid YAML in {path}{location}.") from exc
+        problem = "Duplicate YAML key" if isinstance(exc, _DuplicateConfigKey) else "Invalid YAML"
+        raise XLocaleError(f"{problem} in {path}{location}.") from exc
     if not isinstance(data, dict):
         raise XLocaleError(f"Expected a YAML mapping in {path}.")
 

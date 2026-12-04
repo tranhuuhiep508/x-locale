@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from rich.text import Text
@@ -60,6 +60,7 @@ from x_locale_cli.validation import (
     validate_export,
     validate_sync_state,
 )
+from x_locale_cli.workspace import workspace_write_lock
 
 
 @contextmanager
@@ -194,7 +195,7 @@ def push_strings(
     full: bool = False,
     client: Any | None = None,
 ) -> None:
-    with _client(config, client) as http:
+    with (nullcontext() if dry_run else workspace_write_lock()), _client(config, client) as http:
         _push_strings(config, dry_run=dry_run, full=full, client=http)
 
 
@@ -354,6 +355,11 @@ def _push_strings(
 
 
 def pull_translations(config: Config, *, client: Any | None = None) -> PullResult:
+    with workspace_write_lock():
+        return _pull_translations(config, client=client)
+
+
+def _pull_translations(config: Config, *, client: Any | None) -> PullResult:
     project_id = require_project_ref(config)
     output_dir = config.output_path
     write_manifest = config.manifest

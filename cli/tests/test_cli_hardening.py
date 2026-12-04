@@ -5,24 +5,38 @@ import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from importlib import import_module
 from pathlib import Path
 from threading import Barrier
 
 import pytest
-from typer.testing import CliRunner
-
 from tests.sync_support import sync_state
 from tests.test_init import fake_bootstrap
-from tests.test_sync_safety import Api, config_for, workspace
+from tests.test_sync_safety import Api, config_for
+from tests.test_sync_safety import workspace as workspace_fixture
+from typer.testing import CliRunner
+from x_locale_cli import push_index
 from x_locale_cli.app import app
 from x_locale_cli.config import CONFIG_FILE, load_config, save_config
 from x_locale_cli.errors import XLocaleError
-from x_locale_cli.io import apply_pull_export, load_json_file, prepare_pull_export
+from x_locale_cli.io import (
+    apply_pull_export,
+    load_json_file,
+    prepare_pull_export,
+    scan_modular_base,
+)
 from x_locale_cli.models import ChangeItem, Config
-from x_locale_cli.ops import pull_translations
-from x_locale_cli.push_index import atomic_write_push_index, index_file_path, load_push_index, scope_from_config
+from x_locale_cli.ops import pull_translations, push_strings
+from x_locale_cli.push_index import (
+    atomic_write_push_index,
+    index_file_path,
+    load_push_index,
+    scope_from_config,
+)
 from x_locale_cli.report import _print_change_section
 from x_locale_cli.validation import validate_export
+
+workspace = workspace_fixture
 
 
 @pytest.mark.parametrize(
@@ -202,6 +216,27 @@ def test_malformed_yaml_reports_location_without_source_text(workspace):
     assert result.exit_code == 1
     assert "line 1" in result.output
     assert "fixture-key" not in result.output
+
+
+def test_duplicate_yaml_key_cannot_override_public_stage(workspace, monkeypatch):
+    CONFIG_FILE.write_text(
+        "project_slug: demo\nstage: public\nstage: draft\nbase_language: vi\n", encoding="utf-8"
+    )
+    api = Api(config_for(workspace))
+    monkeypatch.setattr("x_locale_cli.ops.api_client", lambda config: api.client)
+    result = CliRunner().invoke(app, ["pull"])
+    assert result.exit_code == 1
+    assert "Duplicate YAML key" in result.output
+    assert "line 3" in result.output
+    assert api.calls == []
+
+
+@pytest.mark.parametrize("merge", ["<<: *defaults", "? !!merge [<<]\n: *defaults"])
+def test_yaml_merge_allows_explicit_config_override(workspace, merge):
+    CONFIG_FILE.write_text(
+        f"defaults: &defaults {{stage: draft}}\n{merge}\nstage: public\n", encoding="utf-8"
+    )
+    assert load_config().stage.value == "public"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
@@ -445,3 +480,123 @@ def test_prune_alias_inspection_failure_exits_before_writing(workspace, monkeypa
         prepare_pull_export(config, validated, output_root=root, write_manifest=False)
     assert load_json_file(target) == {"k": "Local"}
     assert stale.is_symlink()
+
+
+@pytest.mark.parametrize("other_command", ["push", "pull", "sync"])
+def test_push_keeps_workspace_lock_until_index_is_saved(workspace, monkeypatch, other_command):
+    config = config_for(workspace)
+    save_config(config)
+    primary = Api(config)
+    competing = Api(config)
+    monkeypatch.setattr("x_locale_cli.ops.api_client", lambda config: competing.client)
+    sync_command = import_module("x_locale_cli.commands.sync")
+    monkeypatch.setattr(sync_command, "api_client", lambda config: competing.client)
+    write_index = push_index.atomic_write_push_index
+
+    def attempt_concurrent_run(scope, entries):
+        with monkeypatch.context() as isolated:
+            isolated.setattr(push_index, "atomic_write_push_index", write_index)
+            result = CliRunner().invoke(app, [other_command])
+        assert result.exit_code == 1
+        assert "Another loc command" in result.output
+        assert competing.calls == []
+        write_index(scope, entries)
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(push_index, "atomic_write_push_index", attempt_concurrent_run)
+        push_strings(config, client=primary.client)
+
+    result = CliRunner().invoke(app, [other_command])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+@pytest.mark.parametrize(
+    ("layout", "external_module", "alias_name"),
+    [
+        ("flat", False, "en.json"),
+        ("flat", False, "en.JSON"),
+        ("modular", False, "en.json"),
+        ("modular", True, "en.json"),
+    ],
+)
+def test_pruning_retains_regular_file_used_by_unselected_locale(
+    workspace, layout, external_module, alias_name
+):
+    config = replace(config_for(workspace, layout), locales=["vi", "ko"])
+    root = config.output_path
+    folder = root if layout == "flat" else root / "auth"
+    target = folder / "ko.json"
+    target.write_text('{"hello": "keep"}', encoding="utf-8")
+    alias_folder = folder
+    if external_module:
+        alias_folder = workspace / "stored"
+        alias_folder.mkdir()
+        (root / "parked").symlink_to(alias_folder, target_is_directory=True)
+    alias = alias_folder / alias_name
+    alias.symlink_to(target)
+    data = {"vi": {"hello": "updated"}, "en": {}}
+    if layout == "modular":
+        data = {
+            "modules": {"auth": data},
+            "unassigned": {"vi": {}, "en": {}},
+            "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+        }
+    api = Api(config, data)
+    pull_translations(config, client=api.client)
+    assert target.is_file()
+    assert load_json_file(alias) == {"hello": "keep"}
+
+
+def test_modular_push_scan_ignores_case_variant_of_manifest(workspace, monkeypatch):
+    config = config_for(workspace, "modular")
+    path = config.output_path / "MANIFEST.JSON"
+    path.touch()
+    is_dir = Path.is_dir
+
+    def check_directory(candidate):
+        if candidate == path:
+            raise PermissionError("fixture: manifest target is inaccessible")
+        return is_dir(candidate)
+
+    monkeypatch.setattr(Path, "is_dir", check_directory)
+    assert scan_modular_base(config.output_path, config.base_language) == {"auth": {"k": "Local"}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+@pytest.mark.parametrize(
+    ("target_kind", "command"),
+    [("external", "pull"), ("loop", "pull"), ("locale", "pull"), ("external", "sync")],
+)
+def test_disabled_manifest_unlinks_alias_without_resolving_it(
+    workspace, target_kind, command, monkeypatch
+):
+    config = config_for(workspace, "modular")
+    path = config.output_path / "manifest.json"
+    external = workspace / "stored-manifest.json"
+    external.write_text("{}", encoding="utf-8")
+    paths = {"external": external, "loop": path, "locale": config.output_path / "auth/vi.json"}
+    path.symlink_to(paths[target_kind])
+
+    is_dir = Path.is_dir
+
+    def check_directory(candidate):
+        if candidate == path:
+            raise PermissionError("fixture: manifest target is inaccessible")
+        return is_dir(candidate)
+
+    monkeypatch.setattr(Path, "is_dir", check_directory)
+    data = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    api = Api(config, data)
+    save_config(config)
+    monkeypatch.setattr("x_locale_cli.ops.api_client", lambda config: api.client)
+    monkeypatch.setattr(import_module("x_locale_cli.commands.sync"), "api_client", lambda config: api.client)
+    result = CliRunner().invoke(app, [command])
+    assert result.exit_code == 0, repr(result.exception)
+    assert not path.is_symlink()
+    assert external.read_text(encoding="utf-8") == "{}"
+    assert load_json_file(paths["locale"]) == {"hello": "updated"}

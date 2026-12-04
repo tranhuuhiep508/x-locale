@@ -158,9 +158,9 @@ def scan_modular_base(output_dir: Path, base_language: str) -> dict[str, dict[st
     if not output_dir.is_dir():
         return modules
     for subdir in sorted(output_dir.iterdir()):
-        if not subdir.is_dir():
+        if subdir.name.lower() == "manifest.json" or subdir.name.startswith(("_", ".")):
             continue
-        if subdir.name.startswith("_") or subdir.name.startswith("."):
+        if not subdir.is_dir():
             continue
         base_file = subdir / f"{base_language}.json"
         if not base_file.exists():
@@ -358,7 +358,7 @@ def _owned_locale_paths(
         if not output_root.is_dir():
             continue
         for child in sorted(output_root.iterdir()):
-            if not child.is_dir() or child.is_symlink():
+            if child.is_symlink() or not child.is_dir():
                 continue
             if child.name.startswith(".") or child.name.startswith("_"):
                 continue
@@ -373,7 +373,7 @@ def _prune_empty_module_dirs(output_root: Path) -> None:
     if not output_root.is_dir():
         return
     for child in sorted(output_root.iterdir()):
-        if not child.is_dir() or child.is_symlink():
+        if child.is_symlink() or not child.is_dir():
             continue
         if child.name.startswith("."):
             continue
@@ -423,7 +423,6 @@ def prepare_pull_export(
     retained_entries: set[Path] = set()
     inspected_entries: set[Path] = set()
     manifest_path = None
-    manifest_target = None
     manifest = None
     base_touched = False
 
@@ -462,9 +461,8 @@ def prepare_pull_export(
                 plan_write(strings, UNASSIGNED_SLUG, f"{locale}.json")
         if write_manifest:
             manifest = data["manifest"]
-            manifest_path = manifest_target = retain_write_path("manifest.json")
+            manifest_path = retain_write_path("manifest.json")
         else:
-            manifest_target = resolve_under_output(output_root, "manifest.json")
             manifest_path = resolve_under_output(output_root, "manifest.json", follow_leaf=False)
     else:
         for locale in scope:
@@ -472,17 +470,22 @@ def prepare_pull_export(
                 base_touched |= locale == config.base_language
                 plan_write(data[locale], f"{locale}.json")
     expected = {path for path, _ in writes}
-    if len(expected) != len(writes) or manifest_target in expected:
+    if len(expected) != len(writes) or (manifest is not None and manifest_path in expected):
         raise XLocaleError("Locale files and manifest must resolve to distinct paths")
     if manifest is not None:
         expected.add(manifest_path)
     owned = _owned_locale_paths(output_root, config.layout, scope)
     owned_paths = {path for path, _ in owned}
-    unlink_candidates = owned_paths - expected - retained_entries
+    candidates = owned_paths.copy()
     if manifest is None and manifest_path is not None:
-        unlink_candidates.add(manifest_path)
-    if any(path.is_symlink() for path in unlink_candidates):
-        # An unselected locale can still use a link that this pull would prune.
+        candidates.add(manifest_path)
+    unlink_candidates = {
+        path for path in candidates - expected - retained_entries
+        if path.is_symlink() or path.exists()
+    }
+    retained_targets: set[Path] = set()
+    if unlink_candidates:
+        # An unselected locale can still use a link or file that this pull would prune.
         directories = {path.parent for path in owned_paths}
         try:
             if config.layout is Layout.modular:
@@ -496,7 +499,8 @@ def prepare_pull_export(
                         continue
                     with suppress(RuntimeError):  # Path.resolve() raises on loops in older Python.
                         directory = module_path.resolve()
-                        if directory.is_relative_to(root) and directory.is_dir():
+                        # Read aliases in linked modules while leaving prune candidates in root.
+                        if directory.is_dir():
                             retain_links(module_path)
                             directories.add(directory)
             for directory in sorted(directories):
@@ -504,23 +508,19 @@ def prepare_pull_export(
                     continue
                 for entry in directory.iterdir():
                     if (
-                        entry.suffix == ".json"
+                        entry.suffix.lower() == ".json"
                         and entry not in unlink_candidates
                         and entry.is_symlink()
                     ):
                         retain_links(entry)
+                        with suppress(RuntimeError):  # Older Python raises on symlink loops.
+                            retained_targets.add(entry.resolve())
         except OSError as exc:
             raise XLocaleError(f"Could not inspect locale aliases under {output_root}: {exc}") from exc
-    if manifest is None and manifest_path in retained_entries:
+    prune_candidates = unlink_candidates - retained_entries - retained_targets
+    if manifest is None and manifest_path not in prune_candidates:
         manifest_path = None
-    kept_paths = expected | retained_entries
-    prune = list(
-        dict.fromkeys(
-            path
-            for path, _ in owned
-            if path not in kept_paths and (path.is_symlink() or path.exists())
-        )
-    )
+    prune = list(dict.fromkeys(path for path, _ in owned if path in prune_candidates))
     pruned_paths = set(prune)
     base_touched |= any(
         locale == config.base_language and path in pruned_paths for path, locale in owned

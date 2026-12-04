@@ -156,6 +156,7 @@ Use `X_LOCALE_API_KEY` to supply the project key in CI. `loc init` uses
 it when `--api-key` is omitted and leaves it out of the saved config.
 Subsequent commands use the environment variable when `api_key` is missing or
 empty in the config. Keep the variable set for those commands.
+The CLI rejects duplicate YAML keys in `config.yaml`.
 
 A hostname passed to `loc init --api-url` without a scheme uses HTTPS.
 Loopback hosts default to HTTP, and an explicit HTTP or HTTPS scheme is honored.
@@ -263,6 +264,10 @@ job prints the server's error and leaves the index unchanged. Push gives up
 waiting after `X_LOCALE_JOB_TIMEOUT` seconds (default 1800); the job may still
 finish, and the next push sends the full catalog.
 
+`loc push`, `loc pull`, and `loc sync` share a workspace lock. If another
+write is in progress, the CLI exits with a retry message. The lock releases
+when the command exits. `loc push --dry-run` can run while a write is in progress.
+
 A push that creates or updates strings prints one absolute review link when a
 web origin can be resolved:
 
@@ -305,6 +310,8 @@ stay a delta push when values match.
 - **Prune** — deletes in-scope `{locale}.json` files (and empty module folders)
   that are not in this export. Removed keys and file paths are listed in the
   pull report. Locales outside `--locales` / config `locales` are left untouched.
+  Files and links within the output directory that those locales depend on
+  are kept.
 - Key diffs (Created / Updated / Removed) compare the previous file to the
   export. Files are always rewritten even when values are unchanged.
 - Keys that exist only in rewritten files are removed from those files. Run
