@@ -35,6 +35,7 @@ from x_locale_cli.push_index import (
 )
 from x_locale_cli.report import _print_change_section
 from x_locale_cli.validation import validate_export
+from x_locale_cli.workspace import workspace_write_lock
 
 workspace = workspace_fixture
 
@@ -192,22 +193,22 @@ def test_locale_json_read_errors_name_file(tmp_path):
         load_json_file(path)
 
 
-def _deny_stat(monkeypatch, target: Path, message: str) -> None:
-    real_os_stat = os.stat
-    real_path_stat = Path.stat
+def _deny_stat(monkeypatch, target: Path, message: str, *, attr: str = "stat") -> None:
+    real_os_op = getattr(os, attr)
+    real_path_op = getattr(Path, attr)
 
-    def checked_os_stat(path, *args, **kwargs):
+    def checked_os_op(path, *args, **kwargs):
         if path in (target, str(target)):
             raise PermissionError(message)
-        return real_os_stat(path, *args, **kwargs)
+        return real_os_op(path, *args, **kwargs)
 
-    def checked_path_stat(path, *args, **kwargs):
+    def checked_path_op(path, *args, **kwargs):
         if path == target:
             raise PermissionError(message)
-        return real_path_stat(path, *args, **kwargs)
+        return real_path_op(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "stat", checked_os_stat)
-    monkeypatch.setattr(Path, "stat", checked_path_stat)
+    monkeypatch.setattr(os, attr, checked_os_op)
+    monkeypatch.setattr(Path, attr, checked_path_op)
 
 
 def test_unreadable_modular_source_stops_push_before_http(workspace, monkeypatch):
@@ -579,6 +580,28 @@ def test_prune_alias_stat_permission_error_aborts_before_writing(workspace, monk
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_prune_non_symlink_module_stat_permission_error_aborts_before_writing(workspace, monkeypatch):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    target = root / "auth/vi.json"
+    stale = root / "auth/ko.json"
+    stale.symlink_to(target.name)
+    locked = root / "locked"
+    locked.mkdir()
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    _deny_stat(monkeypatch, locked, "fixture: module directory is unreadable")
+    validated = validate_export(config, export, sync_state(config))
+    with pytest.raises(XLocaleError, match="inspect locale aliases"):
+        prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert load_json_file(target) == {"k": "Local"}
+    assert stale.is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
 def test_prune_alias_lstat_permission_error_aborts_before_writing(workspace, monkeypatch):
     config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
     root = config.output_path
@@ -595,26 +618,30 @@ def test_prune_alias_lstat_permission_error_aborts_before_writing(workspace, mon
         "unassigned": {"vi": {}, "en": {}},
         "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
     }
-    real_os_lstat = os.lstat
-    real_path_lstat = Path.lstat
-
-    def checked_os_lstat(path, *args, **kwargs):
-        if path in (alias, str(alias)):
-            raise PermissionError("fixture: linked alias entry is unreadable")
-        return real_os_lstat(path, *args, **kwargs)
-
-    def checked_path_lstat(path, *args, **kwargs):
-        if path == alias:
-            raise PermissionError("fixture: linked alias entry is unreadable")
-        return real_path_lstat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "lstat", checked_os_lstat)
-    monkeypatch.setattr(Path, "lstat", checked_path_lstat)
+    _deny_stat(monkeypatch, alias, "fixture: linked alias entry is unreadable", attr="lstat")
     validated = validate_export(config, export, sync_state(config))
     with pytest.raises(XLocaleError, match="inspect locale aliases"):
         prepare_pull_export(config, validated, output_root=root, write_manifest=False)
     assert load_json_file(target) == {"k": "Local"}
     assert stale.is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_pruning_ignores_unselected_alias_through_directory_symlink_loop(workspace):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    stale = root / "auth/ko.json"
+    stale.write_text('{"k": "Stale"}', encoding="utf-8")
+    (root / "auth/loop").symlink_to("loop")
+    (root / "auth/en.json").symlink_to("loop/target.json")
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    validated = validate_export(config, export, sync_state(config))
+    plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert plan.prune_paths == [stale]
 
 
 @pytest.mark.parametrize("other_command", ["push", "pull", "sync"])
@@ -645,6 +672,19 @@ def test_push_keeps_workspace_lock_until_index_is_saved(workspace, monkeypatch, 
 
     result = CliRunner().invoke(app, [other_command])
     assert result.exit_code == 0, result.output
+
+
+def test_push_dry_run_succeeds_while_workspace_lock_is_held(workspace, monkeypatch):
+    config = config_for(workspace)
+    save_config(config)
+    api = Api(config)
+    api.import_body["dry_run"] = True
+    monkeypatch.setattr("x_locale_cli.ops.api_client", lambda cfg: api.client)
+    with workspace_write_lock():
+        result = CliRunner().invoke(app, ["push", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "Another loc command" not in result.output
+    assert any(request.method == "POST" for request in api.calls)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")

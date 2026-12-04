@@ -362,27 +362,30 @@ def _owned_locale_paths(
     output_root: Path, layout: Layout, scope: list[str]
 ) -> list[tuple[Path, str]]:
     """CLI-owned locale JSON paths currently subject to prune for scope ``S``."""
+    if not scope:
+        return []
+    if layout is Layout.flat:
+        return [
+            (resolve_under_output(output_root, f"{locale}.json", follow_leaf=False), locale)
+            for locale in scope
+        ]
+    module_dirs: list[str] = []
+    if _is_existing_dir(output_root):
+        for child in sorted(output_root.iterdir()):
+            if child.name.startswith((".", "_")) or child.name.lower() == "manifest.json":
+                continue
+            if _is_symlink(child) or not _is_existing_dir(child):
+                continue
+            module_dirs.append(child.name)
     paths: list[tuple[Path, str]] = []
     for locale in scope:
-        if layout is Layout.flat:
-            target = resolve_under_output(output_root, f"{locale}.json", follow_leaf=False)
-            paths.append((target, locale))
-            continue
-        unassigned = resolve_under_output(
-            output_root, UNASSIGNED_SLUG, f"{locale}.json", follow_leaf=False
+        paths.append(
+            (resolve_under_output(output_root, UNASSIGNED_SLUG, f"{locale}.json", follow_leaf=False), locale)
         )
-        paths.append((unassigned, locale))
-        if not output_root.is_dir():
-            continue
-        for child in sorted(output_root.iterdir()):
-            if child.is_symlink() or not child.is_dir():
-                continue
-            if child.name.startswith(".") or child.name.startswith("_"):
-                continue
-            target = resolve_under_output(
-                output_root, child.name, f"{locale}.json", follow_leaf=False
+        for slug in module_dirs:
+            paths.append(
+                (resolve_under_output(output_root, slug, f"{locale}.json", follow_leaf=False), locale)
             )
-            paths.append((target, locale))
     return paths
 
 
@@ -440,6 +443,10 @@ def _is_symlink(path: Path) -> bool:
         return stat.S_ISLNK(path.lstat().st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return False
+        raise
 
 
 def _retain_links(path: Path, retained: set[Path], inspected: set[Path]) -> None:
@@ -466,11 +473,6 @@ def _select_prune_paths(
     manifest_delete_candidate: Path | None,
 ) -> tuple[list[Path], bool, Path | None]:
     """Identify stale in-scope files to unlink without breaking unselected aliases."""
-    owned = _owned_locale_paths(output_root, config.layout, scope)
-    owned_paths = {path for path, _ in owned}
-    candidates = owned_paths.copy()
-    if manifest_delete_candidate is not None:
-        candidates.add(manifest_delete_candidate)
 
     @cache
     def parent_stat(path: Path) -> os.stat_result:
@@ -489,6 +491,10 @@ def _select_prune_paths(
             parent = parent_stat(path.parent)
         except (FileNotFoundError, NotADirectoryError):
             return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return None
+            raise
         if not entry.st_ino or not parent.st_ino:
             return path
         name = path.name.casefold()
@@ -498,6 +504,11 @@ def _select_prune_paths(
         return (parent.st_dev, parent.st_ino, entry.st_dev, entry.st_ino, name)
 
     try:
+        owned = _owned_locale_paths(output_root, config.layout, scope)
+        owned_paths = {path for path, _ in owned}
+        candidates = owned_paths.copy()
+        if manifest_delete_candidate is not None:
+            candidates.add(manifest_delete_candidate)
         protected = expected | retained_entries
         protected_ids = {entry_identity(path) for path in protected}
         unlink_candidates = {
