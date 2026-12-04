@@ -117,8 +117,11 @@ class Api:
 
 
 def snapshot(root):
+    lock_path = root / ".x-locale" / "workspace.lock"
     return {
-        str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()
+        str(path.relative_to(root)): path.read_bytes()
+        for path in root.rglob("*")
+        if path != lock_path and path.is_file()
     }
 
 
@@ -200,6 +203,7 @@ def test_duplicate_enabled_deletion_preflight(workspace, field, mode, local_modu
         push_strings(config, client=api.client)
     if mode == "dry_run":
         (config.output_path / local_module / "vi.json").write_text(json.dumps({"k": "Changed"}))
+        api.import_body["dry_run"] = True
     # Fetch the current project policy even when the push index is already populated.
     api.state["allow_duplicate_keys"] = True
     api.state[field] = [f"{removed_module}/k"]
@@ -551,8 +555,8 @@ def test_aliasing_locale_files_are_rejected_before_any_write(workspace):
     assert snapshot(workspace) == before
 
 
-def test_aliasing_manifest_is_rejected_even_when_manifest_is_disabled(workspace):
-    config = config_for(workspace, "modular")
+def test_aliasing_manifest_is_rejected_when_manifest_is_enabled(workspace):
+    config = replace(config_for(workspace, "modular"), manifest=True)
     (config.output_path / "manifest.json").symlink_to(config.output_path / "auth/vi.json")
     before = snapshot(workspace)
     api = Api(config, modular_export())

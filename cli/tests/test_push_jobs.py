@@ -10,7 +10,12 @@ import pytest
 from tests.test_sync_safety import Api, config_for
 from typer.testing import CliRunner
 from x_locale_cli.app import app
-from x_locale_cli.client import api_client, is_job_accepted, progress_label, wait_for_job
+from x_locale_cli.client import (
+    api_client,
+    is_job_accepted,
+    progress_label,
+    wait_for_job,
+)
 from x_locale_cli.errors import JobFailedError, XLocaleError
 from x_locale_cli.ops import push_strings
 from x_locale_cli.push_index import (
@@ -97,6 +102,31 @@ def test_push_waits_for_completed_job_then_updates_index(workspace):
     assert [request.method for request in api.calls] == ["GET", "POST", "GET", "GET", "GET"]
     assert api.polls == 3
     assert json.loads(index_file_path().read_text())["entries"] == catalog_hashes_flat({"k": "Local"})
+    assert not pending_file_path().exists()
+
+
+@pytest.mark.parametrize("async_job", [False, True])
+@pytest.mark.parametrize(
+    "body",
+    [{}, {**RESULT, "dry_run": True}, {**RESULT, "created": True}, {**RESULT, "diff": {"create": 1}}],
+)
+def test_invalid_import_result_preserves_index_and_forces_full_retry(workspace, async_job, body):
+    config = config_for(workspace)
+    before = seed_index(config)
+    if async_job:
+        api = JobApi(config, [{"status": "completed", "result": body}])
+    else:
+        api = Api(config)
+        api.import_body = body
+    with pytest.raises(XLocaleError, match="invalid import result"):
+        push_strings(config, client=api.client)
+    assert index_file_path().read_bytes() == before
+    assert pending_file_path().exists()
+
+    retry = Api(config)
+    push_strings(config, client=retry.client)
+    request = next(request for request in retry.calls if request.method == "POST")
+    assert "partial" not in request.url.params
     assert not pending_file_path().exists()
 
 
