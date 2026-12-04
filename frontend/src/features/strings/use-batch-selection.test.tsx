@@ -62,9 +62,13 @@ describe('useBatchSelection', () => {
     rerender({ rows: [deleted] })
     expect(result.current.ready).toBe(false)
     expect(result.current.checking).toBe(true)
-    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledWith('p1', {
-      string_ids: ['deleted', 'pending'],
-    }))
+    await waitFor(() =>
+      expect(stringsApi.publishPreview).toHaveBeenCalledWith(
+        'p1',
+        { string_ids: ['deleted', 'pending'], page: 1, page_size: 200 },
+        expect.any(AbortSignal),
+      ),
+    )
     resolve({ items: [deleted, pending], fingerprint: 'fp' })
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.actions.discard_delete).toEqual(['pending'])
@@ -103,5 +107,99 @@ describe('useBatchSelection', () => {
     await result.current.retry()
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.error).toBe(false)
+  })
+
+  it('chunks large off-page selections into 200-ID requests and deduplicates entries', async () => {
+    const { wrapper } = setup()
+    const selected: Record<string, boolean> = {}
+    const allIds: string[] = []
+    for (let i = 0; i < 201; i += 1) {
+      const id = `id-${String(i).padStart(3, '0')}`
+      selected[id] = true
+      allIds.push(id)
+    }
+    vi.mocked(stringsApi.publishPreview)
+      .mockResolvedValueOnce({
+        items: allIds.slice(0, 200).map((id, idx) => entry(id, idx === 0 ? { pending_delete: true } : {})),
+        fingerprint: 'fp1',
+        total: 200,
+        page: 1,
+        page_size: 200,
+      })
+      .mockResolvedValueOnce({
+        items: [entry(allIds[200], { deleted_at: '2026-02-01T00:00:00Z' })],
+        fingerprint: 'fp2',
+        total: 1,
+        page: 1,
+        page_size: 200,
+      })
+    const { result } = renderHook(() => useBatchSelection('p1', selected, []), { wrapper })
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(stringsApi.publishPreview).toHaveBeenCalledTimes(2)
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(
+      1,
+      'p1',
+      { string_ids: allIds.slice(0, 200), page: 1, page_size: 200 },
+      expect.any(AbortSignal),
+    )
+    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(
+      2,
+      'p1',
+      { string_ids: allIds.slice(200, 201), page: 1, page_size: 200 },
+      expect.any(AbortSignal),
+    )
+    expect(result.current.entries).toHaveLength(201)
+    expect(result.current.actions.discard_delete).toEqual(['id-000'])
+    expect(result.current.actions.restore).toEqual(['id-200'])
+  })
+
+  it('forwards AbortSignal and does not commit truncated chunks when aborted mid-hydration', async () => {
+    const { client, wrapper } = setup()
+    const selected: Record<string, boolean> = {}
+    const allIds: string[] = []
+    for (let i = 0; i < 201; i += 1) {
+      const id = `id-${String(i).padStart(3, '0')}`
+      selected[id] = true
+      allIds.push(id)
+    }
+    let receivedSignal: AbortSignal | undefined
+    let resolveChunk1!: (value: {
+      items: StringEntry[]
+      fingerprint: string
+      total: number
+      page: number
+      page_size: number
+    }) => void
+    vi.mocked(stringsApi.publishPreview).mockImplementationOnce((_project, _body, signal) => {
+      receivedSignal = signal
+      return new Promise((done) => {
+        resolveChunk1 = done
+      })
+    })
+    const { rerender } = renderHook(
+      ({ sel }) => useBatchSelection('p1', sel, []),
+      { wrapper, initialProps: { sel: selected as Record<string, boolean> } },
+    )
+    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1))
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal?.aborted).toBe(false)
+    const cancelPromise = client.cancelQueries({
+      queryKey: queryKeys.projects.strings.selection('p1', allIds),
+    })
+    rerender({ sel: {} })
+    await cancelPromise
+    expect(receivedSignal?.aborted).toBe(true)
+    resolveChunk1({
+      items: allIds.slice(0, 200).map((id) => entry(id)),
+      fingerprint: 'fp1',
+      total: 200,
+      page: 1,
+      page_size: 200,
+    })
+    await Promise.resolve()
+    expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1)
+    expect(
+      client.getQueryData(queryKeys.projects.strings.selection('p1', allIds)),
+    ).toBeUndefined()
   })
 })

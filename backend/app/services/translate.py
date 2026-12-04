@@ -37,10 +37,15 @@ from app.schemas import (
 )
 from app.services.catalog import owned_module
 from app.services.job_progress import write_job_progress
-from app.services.jobs import _finish, owned_job_connection
+from app.services.jobs import _finish, _record_failure, owned_job_connection
 from app.services.strings import (
+    PUBLISH_FINGERPRINT_MISMATCH,
     _missing_locales_clause,
+    _uuid_any,
+    compute_publish_fingerprint,
     filtered_string_query,
+    fingerprints_match,
+    is_publishable_entry,
     load_string_entries,
     validate_locales,
 )
@@ -79,7 +84,7 @@ def _entries_query(
     if not payload.overwrite:
         query = query.filter(_missing_locales_clause(db, locales))
     if payload.scope == "strings" and payload.string_ids:
-        query = query.filter(StringEntry.id.in_(payload.string_ids))
+        query = query.filter(_uuid_any(StringEntry.id, payload.string_ids, "translate_string_ids"))
     return query
 
 
@@ -89,7 +94,7 @@ def _load_entries_by_ids(db: Session, ids: list[uuid.UUID]) -> list[StringEntry]
     entries = (
         db.query(StringEntry)
         .options(joinedload(StringEntry.translations), joinedload(StringEntry.module))
-        .filter(StringEntry.id.in_(ids))
+        .filter(_uuid_any(StringEntry.id, ids, "load_translate_ids"))
         .all()
     )
     by_id = {entry.id: entry for entry in entries}
@@ -111,6 +116,17 @@ def select_entries(
         .all()
     )
     return _load_entries_by_ids(db, [row[0] for row in id_rows])
+
+
+def require_batch_proposal_fingerprint(
+    entries: Sequence[StringEntry], expected: str | None
+) -> None:
+    if expected is None:
+        return
+    if any(entry.deleted_at is not None or entry.pending_delete for entry in entries) or (
+        not fingerprints_match(compute_publish_fingerprint(entries, include_unchanged=True), expected)
+    ):
+        raise HTTPException(409, detail={"code": PUBLISH_FINGERPRINT_MISMATCH})
 
 
 def list_missing_page(
@@ -313,7 +329,7 @@ def save_translations(
         for row in db.query(StringEntry.id)
         .filter(
             StringEntry.project_id == project.id,
-            StringEntry.id.in_(ids),
+            _uuid_any(StringEntry.id, ids, "apply_translate_ids"),
             StringEntry.deleted_at.is_(None),
         )
         .order_by(StringEntry.id)
@@ -322,7 +338,9 @@ def save_translations(
     ]
     if not locked_ids:
         return 0, []
-    db.query(Translation.id).filter(Translation.string_id.in_(locked_ids)).order_by(
+    db.query(Translation.id).filter(
+        _uuid_any(Translation.string_id, locked_ids, "apply_translate_locked_ids")
+    ).order_by(
         Translation.id
     ).with_for_update().all()
     refreshed = load_string_entries(db, project.id, locked_ids, refresh=True)
@@ -499,6 +517,18 @@ def _proposal_fields(
         "module_slug": entry.module.slug if entry.module else None,
         "module_name": entry.module.name if entry.module else None,
         "description": _description_for(entry, descriptions),
+        "existing_translations": {
+            t.locale: t.value for t in (entry.translations or []) if t.value
+        },
+        "existing_publishable": is_publishable_entry(entry),
+        "published_translation_differences": {
+            t.locale: t.published_value or ""
+            for t in (entry.translations or [])
+            if (t.value or "") != (t.published_value or "")
+        },
+        "publishable_without_translation_changes": is_publishable_entry(
+            entry, include_translations=False
+        ),
     }
 
 
@@ -602,14 +632,14 @@ def commit_proposals(
     # Lock parents separately: the eager translation join has a nullable side.
     db.query(StringEntry.id).filter(
         StringEntry.project_id == project.id,
-        StringEntry.id.in_(ids),
+        _uuid_any(StringEntry.id, ids, "apply_proposal_lock_ids"),
     ).order_by(StringEntry.id).with_for_update().all()
     entries = (
         db.query(StringEntry)
         .options(joinedload(StringEntry.translations))
         .filter(
             StringEntry.project_id == project.id,
-            StringEntry.id.in_(ids),
+            _uuid_any(StringEntry.id, ids, "apply_proposal_load_ids"),
             StringEntry.deleted_at.is_(None),
         )
         .populate_existing()
@@ -810,6 +840,7 @@ def run_propose_job(
     job_id: uuid.UUID,
     descriptions: dict[str, str] | None = None,
     exclude_cells: dict[str, list[str]] | None = None,
+    expected_batch_fingerprint: str | None = None,
 ) -> None:
     with _ai_job(job_id) as (owned, lock_conn):
         if not owned:
@@ -821,6 +852,12 @@ def run_propose_job(
                 raise HTTPException(status_code=404, detail="Project not found")
             base_language = project.base_language
             entries = _load_entries_by_ids(db, entry_ids)
+            try:
+                require_batch_proposal_fingerprint(entries, expected_batch_fingerprint)
+            except HTTPException as exc:
+                _require_job_lock(lock_conn)
+                _record_failure(job_id, exc, conn=lock_conn)
+                return
             exclusions = {uuid.UUID(key): value for key, value in (exclude_cells or {}).items()}
             fields = {str(entry.id): _proposal_fields(entry, parsed) for entry in entries}
             items = with_memory(

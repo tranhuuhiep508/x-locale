@@ -384,6 +384,43 @@ def test_translate_proposals_do_not_persist(client, monkeypatch):
     assert all(t["value"] == "" for t in stored["translations"])
 
 
+def test_translate_proposals_include_publish_baselines(client, monkeypatch):
+    pid = _make_project(client, "Proposal baseline", targets=["en", "ja"])["id"]
+    root = f"/api/projects/{pid}"
+    for key, source_edit in (("translation", {}), ("source", {"source_text": "Updated"})):
+        created = client.post(
+            f"{root}/strings",
+            json={
+                "key": key,
+                "source_text": "Source",
+                "status": "public",
+                "translations": {"en": "Public", "ja": "Unchanged"},
+            },
+        )
+        assert created.status_code == 201, created.text
+        edited = client.patch(
+            f"{root}/strings/{created.json()['id']}",
+            json={"translations": {"en": "Working"}, **source_edit},
+        )
+        assert edited.status_code == 200, edited.text
+
+    def fake_batch(source_locale, items, on_progress=None):
+        return {item.id: {"en": "Public"} for item in items}
+
+    monkeypatch.setattr("app.services.translate.translate_batch", fake_batch)
+    response = client.post(
+        f"{root}/translate/proposals",
+        json={"scope": "strings", "overwrite": True, "locales": ["en"]},
+    )
+    assert response.status_code == 200, response.text
+    items = {item["key"]: item for item in response.json()["items"]}
+    for key in ("translation", "source"):
+        assert items[key]["existing_publishable"] is True
+        assert items[key]["published_translation_differences"] == {"en": "Public"}
+    assert items["translation"]["publishable_without_translation_changes"] is False
+    assert items["source"]["publishable_without_translation_changes"] is True
+
+
 def test_translate_missing_lists_empty_locales_without_ai(client, monkeypatch):
     project = _make_project(client, "Missing List", targets=["en", "ja"])
     pid = project["id"]

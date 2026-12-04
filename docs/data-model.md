@@ -94,7 +94,7 @@ Project setting chooses the default; export query param overrides.
 ## Draft / public workflow
 
 1. New strings default to `draft`. Edits, AI translate, JSON import, and CLI push write the **working copy** only and never copy it to the published snapshot (and never auto-publish).
-2. **Publish** (per string or selected batch) copies working → published (`published_key`, `published_module_id`, `published_source_text`, `published_value`) and sets `status=public`. `POST /strings/publish-preview` returns a server fingerprint of that publishable working copy. Confirm must send it on `POST /strings/batch` `action=publish`; a mismatch is HTTP 409 `publish_fingerprint_mismatch` and writes nothing. Omitting the fingerprint is HTTP 400.
+2. **Publish** (per string or selected batch) copies working → published (`published_key`, `published_module_id`, `published_source_text`, `published_value`) and sets `status=public`. `POST /strings/publish-preview` returns a page (`page=1`, `page_size=50` by default, up to `200`) with optional `kind` filtering and `order`. The `total` counts rows matching the requested kind, or all selected rows when no kind is set. The `counts` cover the full selection, and the fingerprint covers all publishable rows in that selection. Confirm must send that fingerprint on `POST /strings/batch` with `action=publish`. A mismatch returns HTTP 409 `publish_fingerprint_mismatch` and writes nothing. Omitting the fingerprint returns HTTP 400.
 3. CLI/CI `loc pull --stage public` (or export `stage=public`) uses that snapshot. Target locales export the published value, or empty if none. No source-text fallback. `stage=draft` / `all` uses the working copy and omits `pending_delete` strings so staging can test a removal.
 4. Editing a public string leaves prod on the last snapshot until you publish again. **Unpublish** sets `status=draft` and drops the key from public export immediately (published columns are kept).
 5. Deleting a string that has a published snapshot sets `pending_delete` instead of removing the row. Public export still ships the snapshot until you publish that delete. Publishing the delete sets `deleted_at` (soft tombstone) rather than hard-deleting. Never-published strings set `deleted_at` immediately. **Restore** revives a tombstone as a draft, preserving working content and the historical published snapshot; it stays out of public export until explicitly published. Canceling a pending deletion preserves publication status and the current public snapshot. **Discard delete** only cancels pending removals. The same key can be created again while a tombstone exists. Default JSON and Excel file imports also revive tombstones as drafts; an explicit `status=public` import publishes the imported working copy with the usual published-key collision checks.
@@ -255,8 +255,10 @@ undone, so no action spans unreviewed pages.
 New JSON-body CLI pushes record activity `batch_kind=cli_push`; file imports keep
 `import`/`excel_import`. Historical batches are not reclassified. The endpoint
 `GET /api/projects/{project_id}/cli-push-batches/{batch_id}` resolves unique activity
-members within the project and returns metadata, active working/published rows,
-excluded lifecycle counts, and the existing publication fingerprint. An unknown,
+members within the project and returns metadata, paginated active working/published rows
+(`page=1`, `page_size=200` by default, up to `200`, plus batch-wide `total`, `counts`,
+`missing_count`, and `review_locales`), excluded lifecycle counts, and the existing
+publication fingerprint. An unknown,
 other-project, or non-CLI batch returns 404; an entirely excluded batch returns an
 empty review. No additional workflow state or schema migration is required.
 
@@ -271,6 +273,12 @@ confirmations use the shared shadcn dialog; browser reload/close warnings remain
 controlled by the browser. Partial AI responses leave unresolved cells visible;
 retries exclude completed or manually edited cells. Publication waits until those
 cells are generated or explicitly reviewed through manual editing.
+
+Batch proposal requests send the pinned review fingerprint as
+`expected_batch_fingerprint` to `/translate/proposals`. The server checks the
+fingerprint against the rows used for generation, including when a queued job
+reloads them. A mismatch reports HTTP 409 `publish_fingerprint_mismatch` in the
+response or job result. The workspace keeps unsaved edits and prompts for a restart.
 
 Both `POST /api/projects/{project_id}/cli-push-batches/{batch_id}/draft` and
 `POST /api/projects/{project_id}/cli-push-batches/{batch_id}/publish` accept

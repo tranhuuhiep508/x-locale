@@ -28,6 +28,7 @@ import type {
   TranslateSaveResult,
   TranslatePreviewRequest,
   TranslatePreviewResult,
+  TranslateProposalRequest,
   TranslateProposalsResult,
   TranslateRequest,
   TranslateResult,
@@ -107,8 +108,8 @@ export const stringsApi = {
     api.post<BatchResult>(`/projects/${projectId}/cli-push-batches/${batchId}/draft`, body),
   publishCliPushBatch: (projectId: string, batchId: string, body: CliPushPublishRequest) =>
     api.post<BatchResult>(`/projects/${projectId}/cli-push-batches/${batchId}/publish`, body),
-  cliPushBatch: (projectId: string, batchId: string) =>
-    api.get<CliPushBatch>(`/projects/${projectId}/cli-push-batches/${batchId}`),
+  cliPushBatch: (projectId: string, batchId: string, params?: { page?: number; page_size?: number }) =>
+    api.get<CliPushBatch>(`/projects/${projectId}/cli-push-batches/${batchId}`, params),
   translateMemory: (projectId: string, body: TranslationMemoryRequest) =>
     api.post<TranslationMemoryResult>(`/projects/${projectId}/translate/memory`, body),
   list: (projectId: string, params: StringListParams) =>
@@ -123,15 +124,21 @@ export const stringsApi = {
     api.delete(`/projects/${projectId}/strings/${id}`),
   batch: (projectId: string, body: BatchRequest) =>
     api.post<BatchResult>(`/projects/${projectId}/strings/batch`, body),
-  publishPreview: (projectId: string, body: PublishPreviewRequest) =>
-    api.post<PublishPreviewEntries>(`/projects/${projectId}/strings/publish-preview`, body),
+  publishPreview: (projectId: string, body: PublishPreviewRequest, signal?: AbortSignal) =>
+    api.post<PublishPreviewEntries>(
+      `/projects/${projectId}/strings/publish-preview`,
+      body,
+      undefined,
+      undefined,
+      signal,
+    ),
   translate: (projectId: string, body: TranslateRequest) =>
     api.post<TranslateResult>(`/projects/${projectId}/translate`, body),
   translatePreview: (projectId: string, body: TranslatePreviewRequest) =>
     api.post<TranslatePreviewResult>(`/projects/${projectId}/translate/preview`, body),
   translatePreviewBatch: (projectId: string, body: TranslatePreviewBatchRequest) =>
     api.post<TranslatePreviewBatchResult>(`/projects/${projectId}/translate/preview-batch`, body),
-  translateProposals: (projectId: string, body: TranslateRequest) =>
+  translateProposals: (projectId: string, body: TranslateProposalRequest) =>
     api.post<TranslateProposalsResult>(`/projects/${projectId}/translate/proposals`, body),
   translateMissing: (projectId: string, body: TranslateRequest) =>
     api.post<TranslateProposalsResult>(`/projects/${projectId}/translate/missing`, body),

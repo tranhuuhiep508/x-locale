@@ -89,8 +89,13 @@ export const api = {
   get: <T>(path: string, params?: QueryParams, signal?: AbortSignal) =>
     request<T>('GET', path, { params, signal }),
 
-  post: <T>(path: string, body?: unknown, params?: QueryParams, headers?: Record<string, string>) =>
-    request<T>('POST', path, { body, params, headers }),
+  post: <T>(
+    path: string,
+    body?: unknown,
+    params?: QueryParams,
+    headers?: Record<string, string>,
+    signal?: AbortSignal,
+  ) => request<T>('POST', path, { body, params, headers, signal }),
 
   patch: <T>(path: string, body?: unknown) =>
     request<T>('PATCH', path, { body }),

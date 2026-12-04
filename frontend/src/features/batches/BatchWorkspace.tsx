@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowLeft, Check, Globe2, RotateCcw, Save, Upload, Wand2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -15,18 +15,32 @@ import { PageBody, PageHeader, PageStickyHeader } from '@/components/layout/Page
 import { useQaWatch } from '@/features/strings/use-qa-watch'
 import { QaLocaleBadge } from '@/features/strings/qa-issue-view'
 import { ConfidenceBadge } from '@/features/strings/confidence'
-import { contentFieldChanges } from '@/features/strings/publish-preview'
-import { useBatchWorkspace } from '@/features/batches/use-batch-workspace'
+import { BATCH_PAGE_SIZE, useBatchWorkspace } from '@/features/batches/use-batch-workspace'
 import { BatchStepper } from '@/features/batches/BatchStepper'
 import { cn, formatRelativeTime } from '@/lib/utils'
 
 export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; batchId: string }) {
   const workspace = useBatchWorkspace(projectRef, batchId)
-  const [page, setPage] = useState(1)
   const [restartOpen, setRestartOpen] = useState(false)
-  const { query, project, busy, locales, preview } = workspace
-  const batch = workspace.batch
-  const publishable = preview.publishableIds.length
+  const {
+    query,
+    project,
+    busy,
+    paging,
+    locales,
+    localeSet,
+    batch,
+    total,
+    activePage,
+    setPage,
+    visible,
+    visibleTranslationMaps,
+    reviewLocales,
+    publishableCount: publishable,
+    missingCount: missing,
+    qaBaselines,
+    originalValue,
+  } = workspace
   const currentStep = workspace.published
     ? 3
     : workspace.publishing
@@ -34,47 +48,30 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
       : workspace.hasDrafts || workspace.savedAsDraft
         ? 1
         : 0
-  const reviewLocales = [
-    ...new Set([
-      ...locales,
-      ...(batch?.items.flatMap((entry) => entry.translations.map((t) => t.locale)) ?? []),
-    ]),
-  ]
-  const activePage = Math.min(page, Math.max(1, Math.ceil((batch?.items.length ?? 0) / 50)))
-  const visible = batch?.items.slice((activePage - 1) * 50, activePage * 50) ?? []
-  const missing =
-    batch?.items.reduce(
-      (n, entry) =>
-        n +
-        locales.filter(
-          (locale) => !entry.translations.find((t) => t.locale === locale)?.value.trim()
-        ).length,
-      0
-    ) ?? 0
 
-  const qa = useQaWatch(
-    projectRef,
-    visible.flatMap((entry) =>
-      locales.map((locale) => {
-        const id = `${entry.id}:${locale}`
-        const value = entry.translations.find((t) => t.locale === locale)?.value ?? ''
-        return {
-          id,
-          locale,
-          source: entry.source_text,
-          text: value,
-          baseline: workspace.qaBaselines[id] ?? {
+  const qaRows = useMemo(
+    () =>
+      visible.flatMap((entry) => {
+        const trMap = visibleTranslationMaps.get(entry.id)
+        return locales.map((locale) => {
+          const id = `${entry.id}:${locale}`
+          const value = trMap?.get(locale)?.value ?? ''
+          return {
+            id,
+            locale,
             source: entry.source_text,
-            text:
-              query.data?.items
-                .find((item) => item.id === entry.id)
-                ?.translations.find((t) => t.locale === locale)?.value ?? '',
-          },
-        }
-      })
-    ),
-    !busy
+            text: value,
+            baseline: qaBaselines[id] ?? {
+              source: entry.source_text,
+              text: originalValue(entry.id, locale),
+            },
+          }
+        })
+      }),
+    [visible, visibleTranslationMaps, locales, qaBaselines, originalValue]
   )
+
+  const qa = useQaWatch(projectRef, qaRows, !busy)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -149,7 +146,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                 <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-heading text-sm font-semibold tracking-tight text-foreground sm:text-base">
-                      {batch.items.length} strings in this batch
+                      {total} strings in this batch
                     </h2>
                     <div className="flex items-center gap-1.5">
                       {batch.created_count > 0 && (
@@ -198,10 +195,11 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                     onClick={() => void workspace.translate()}
                     disabled={
                       busy ||
+                      paging ||
                       !workspace.canTranslate ||
                       workspace.stale ||
                       !locales.length ||
-                      !batch.items.length
+                      total === 0
                     }
                     className="gap-2 shadow-xs"
                   >
@@ -289,17 +287,30 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
             </Alert>
           )}
 
-          {batch.items.length === 0 ? (
+          {total === 0 ? (
             <EmptyState
               title="No active strings to review"
               description="All strings in this batch are deleted or pending deletion."
             />
           ) : (
-            <div className="flex flex-col gap-3">
+            <div
+              className={cn(
+                'flex flex-col gap-3',
+                query.isPlaceholderData && 'pointer-events-none opacity-60 transition-opacity'
+              )}
+              aria-busy={query.isPlaceholderData}
+            >
               {visible.map((entry) => {
                 const isSourceChanged =
                   entry.published_source_text != null &&
                   entry.published_source_text !== entry.source_text
+                const isRowPublishable = workspace.isPublishable(entry.id)
+                const trMap = visibleTranslationMaps.get(entry.id)
+                const keyChanged =
+                  entry.published_key != null && entry.key !== entry.published_key
+                const moduleChanged =
+                  entry.published_key != null &&
+                  (entry.module_slug ?? '') !== (entry.published_module_slug ?? '')
 
                 return (
                   <section
@@ -321,7 +332,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                         variant={
                           entry.published_key == null
                             ? 'outline'
-                            : preview.publishableIds.includes(entry.id)
+                            : isRowPublishable
                               ? 'default'
                               : 'secondary'
                         }
@@ -329,7 +340,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                       >
                         {entry.published_key == null
                           ? 'New to public'
-                          : preview.publishableIds.includes(entry.id)
+                          : isRowPublishable
                             ? 'Changed'
                             : 'Published'}
                       </Badge>
@@ -393,32 +404,39 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                           </p>
                         )}
 
-                        {(entry.published_key == null ? [] : contentFieldChanges(entry))
-                          .filter((change) => change.field === 'key' || change.field === 'module')
-                          .map((change) => (
-                            <div
-                              key={change.field}
-                              className="flex flex-wrap items-center gap-1.5 rounded bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
-                            >
-                              <span className="font-medium text-foreground">{change.label}:</span>
-                              <span className="line-through text-muted-foreground">
-                                {change.published || '—'}
-                              </span>
-                              <span>→</span>
-                              <span className="font-semibold text-primary">
-                                {change.working || '—'}
-                              </span>
-                            </div>
-                          ))}
+                        {keyChanged && (
+                          <div className="flex flex-wrap items-center gap-1.5 rounded bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+                            <span className="font-medium text-foreground">Key:</span>
+                            <span className="line-through text-muted-foreground">
+                              {entry.published_key || '—'}
+                            </span>
+                            <span>→</span>
+                            <span className="font-semibold text-primary">
+                              {entry.key || '—'}
+                            </span>
+                          </div>
+                        )}
+                        {moduleChanged && (
+                          <div className="flex flex-wrap items-center gap-1.5 rounded bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+                            <span className="font-medium text-foreground">Module:</span>
+                            <span className="line-through text-muted-foreground">
+                              {entry.published_module_slug || '—'}
+                            </span>
+                            <span>→</span>
+                            <span className="font-semibold text-primary">
+                              {entry.module_slug || '—'}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <FieldGroup className="grid min-w-0 gap-3 p-3.5 xl:grid-cols-2">
                         {reviewLocales.map((locale) => {
-                          const translation = entry.translations.find((t) => t.locale === locale)
+                          const translation = trMap?.get(locale)
                           const id = `${entry.id}:${locale}`
                           const changed =
                             (translation?.value ?? '') !== (translation?.published_value ?? '')
-                          const isReadOnly = !locales.includes(locale)
+                          const isReadOnly = !localeSet.has(locale)
                           const hasPublished = translation?.published_value != null
 
                           return (
@@ -493,7 +511,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                               <Textarea
                                 id={id}
                                 lang={locale}
-                                disabled={busy || workspace.stale}
+                                disabled={busy || paging || workspace.stale}
                                 readOnly={isReadOnly}
                                 rows={2}
                                 className={cn(
@@ -527,10 +545,10 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
 
           <DataPagination
             page={activePage}
-            pageSize={50}
-            total={batch.items.length}
+            pageSize={BATCH_PAGE_SIZE}
+            total={total}
             onPageChange={setPage}
-            disabled={busy}
+            disabled={busy || workspace.stale || paging}
           />
 
           {missing > 0 && (
@@ -584,7 +602,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
               <Button
                 variant="outline"
                 size="sm"
-                disabled={busy || workspace.stale || !workspace.hasTranslationChanges}
+                disabled={busy || paging || workspace.stale || !workspace.hasTranslationChanges}
                 onClick={() => void workspace.saveDraft()}
               >
                 {workspace.savingDraft ? (
@@ -598,6 +616,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                 size="sm"
                 disabled={
                   busy ||
+                  paging ||
                   workspace.stale ||
                   workspace.unresolvedCount > 0 ||
                   (!publishable && !workspace.hasTranslationChanges)
@@ -621,7 +640,6 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
         onClose={() => setRestartOpen(false)}
         onConfirm={() => {
           setRestartOpen(false)
-          setPage(1)
           void workspace.restart()
         }}
         title="Restart this workflow?"

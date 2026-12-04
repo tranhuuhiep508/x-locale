@@ -4,7 +4,8 @@ export type BatchDraft = { value: string; score: number | null; source: string }
 
 export function buildBatchPublishItems(
   entries: Pick<StringEntry, 'id'>[],
-  drafts: Record<string, BatchDraft>
+  drafts: Record<string, BatchDraft>,
+  options?: { includeUnlisted?: boolean }
 ): CliPushPublishRequest['items'] {
   const byString = new Map<string, Array<[string, BatchDraft]>>()
   for (const [cell, draft] of Object.entries(drafts)) {
@@ -15,16 +16,21 @@ export function buildBatchPublishItems(
     changes.push([locale, draft])
     byString.set(id, changes)
   }
-  return entries.flatMap((entry) => {
-    const changes = byString.get(entry.id)
-    if (!changes) return []
-    return [
-      {
-        string_id: entry.id,
-        expected_source_text: changes[0][1].source,
-        translations: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.value])),
-        scores: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.score])),
-      },
-    ]
-  })
+  const entryIds = entries.map((entry) => entry.id)
+  const seen = new Set(entryIds)
+  const orderedIds = options?.includeUnlisted
+    ? [...entryIds, ...[...byString.keys()].filter((id) => !seen.has(id)).sort()]
+    : entryIds
+  const result: CliPushPublishRequest['items'] = []
+  for (const id of orderedIds) {
+    const changes = byString.get(id)
+    if (!changes) continue
+    result.push({
+      string_id: id,
+      expected_source_text: changes[0][1].source,
+      translations: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.value])),
+      scores: Object.fromEntries(changes.map(([locale, draft]) => [locale, draft.score])),
+    })
+  }
+  return result
 }
