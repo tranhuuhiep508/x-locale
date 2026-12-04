@@ -20,6 +20,7 @@ from x_locale_cli.config import require_project_ref
 from x_locale_cli.console import console
 from x_locale_cli.errors import XLocaleError, XLocaleExit
 from x_locale_cli.io import (
+    _stat_locale_source,
     apply_pull_export,
     build_modular_push_body,
     collect_modular_local_keys,
@@ -115,7 +116,7 @@ def _local_and_remote_base(config: Config, export: Any) -> tuple[dict[str, str],
     remote_base = string_map(remote.get(base_language))
     local_base: dict[str, str] = {}
     src = out / f"{base_language}.json"
-    if src.exists():
+    if _stat_locale_source(src) is not None:
         raw = load_json_file(src)
         if not isinstance(raw, dict):
             raise XLocaleError(f"Locale JSON in {src} must be a top-level object")
@@ -205,7 +206,7 @@ def _push_strings(
     *,
     dry_run: bool = False,
     full: bool = False,
-    client: Any | None = None,
+    client: Any,
 ) -> None:
     started = time.perf_counter()
     project_id = require_project_ref(config)
@@ -299,18 +300,17 @@ def _push_strings(
             set_push_pending()
             created_marker_this_run = not pending_existed_before
         try:
-            with _client(config, client) as http:
-                result = request_json(
-                    http,
-                    "POST",
-                    f"/api/projects/{project_id}/strings/import",
-                    action="Push",
-                    params=params,
-                    payload=payload,
-                )
-                if is_job_accepted(result):
-                    result = _wait_for_push_job(http, result["job_id"])
-                result = validate_import_result(result, dry_run=dry_run)
+            result = request_json(
+                client,
+                "POST",
+                f"/api/projects/{project_id}/strings/import",
+                action="Push",
+                params=params,
+                payload=payload,
+            )
+            if is_job_accepted(result):
+                result = _wait_for_push_job(client, result["job_id"])
+            result = validate_import_result(result, dry_run=dry_run)
         except Exception as exc:
             if not dry_run:
                 maybe_clear_push_pending_after_failure(

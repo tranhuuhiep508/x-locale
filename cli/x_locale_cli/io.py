@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -125,8 +126,9 @@ def resolve_push_source(config: Config, source_file: Path | None) -> Path:
     base_language = config.base_language or DEFAULT_BASE_LANGUAGE
     default_path = default_source_file(config)
     path = default_path if source_file is None else source_file
+    info = _stat_locale_source(path)
 
-    if path.is_dir():
+    if info is not None and stat.S_ISDIR(info.st_mode):
         raise XLocaleError(
             f"Expected a JSON file, got directory '{path}'. "
             f"Run `loc push` without arguments to push {default_path}"
@@ -142,7 +144,7 @@ def resolve_push_source(config: Config, source_file: Path | None) -> Path:
             f"Run `loc push` without arguments to use {default_path}"
         )
 
-    if not path.exists():
+    if info is None:
         raise XLocaleError(f"File not found: {path}")
 
     return path
@@ -422,6 +424,133 @@ class PullPlan:
     base_locale_touched: bool
 
 
+def _is_existing_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return False
+        raise
+
+
+def _retain_links(path: Path, retained: set[Path], inspected: set[Path]) -> None:
+    """Record every symlink segment needed to reach *path* or its link targets."""
+    for entry in (*path.parents, path):
+        if entry in inspected:
+            continue
+        inspected.add(entry)
+        if entry.is_symlink():
+            link = entry.parent.resolve() / entry.name
+            if link not in retained:
+                retained.add(link)
+                _retain_links(link.parent / link.readlink(), retained, inspected)
+
+
+def _select_prune_paths(
+    config: Config,
+    output_root: Path,
+    scope: list[str],
+    *,
+    expected: set[Path],
+    retained_entries: set[Path],
+    inspected_entries: set[Path],
+    manifest_delete_candidate: Path | None,
+) -> tuple[list[Path], bool, Path | None]:
+    """Identify stale in-scope files to unlink without breaking unselected aliases."""
+    owned = _owned_locale_paths(output_root, config.layout, scope)
+    owned_paths = {path for path, _ in owned}
+    candidates = owned_paths.copy()
+    if manifest_delete_candidate is not None:
+        candidates.add(manifest_delete_candidate)
+
+    @cache
+    def parent_stat(path: Path) -> os.stat_result:
+        return path.stat()
+
+    @cache
+    def sibling_names(path: Path) -> Counter[str]:
+        return Counter(entry.name.casefold() for entry in path.iterdir())
+
+    @cache
+    def entry_identity(path: Path) -> tuple[int, int, int, int, str] | Path | None:
+        # POSIX Path compares spellings even on case-insensitive filesystems.
+        # lstat identifies the link being unlinked without inspecting its target.
+        try:
+            entry = path.lstat()
+            parent = parent_stat(path.parent)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        if not entry.st_ino or not parent.st_ino:
+            return path
+        name = path.name.casefold()
+        # Case-sensitive filesystems can have distinct hard links with the same folded name.
+        if entry.st_nlink > 1 and not stat.S_ISDIR(entry.st_mode) and sibling_names(path.parent)[name] > 1:
+            name = path.name
+        return (parent.st_dev, parent.st_ino, entry.st_dev, entry.st_ino, name)
+
+    try:
+        protected = expected | retained_entries
+        protected_ids = {entry_identity(path) for path in protected}
+        unlink_candidates = {
+            path: identity
+            for path in candidates - protected
+            if (identity := entry_identity(path)) is not None and identity not in protected_ids
+        }
+        retained_target_ids = set()
+        if unlink_candidates:
+            # An unselected locale can still use a link or file that this pull would prune.
+            unlink_ids = set(unlink_candidates.values())
+            directories = {path.parent for path in owned_paths}
+            if config.layout is Layout.modular:
+                root = output_root.resolve()
+                for module_path in root.iterdir():
+                    if module_path.name != UNASSIGNED_SLUG and (
+                        module_path.name.startswith((".", "_")) or module_path.suffix
+                    ):
+                        continue
+                    if not module_path.is_symlink():
+                        continue
+                    with suppress(RuntimeError):  # Path.resolve() raises on loops in older Python.
+                        directory = module_path.resolve()
+                        # Read aliases in linked modules while leaving prune candidates in root.
+                        if _is_existing_dir(directory):
+                            _retain_links(module_path, retained_entries, inspected_entries)
+                            directories.add(directory)
+            for directory in sorted(directories):
+                if not _is_existing_dir(directory):
+                    continue
+                for entry in directory.iterdir():
+                    if (
+                        entry.suffix.lower() == ".json"
+                        and entry.is_symlink()
+                        and entry_identity(entry) not in unlink_ids
+                    ):
+                        _retain_links(entry, retained_entries, inspected_entries)
+                        with suppress(RuntimeError):  # Older Python raises on symlink loops.
+                            retained_target_ids.add(entry_identity(entry.resolve()))
+        retained_ids = retained_target_ids | {entry_identity(path) for path in retained_entries}
+    except OSError as exc:
+        raise XLocaleError(f"Could not inspect locale aliases under {output_root}: {exc}") from exc
+
+    prune_candidates = {
+        path for path, identity in unlink_candidates.items() if identity not in retained_ids
+    }
+    manifest_to_delete = (
+        manifest_delete_candidate
+        if manifest_delete_candidate is not None and manifest_delete_candidate in prune_candidates
+        else None
+    )
+    prune_by_entry = {}
+    base_pruned = False
+    for path, locale in owned:
+        if path in prune_candidates:
+            prune_by_entry.setdefault(unlink_candidates[path], path)
+            base_pruned |= locale == config.base_language
+    return list(prune_by_entry.values()), base_pruned, manifest_to_delete
+
+
 def prepare_pull_export(
     config: Config,
     export: ValidatedExport,
@@ -441,21 +570,9 @@ def prepare_pull_export(
     manifest = None
     base_touched = False
 
-    def retain_links(path: Path) -> None:
-        # An active locale can depend on a symlink in the middle of its path.
-        for entry in (*path.parents, path):
-            if entry in inspected_entries:
-                continue
-            inspected_entries.add(entry)
-            if entry.is_symlink():
-                link = entry.parent.resolve() / entry.name
-                if link not in retained_entries:
-                    retained_entries.add(link)
-                    retain_links(link.parent / link.readlink())
-
     def retain_write_path(*parts: str) -> Path:
         target = resolve_under_output(output_root, *parts)
-        retain_links(output_root.joinpath(*parts))
+        _retain_links(output_root.joinpath(*parts), retained_entries, inspected_entries)
         return target
 
     def plan_write(strings: dict[str, str], *parts: str) -> None:
@@ -489,91 +606,18 @@ def prepare_pull_export(
         raise XLocaleError("Locale files and manifest must resolve to distinct paths")
     if manifest is not None:
         expected.add(manifest_path)
-    owned = _owned_locale_paths(output_root, config.layout, scope)
-    owned_paths = {path for path, _ in owned}
-    candidates = owned_paths.copy()
-    if manifest is None and manifest_path is not None:
-        candidates.add(manifest_path)
-
-    @cache
-    def parent_stat(path: Path) -> os.stat_result:
-        return path.stat()
-
-    @cache
-    def sibling_names(path: Path) -> Counter[str]:
-        return Counter(entry.name.casefold() for entry in path.iterdir())
-
-    @cache
-    def entry_identity(path: Path) -> tuple[int, int, int, int, str] | Path | None:
-        # POSIX Path compares spellings even on case-insensitive filesystems.
-        # lstat identifies the link being unlinked without inspecting its target.
-        try:
-            entry = path.lstat()
-            parent = parent_stat(path.parent)
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-        if not entry.st_ino or not parent.st_ino:
-            return path
-        name = path.name.casefold()
-        # Case-sensitive filesystems can have distinct hard links with the same folded name.
-        if entry.st_nlink > 1 and not stat.S_ISDIR(entry.st_mode) and sibling_names(path.parent)[name] > 1:
-            name = path.name
-        return (parent.st_dev, parent.st_ino, entry.st_dev, entry.st_ino, name)
-
-    try:
-        protected = expected | retained_entries
-        protected_ids = {entry_identity(path) for path in protected}
-        unlink_candidates = {
-            path: identity for path in candidates - protected
-            if (identity := entry_identity(path)) is not None and identity not in protected_ids
-        }
-        retained_target_ids = set()
-        if unlink_candidates:
-            # An unselected locale can still use a link or file that this pull would prune.
-            unlink_ids = set(unlink_candidates.values())
-            directories = {path.parent for path in owned_paths}
-            if config.layout is Layout.modular:
-                root = output_root.resolve()
-                for module_path in root.iterdir():
-                    if module_path.name != UNASSIGNED_SLUG and (
-                        module_path.name.startswith((".", "_")) or module_path.suffix
-                    ):
-                        continue
-                    if not module_path.is_symlink():
-                        continue
-                    with suppress(RuntimeError):  # Path.resolve() raises on loops in older Python.
-                        directory = module_path.resolve()
-                        # Read aliases in linked modules while leaving prune candidates in root.
-                        if directory.is_dir():
-                            retain_links(module_path)
-                            directories.add(directory)
-            for directory in sorted(directories):
-                if not directory.is_dir():
-                    continue
-                for entry in directory.iterdir():
-                    if (
-                        entry.suffix.lower() == ".json"
-                        and entry.is_symlink()
-                        and entry_identity(entry) not in unlink_ids
-                    ):
-                        retain_links(entry)
-                        with suppress(RuntimeError):  # Older Python raises on symlink loops.
-                            retained_target_ids.add(entry_identity(entry.resolve()))
-        retained_ids = retained_target_ids | {entry_identity(path) for path in retained_entries}
-    except OSError as exc:
-        raise XLocaleError(f"Could not inspect locale aliases under {output_root}: {exc}") from exc
-
-    prune_candidates = {
-        path for path, identity in unlink_candidates.items() if identity not in retained_ids
-    }
-    if manifest is None and manifest_path not in prune_candidates:
-        manifest_path = None
-    prune_by_entry = {}
-    for path, locale in owned:
-        if path in prune_candidates:
-            prune_by_entry.setdefault(unlink_candidates[path], path)
-            base_touched |= locale == config.base_language
-    prune = list(prune_by_entry.values())
+    prune, base_pruned, manifest_to_delete = _select_prune_paths(
+        config,
+        output_root,
+        scope,
+        expected=expected,
+        retained_entries=retained_entries,
+        inspected_entries=inspected_entries,
+        manifest_delete_candidate=manifest_path if manifest is None else None,
+    )
+    base_touched |= base_pruned
+    if manifest is None:
+        manifest_path = manifest_to_delete
     # Resolve every directory that cleanup may inspect, including _unassigned symlinks.
     if config.layout is Layout.modular:
         resolve_under_output(output_root, UNASSIGNED_SLUG)

@@ -21,8 +21,8 @@ def sync(
 ) -> None:
     """Push base-language strings then pull all translations (push + pull)."""
     config = runtime_config(output_dir=output_dir, layout=layout, stage=stage, locales=locales)
-    print_report_header("Sync", [config.layout.value, config.stage.value])
     with workspace_write_lock(), api_client(config) as client:
+        print_report_header("Sync", [config.layout.value, config.stage.value])
         print_phase("Push")
         _push_strings(config, client=client)
         print_phase("Pull")

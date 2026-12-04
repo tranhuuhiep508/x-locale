@@ -26,7 +26,7 @@ from x_locale_cli.io import (
     scan_modular_base,
 )
 from x_locale_cli.models import ChangeItem, Config
-from x_locale_cli.ops import pull_translations, push_strings
+from x_locale_cli.ops import load_status_snapshot, pull_translations, push_strings
 from x_locale_cli.push_index import (
     atomic_write_push_index,
     index_file_path,
@@ -192,31 +192,60 @@ def test_locale_json_read_errors_name_file(tmp_path):
         load_json_file(path)
 
 
+def _deny_stat(monkeypatch, target: Path, message: str) -> None:
+    real_os_stat = os.stat
+    real_path_stat = Path.stat
+
+    def checked_os_stat(path, *args, **kwargs):
+        if path in (target, str(target)):
+            raise PermissionError(message)
+        return real_os_stat(path, *args, **kwargs)
+
+    def checked_path_stat(path, *args, **kwargs):
+        if path == target:
+            raise PermissionError(message)
+        return real_path_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", checked_os_stat)
+    monkeypatch.setattr(Path, "stat", checked_path_stat)
+
+
 def test_unreadable_modular_source_stops_push_before_http(workspace, monkeypatch):
     config = config_for(workspace, "modular")
     blocked = config.output_path / "locked" / "vi.json"
     blocked.parent.mkdir()
     blocked.write_text('{"missing": "from push"}', encoding="utf-8")
     api = Api(config)
-    real_stat = os.stat
-
-    def checked_stat(path, *args, **kwargs):
-        if path in (blocked, str(blocked)):
-            raise PermissionError("fixture: locale access denied")
-        return real_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", checked_stat)
-    path_stat = Path.stat
-
-    def checked_path_stat(path, *args, **kwargs):
-        if path == blocked:
-            raise PermissionError("fixture: locale access denied")
-        return path_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", checked_path_stat)
+    _deny_stat(monkeypatch, blocked, "fixture: locale access denied")
     with pytest.raises(XLocaleError, match="locked[/\\\\]vi.json"):
         push_strings(config, client=api.client)
     assert api.calls == []
+
+
+def test_unreadable_flat_source_stops_push_and_status(workspace, monkeypatch):
+    config = config_for(workspace, "flat")
+    blocked = config.output_path / "vi.json"
+    api = Api(config)
+    _deny_stat(monkeypatch, blocked, "fixture: locale access denied")
+    with pytest.raises(XLocaleError, match=r"vi\.json"):
+        push_strings(config, client=api.client)
+    assert api.calls == []
+    with pytest.raises(XLocaleError, match=r"vi\.json"):
+        load_status_snapshot(config, export={"vi": {}, "en": {}}, state=sync_state(config))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_symlink_loop_flat_source_stops_push_and_status(workspace):
+    config = config_for(workspace, "flat")
+    loop = config.output_path / "vi.json"
+    loop.unlink()
+    loop.symlink_to(loop.name)
+    api = Api(config)
+    with pytest.raises(XLocaleError, match=r"vi\.json"):
+        push_strings(config, client=api.client)
+    assert api.calls == []
+    with pytest.raises(XLocaleError, match=r"vi\.json"):
+        load_status_snapshot(config, export={"vi": {}, "en": {}}, state=sync_state(config))
 
 
 def test_pull_replaces_corrupt_existing_locale(workspace):
@@ -526,6 +555,29 @@ def test_prune_alias_inspection_failure_exits_before_writing(workspace, monkeypa
     assert stale.is_symlink()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_prune_alias_stat_permission_error_aborts_before_writing(workspace, monkeypatch):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    target = root / "auth/vi.json"
+    stale = root / "auth/ko.json"
+    stale.symlink_to(target.name)
+    stored = workspace / "restricted" / "stored"
+    stored.mkdir(parents=True)
+    (root / "parked").symlink_to(stored, target_is_directory=True)
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    _deny_stat(monkeypatch, stored, "fixture: linked module directory is unreadable")
+    validated = validate_export(config, export, sync_state(config))
+    with pytest.raises(XLocaleError, match="inspect locale aliases"):
+        prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert load_json_file(target) == {"k": "Local"}
+    assert stale.is_symlink()
+
+
 @pytest.mark.parametrize("other_command", ["push", "pull", "sync"])
 def test_push_keeps_workspace_lock_until_index_is_saved(workspace, monkeypatch, other_command):
     config = config_for(workspace)
@@ -543,6 +595,8 @@ def test_push_keeps_workspace_lock_until_index_is_saved(workspace, monkeypatch, 
             result = CliRunner().invoke(app, [other_command])
         assert result.exit_code == 1
         assert "Another loc command" in result.output
+        if other_command == "sync":
+            assert "Sync" not in result.output
         assert competing.calls == []
         write_index(scope, entries)
 
