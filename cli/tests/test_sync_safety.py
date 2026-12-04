@@ -203,6 +203,7 @@ def test_duplicate_enabled_deletion_preflight(workspace, field, mode, local_modu
         push_strings(config, client=api.client)
     if mode == "dry_run":
         (config.output_path / local_module / "vi.json").write_text(json.dumps({"k": "Changed"}))
+        api.import_body["dry_run"] = True
     # Fetch the current project policy even when the push index is already populated.
     api.state["allow_duplicate_keys"] = True
     api.state[field] = [f"{removed_module}/k"]

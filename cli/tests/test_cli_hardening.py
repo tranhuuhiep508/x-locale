@@ -47,6 +47,10 @@ workspace = workspace_fixture
         ("layout: modulr", "layout"),
         ("layout: null", "layout"),
         ("locales: true", "locales"),
+        ("locales: [en, false]", "locales"),
+        ('manifest: "false"', "manifest"),
+        ("output_dir: [locales]", "output_dir"),
+        ("api_url: 'http://[bad'", "api_url"),
         ("stage: [", "YAML"),
         ("- public", "mapping"),
         ("false", "mapping"),
@@ -58,6 +62,19 @@ def test_invalid_config_exits_cleanly(workspace, contents, message):
     assert isinstance(result.exception, SystemExit)
     assert result.exit_code == 1
     assert message in result.output
+
+
+@pytest.mark.parametrize("command", ["init", "status"])
+def test_invalid_environment_key_exits_without_printing_key(workspace, monkeypatch, command):
+    key = "fixture-é"
+    monkeypatch.setenv("X_LOCALE_API_KEY", key)
+    CONFIG_FILE.write_text("project_slug: demo\n", encoding="utf-8")
+    args = [command, "--yes"] if command == "init" else [command]
+    result = CliRunner().invoke(app, args)
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert "X_LOCALE_API_KEY" in result.output
+    assert key not in result.output
 
 
 @pytest.mark.parametrize(
@@ -173,6 +190,33 @@ def test_locale_json_read_errors_name_file(tmp_path):
     path = tmp_path / "missing.json"
     with pytest.raises(XLocaleError, match="missing.json"):
         load_json_file(path)
+
+
+def test_unreadable_modular_source_stops_push_before_http(workspace, monkeypatch):
+    config = config_for(workspace, "modular")
+    blocked = config.output_path / "locked" / "vi.json"
+    blocked.parent.mkdir()
+    blocked.write_text('{"missing": "from push"}', encoding="utf-8")
+    api = Api(config)
+    real_stat = os.stat
+
+    def checked_stat(path, *args, **kwargs):
+        if path in (blocked, str(blocked)):
+            raise PermissionError("fixture: locale access denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", checked_stat)
+    path_stat = Path.stat
+
+    def checked_path_stat(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("fixture: locale access denied")
+        return path_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", checked_path_stat)
+    with pytest.raises(XLocaleError, match="locked[/\\\\]vi.json"):
+        push_strings(config, client=api.client)
+    assert api.calls == []
 
 
 def test_pull_replaces_corrupt_existing_locale(workspace):
@@ -545,6 +589,59 @@ def test_pruning_retains_regular_file_used_by_unselected_locale(
     api = Api(config, data)
     pull_translations(config, client=api.client)
     assert target.is_file()
+    assert load_json_file(alias) == {"hello": "keep"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="simulate case-insensitive POSIX lookup")
+@pytest.mark.parametrize("entry_kind", ["shared_file", "shared_link", "stale_link"])
+def test_pruning_matches_case_variant_by_directory_entry(workspace, monkeypatch, entry_kind):
+    config = replace(config_for(workspace), locales=["vi", "ko"])
+    root = config.output_path
+    candidate = root / "ko.json"
+    actual = root / "KO.JSON"
+    target = root / "shared.txt"
+    if entry_kind == "shared_file":
+        actual.write_text('{"hello": "keep"}', encoding="utf-8")
+    else:
+        target.write_text('{"hello": "keep"}', encoding="utf-8")
+        actual.symlink_to(target.name)
+    if entry_kind != "stale_link":
+        (root / "en.json").symlink_to(actual.name)
+
+    def match_alternate_case(operation):
+        def lookup(path, *args, **kwargs):
+            if path in (candidate, str(candidate), os.fsencode(candidate)):
+                path = actual
+            return operation(path, *args, **kwargs)
+
+        return lookup
+
+    # Keep POSIX Path equality and directory spellings while emulating filesystem lookup.
+    monkeypatch.setattr(os, "stat", match_alternate_case(os.stat))
+    monkeypatch.setattr(os, "lstat", match_alternate_case(os.lstat))
+    monkeypatch.setattr(Path, "stat", match_alternate_case(Path.stat))
+    monkeypatch.setattr(Path, "lstat", match_alternate_case(Path.lstat))
+    data = {"vi": {"hello": "updated"}, "en": {}}
+    export = validate_export(config, data, sync_state(config))
+    plan = prepare_pull_export(config, export, output_root=root, write_manifest=False)
+    assert plan.prune_paths == ([candidate] if entry_kind == "stale_link" else [])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires symlinks and case-sensitive names")
+def test_case_sensitive_prune_keeps_distinct_hard_link_used_by_unselected_locale(workspace):
+    config = replace(config_for(workspace), locales=["vi", "ko"])
+    root = config.output_path
+    target = root / "KO.JSON"
+    candidate = root / "ko.json"
+    target.write_text('{"hello": "keep"}', encoding="utf-8")
+    if candidate.exists():
+        pytest.skip("output filesystem is case-insensitive")
+    os.link(target, candidate)
+    alias = root / "en.json"
+    alias.symlink_to(target.name)
+    api = Api(config, {"vi": {"hello": "updated"}, "en": {}})
+    pull_translations(config, client=api.client)
+    assert not candidate.exists()
     assert load_json_file(alias) == {"hello": "keep"}
 
 

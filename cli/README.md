@@ -156,9 +156,10 @@ Use `X_LOCALE_API_KEY` to supply the project key in CI. `loc init` uses
 it when `--api-key` is omitted and leaves it out of the saved config.
 Subsequent commands use the environment variable when `api_key` is missing or
 empty in the config. Keep the variable set for those commands.
-The CLI rejects duplicate YAML keys in `config.yaml`.
+The CLI rejects duplicate YAML keys in `config.yaml`. Use unquoted `true`
+or `false` for `manifest` and strings for paths and locale names.
 
-A hostname passed to `loc init --api-url` without a scheme uses HTTPS.
+A hostname passed to `loc init --api-url` or set in `api_url` without a scheme uses HTTPS.
 Loopback hosts default to HTTP, and an explicit HTTP or HTTPS scheme is honored.
 The same defaults apply to schemeless review origins set through `web_url`
 or `XLOCALE_WEB_URL`.

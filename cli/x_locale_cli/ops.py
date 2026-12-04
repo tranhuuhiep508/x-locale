@@ -58,6 +58,7 @@ from x_locale_cli.validation import (
     reject_deleted_local_keys,
     require_matching_base,
     validate_export,
+    validate_import_result,
     validate_sync_state,
 )
 from x_locale_cli.workspace import workspace_write_lock
@@ -309,6 +310,7 @@ def _push_strings(
                 )
                 if is_job_accepted(result):
                     result = _wait_for_push_job(http, result["job_id"])
+                result = validate_import_result(result, dry_run=dry_run)
         except Exception as exc:
             if not dry_run:
                 maybe_clear_push_pending_after_failure(

@@ -11,13 +11,24 @@ from typing import Any
 import httpx
 
 from x_locale_cli.errors import JobFailedError, XLocaleError
-from x_locale_cli.models import Config
+from x_locale_cli.models import Config, is_absolute_http_url, normalize_web_base
 
 HTTP_TIMEOUT = 120.0
 JOB_TIMEOUT_ENV = "X_LOCALE_JOB_TIMEOUT"
 DEFAULT_JOB_TIMEOUT = 1800.0
 JOB_POLL_START = 1.0
 JOB_POLL_MAX = 3.0
+
+
+def normalize_http_url(url: str, *, label: str) -> str:
+    try:
+        normalized = normalize_web_base(url)
+        if is_absolute_http_url(normalized):
+            httpx.URL(normalized)
+            return normalized
+    except (ValueError, httpx.InvalidURL):
+        pass
+    raise XLocaleError(f"{label} must be an HTTP or HTTPS URL with a host.")
 
 
 def api_client(config: Config) -> httpx.Client:

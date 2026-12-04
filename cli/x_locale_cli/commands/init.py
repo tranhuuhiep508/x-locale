@@ -4,11 +4,16 @@ import sys
 from typing import Annotated, Any, Optional
 
 import typer
-from httpx import URL, InvalidURL
 from rich.text import Text
 
-from x_locale_cli.client import api_client, request_json
-from x_locale_cli.config import API_KEY_ENV, CONFIG_FILE, environment_api_key, save_config
+from x_locale_cli.client import api_client, normalize_http_url, request_json
+from x_locale_cli.config import (
+    API_KEY_ENV,
+    CONFIG_FILE,
+    environment_api_key,
+    save_config,
+    validate_api_key,
+)
 from x_locale_cli.console import console
 from x_locale_cli.errors import XLocaleError
 from x_locale_cli.models import (
@@ -20,8 +25,6 @@ from x_locale_cli.models import (
     Config,
     Layout,
     Stage,
-    is_absolute_http_url,
-    normalize_web_base,
     parse_layout,
 )
 
@@ -104,6 +107,7 @@ def init(
     explicit_key = (api_key or "").strip()
     env_key = "" if explicit_key else environment_api_key()
     api_key = _require_api_key(explicit_key or env_key, prompt=wizard)
+    validate_api_key(api_key, source=API_KEY_ENV if env_key else "API key")
 
     console.print("Discovering project…", highlight=False)
     project = _discover_project(api_url, api_key)
@@ -189,21 +193,10 @@ def _use_wizard(
     )
 
 
-def _normalize_url(url: str, *, label: str) -> str:
-    try:
-        normalized = normalize_web_base(url)
-        if is_absolute_http_url(normalized):
-            URL(normalized)
-            return normalized
-    except (ValueError, InvalidURL):
-        pass
-    raise XLocaleError(f"{label} must be an HTTP or HTTPS URL with a host.")
-
-
 def _normalize_api_url(url: str) -> str:
     if not url.strip():
         raise XLocaleError("API URL is required.")
-    return _normalize_url(url, label="API URL")
+    return normalize_http_url(url, label="API URL")
 
 
 def _resolve_web_url(value: Optional[str], *, prompt: bool) -> str:
@@ -213,7 +206,7 @@ def _resolve_web_url(value: Optional[str], *, prompt: bool) -> str:
             highlight=False,
         )
         value = str(typer.prompt("Web URL", default="", show_default=False))
-    return _normalize_url(value, label="Web URL") if value and value.strip() else ""
+    return normalize_http_url(value, label="Web URL") if value and value.strip() else ""
 
 
 def _value_or_prompt(

@@ -42,7 +42,9 @@ def parse_locales(value: str | list[str] | None) -> list[str] | None:
     if value is None:
         return None
     if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
+        if any(not isinstance(item, str) for item in value):
+            raise XLocaleError("Invalid locales. Expected a list of strings.")
+        return [item.strip() for item in value if item.strip()]
     if not isinstance(value, str):
         raise XLocaleError("Invalid locales: expected a list or comma-separated string.")
     return [part.strip() for part in value.split(",") if part.strip()]
@@ -81,19 +83,31 @@ class Config:
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Config:
         raw = data or {}
+
+        def text(field: str, default: str = "") -> str:
+            value = raw.get(field)
+            if value is None:
+                return default
+            if not isinstance(value, str):
+                raise XLocaleError(f"Invalid {field}. Expected text.")
+            return value or default
+
         locales = parse_locales(raw.get("locales")) or []
+        manifest = raw.get("manifest", False)
+        if not isinstance(manifest, bool):
+            raise XLocaleError("Invalid manifest. Expected a boolean (true or false).")
         return cls(
-            api_url=str(raw.get("api_url") or DEFAULT_API_URL),
-            api_key=str(raw.get("api_key") or "").strip(),
-            project_id=str(raw.get("project_id") or ""),
-            project_slug=str(raw.get("project_slug") or ""),
-            output_dir=str(raw.get("output_dir") or DEFAULT_OUTPUT_DIR),
+            api_url=text("api_url", DEFAULT_API_URL),
+            api_key=text("api_key").strip(),
+            project_id=text("project_id"),
+            project_slug=text("project_slug"),
+            output_dir=text("output_dir", DEFAULT_OUTPUT_DIR),
             layout=parse_layout(raw.get("layout", DEFAULT_LAYOUT)),
             stage=parse_stage(raw.get("stage", DEFAULT_STAGE)),
-            base_language=str(raw.get("base_language") or DEFAULT_BASE_LANGUAGE),
+            base_language=text("base_language", DEFAULT_BASE_LANGUAGE),
             locales=locales,
-            manifest=bool(raw.get("manifest", False)),
-            web_url=str(raw.get("web_url") or "").strip(),
+            manifest=manifest,
+            web_url=text("web_url").strip(),
         )
 
     def to_dict(self) -> dict[str, Any]:

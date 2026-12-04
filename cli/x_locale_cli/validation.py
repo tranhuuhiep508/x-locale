@@ -66,6 +66,34 @@ def require_matching_base(config: Config, state: dict[str, Any]) -> None:
         )
 
 
+def validate_import_result(data: Any, *, dry_run: bool) -> dict[str, Any]:
+    def count(value: Any) -> bool:
+        return type(value) is int and value >= 0
+
+    error = "Push failed: server returned an invalid import result."
+    if (
+        not isinstance(data, dict)
+        or data.get("dry_run") is not dry_run
+        or not count(data.get("created"))
+        or not count(data.get("updated"))
+        or ("total" in data and not count(data["total"]))
+    ):
+        raise XLocaleError(error)
+
+    diff = data.get("diff")
+    if diff is not None:
+        if not isinstance(diff, dict):
+            raise XLocaleError(error)
+        for field in ("create", "update", "orphan"):
+            items = diff.get(field)
+            item_count = diff.get(f"{field}_count")
+            if (items is not None and not isinstance(items, list)) or (
+                item_count is not None and not count(item_count)
+            ):
+                raise XLocaleError(error)
+    return data
+
+
 def reject_deleted_local_keys(config: Config, local_keys: set[str], state: dict[str, Any]) -> None:
     scoped = config.layout is Layout.modular and state.get("allow_duplicate_keys", False)
 

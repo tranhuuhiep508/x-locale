@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -147,6 +148,15 @@ def resolve_push_source(config: Config, source_file: Path | None) -> Path:
     return path
 
 
+def _stat_locale_source(path: Path) -> os.stat_result | None:
+    try:
+        return path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise XLocaleError(f"Could not inspect locale source {path}: {exc}") from exc
+
+
 def scan_modular_base(output_dir: Path, base_language: str) -> dict[str, dict[str, str]]:
     """Scan *output_dir* for ``{module}/{base_language}.json`` files.
 
@@ -155,15 +165,20 @@ def scan_modular_base(output_dir: Path, base_language: str) -> dict[str, dict[st
     or ``.`` are skipped (e.g. ``_unassigned``, ``.x-locale``).
     """
     modules: dict[str, dict[str, str]] = {}
-    if not output_dir.is_dir():
+    try:
+        children = sorted(output_dir.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
         return modules
-    for subdir in sorted(output_dir.iterdir()):
+    except OSError as exc:
+        raise XLocaleError(f"Could not list locale directory {output_dir}: {exc}") from exc
+    for subdir in children:
         if subdir.name.lower() == "manifest.json" or subdir.name.startswith(("_", ".")):
             continue
-        if not subdir.is_dir():
+        directory = _stat_locale_source(subdir)
+        if directory is None or not stat.S_ISDIR(directory.st_mode):
             continue
         base_file = subdir / f"{base_language}.json"
-        if not base_file.exists():
+        if _stat_locale_source(base_file) is None:
             continue
         if len(subdir.name) > MODULE_SLUG_MAX_LENGTH:
             raise XLocaleError(
@@ -183,7 +198,7 @@ def scan_modular_base(output_dir: Path, base_language: str) -> dict[str, dict[st
 def load_unassigned_base(output_dir: Path, base_language: str) -> dict[str, str]:
     """Load ``_unassigned/{base_language}.json`` if present."""
     path = output_dir / UNASSIGNED_SLUG / f"{base_language}.json"
-    if not path.exists():
+    if _stat_locale_source(path) is None:
         return {}
     data = load_json_file(path)
     if not isinstance(data, dict):
@@ -479,15 +494,44 @@ def prepare_pull_export(
     candidates = owned_paths.copy()
     if manifest is None and manifest_path is not None:
         candidates.add(manifest_path)
-    unlink_candidates = {
-        path for path in candidates - expected - retained_entries
-        if path.is_symlink() or path.exists()
-    }
-    retained_targets: set[Path] = set()
-    if unlink_candidates:
-        # An unselected locale can still use a link or file that this pull would prune.
-        directories = {path.parent for path in owned_paths}
+
+    @cache
+    def parent_stat(path: Path) -> os.stat_result:
+        return path.stat()
+
+    @cache
+    def sibling_names(path: Path) -> Counter[str]:
+        return Counter(entry.name.casefold() for entry in path.iterdir())
+
+    @cache
+    def entry_identity(path: Path) -> tuple[int, int, int, int, str] | Path | None:
+        # POSIX Path compares spellings even on case-insensitive filesystems.
+        # lstat identifies the link being unlinked without inspecting its target.
         try:
+            entry = path.lstat()
+            parent = parent_stat(path.parent)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        if not entry.st_ino or not parent.st_ino:
+            return path
+        name = path.name.casefold()
+        # Case-sensitive filesystems can have distinct hard links with the same folded name.
+        if entry.st_nlink > 1 and not stat.S_ISDIR(entry.st_mode) and sibling_names(path.parent)[name] > 1:
+            name = path.name
+        return (parent.st_dev, parent.st_ino, entry.st_dev, entry.st_ino, name)
+
+    try:
+        protected = expected | retained_entries
+        protected_ids = {entry_identity(path) for path in protected}
+        unlink_candidates = {
+            path: identity for path in candidates - protected
+            if (identity := entry_identity(path)) is not None and identity not in protected_ids
+        }
+        retained_target_ids = set()
+        if unlink_candidates:
+            # An unselected locale can still use a link or file that this pull would prune.
+            unlink_ids = set(unlink_candidates.values())
+            directories = {path.parent for path in owned_paths}
             if config.layout is Layout.modular:
                 root = output_root.resolve()
                 for module_path in root.iterdir():
@@ -509,22 +553,27 @@ def prepare_pull_export(
                 for entry in directory.iterdir():
                     if (
                         entry.suffix.lower() == ".json"
-                        and entry not in unlink_candidates
                         and entry.is_symlink()
+                        and entry_identity(entry) not in unlink_ids
                     ):
                         retain_links(entry)
                         with suppress(RuntimeError):  # Older Python raises on symlink loops.
-                            retained_targets.add(entry.resolve())
-        except OSError as exc:
-            raise XLocaleError(f"Could not inspect locale aliases under {output_root}: {exc}") from exc
-    prune_candidates = unlink_candidates - retained_entries - retained_targets
+                            retained_target_ids.add(entry_identity(entry.resolve()))
+        retained_ids = retained_target_ids | {entry_identity(path) for path in retained_entries}
+    except OSError as exc:
+        raise XLocaleError(f"Could not inspect locale aliases under {output_root}: {exc}") from exc
+
+    prune_candidates = {
+        path for path, identity in unlink_candidates.items() if identity not in retained_ids
+    }
     if manifest is None and manifest_path not in prune_candidates:
         manifest_path = None
-    prune = list(dict.fromkeys(path for path, _ in owned if path in prune_candidates))
-    pruned_paths = set(prune)
-    base_touched |= any(
-        locale == config.base_language and path in pruned_paths for path, locale in owned
-    )
+    prune_by_entry = {}
+    for path, locale in owned:
+        if path in prune_candidates:
+            prune_by_entry.setdefault(unlink_candidates[path], path)
+            base_touched |= locale == config.base_language
+    prune = list(prune_by_entry.values())
     # Resolve every directory that cleanup may inspect, including _unassigned symlinks.
     if config.layout is Layout.modular:
         resolve_under_output(output_root, UNASSIGNED_SLUG)

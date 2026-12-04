@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from x_locale_cli.client import normalize_http_url
 from x_locale_cli.errors import XLocaleError
 from x_locale_cli.io import _atomic_write_text
 from x_locale_cli.models import Config, Layout, Stage, parse_locales
@@ -53,6 +54,11 @@ def environment_api_key() -> str:
     return os.environ.get(API_KEY_ENV, "").strip()
 
 
+def validate_api_key(key: str, *, source: str) -> None:
+    if any(not 32 <= ord(char) <= 126 for char in key):
+        raise XLocaleError(f"{source} must contain only printable ASCII characters.")
+
+
 def load_config(path: Path = CONFIG_FILE) -> Config:
     try:
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=_ConfigLoader)
@@ -70,9 +76,12 @@ def load_config(path: Path = CONFIG_FILE) -> Config:
 
     try:
         config = Config.from_dict(data)
+        api_url = normalize_http_url(config.api_url, label="api_url")
+        api_key = config.api_key or environment_api_key()
+        validate_api_key(api_key, source="api_key" if config.api_key else API_KEY_ENV)
     except XLocaleError as exc:
         raise XLocaleError(f"Invalid config {path}: {exc}") from exc
-    return config if config.api_key else replace(config, api_key=environment_api_key())
+    return replace(config, api_url=api_url, api_key=api_key)
 
 
 def save_config(config: Config, path: Path = CONFIG_FILE) -> None:
