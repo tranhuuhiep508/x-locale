@@ -815,3 +815,76 @@ def test_disabled_manifest_unlinks_alias_without_resolving_it(
     assert not path.is_symlink()
     assert external.read_text(encoding="utf-8") == "{}"
     assert load_json_file(paths["locale"]) == {"hello": "updated"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+@pytest.mark.parametrize(
+    ("layout", "loop_name", "write_manifest"),
+    [
+        ("flat", "vi.json", False),
+        ("modular", "auth", False),
+        ("modular", "manifest.json", True),
+        ("modular", "_unassigned", False),
+    ],
+)
+def test_pull_rejects_symlink_loop_before_any_write(workspace, layout, loop_name, write_manifest):
+    config = replace(config_for(workspace, layout), manifest=write_manifest)
+    root = config.output_path
+    loop = root / loop_name
+    if loop_name == "vi.json":
+        loop.unlink()
+    elif loop_name == "auth":
+        (loop / "vi.json").unlink()
+        loop.rmdir()
+    loop.symlink_to(loop_name)
+
+    if layout == "flat":
+        export = {"en": {"a": "Hello"}, "vi": {"a": "Xin chào"}}
+    elif loop_name == "auth":
+        export = {
+            "modules": {
+                "common": {"vi": {"a": "Xin chào"}, "en": {"a": "Hello"}},
+                "auth": {"vi": {"a": "Xin chào"}, "en": {"a": "Hello"}},
+            },
+            "unassigned": {"vi": {}, "en": {}},
+            "manifest": {
+                "modules": ["common", "auth"],
+                "locales": ["vi", "en"],
+                "base_language": "vi",
+            },
+        }
+    else:
+        export = {
+            "modules": {"auth": {"vi": {"a": "Xin chào"}, "en": {"a": "Hello"}}},
+            "unassigned": {"vi": {}, "en": {}},
+            "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+        }
+
+    api = Api(config, export)
+    with pytest.raises(XLocaleError, match="inspect locale source"):
+        pull_translations(config, client=api.client)
+
+    if layout == "flat":
+        assert not (root / "en.json").exists()
+    elif loop_name == "auth":
+        assert not (root / "common").exists()
+    else:
+        assert load_json_file(root / "auth/vi.json") == {"k": "Local"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_push_replaces_looping_push_index_symlink(workspace, capsys):
+    config = config_for(workspace)
+    index_path = index_file_path()
+    index_path.symlink_to(index_path.name)
+    api = Api(config)
+
+    push_strings(config, client=api.client)
+
+    output = capsys.readouterr().out
+    assert "Warning:" not in output
+    assert not index_path.is_symlink()
+    assert index_path.is_file()
+    loaded = load_push_index(config)
+    assert loaded is not None
+    assert list(loaded.entries) == ["k"]

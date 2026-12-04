@@ -252,13 +252,17 @@ def resolve_under_output(output_dir: Path, *parts: str, follow_leaf: bool = True
     for part in parts:
         if not part or part in (".", "..") or "/" in part or "\\" in part:
             raise XLocaleError(f"Unsafe path segment: {part!r}")
-    root = output_dir.resolve()
-    candidate = root.joinpath(*parts)
-    target = candidate.resolve() if follow_leaf else candidate.parent.resolve() / candidate.name
+    try:
+        root = output_dir.resolve()
+        candidate = root.joinpath(*parts)
+        target = candidate.resolve() if follow_leaf else candidate.parent.resolve() / candidate.name
+    except RuntimeError as exc:
+        raise XLocaleError(f"Could not inspect locale source {output_dir.joinpath(*parts)}: {exc}") from exc
     try:
         target.relative_to(root)
     except ValueError as exc:
         raise XLocaleError(f"Refusing to write outside {root}: {target}") from exc
+    _stat_locale_source(target if follow_leaf else target.parent)
     return target
 
 
@@ -277,8 +281,9 @@ def _atomic_write_text(path: Path, text: str, *, file_mode: int | None = None) -
             stream.write(text)
             stream.flush()
             if file_mode is None:
-                with suppress(FileNotFoundError):
-                    temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+                with suppress(OSError):
+                    if not path.is_symlink():
+                        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
