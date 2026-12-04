@@ -19,6 +19,8 @@ type Draft = BatchDraft
 type ProposalBaseline = {
   existing: Record<string, string>
   publishable?: boolean | null
+  publishedDifferences?: Record<string, string> | null
+  publishableWithoutTranslationChanges?: boolean | null
 }
 
 const message = (error: unknown) =>
@@ -297,13 +299,28 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         else if (wasPub && !nowPub) removedPublishable.add(entryId)
       } else {
         const pBase = proposalBaselines[entryId]
-        if (pBase && pBase.publishable === false) {
-          const changed = locales.some((loc) => {
-            const draft = stagedDrafts[`${entryId}:${loc}`]
-            return draft !== undefined && draft.value !== (pBase.existing[loc] ?? '')
-          })
-          if (changed) addedPublishable.add(entryId)
+        if (pBase?.publishable == null) continue
+        const { publishedDifferences, publishableWithoutTranslationChanges } = pBase
+        // Older jobs can tell us a row was publishable, but cannot prove that
+        // the proposals reverted every difference.
+        if (
+          pBase.publishable &&
+          (publishedDifferences == null || publishableWithoutTranslationChanges !== false)
+        ) {
+          continue
         }
+
+        const unstagedDifference = Object.keys(publishedDifferences ?? {}).some(
+          (locale) => !localeSet.has(locale) || !stagedDrafts[`${entryId}:${locale}`]
+        )
+        const stagedDifference = locales.some((locale) => {
+          const draft = stagedDrafts[`${entryId}:${locale}`]
+          const published = publishedDifferences?.[locale] ?? pBase.existing[locale] ?? ''
+          return draft !== undefined && draft.value !== published
+        })
+        const nowPublishable = unstagedDifference || stagedDifference
+        if (!pBase.publishable && nowPublishable) addedPublishable.add(entryId)
+        else if (pBase.publishable && !nowPublishable) removedPublishable.add(entryId)
       }
     }
 
@@ -497,6 +514,8 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
           next[item.string_id] = {
             existing: item.existing_translations ?? {},
             publishable: item.existing_publishable,
+            publishedDifferences: item.published_translation_differences,
+            publishableWithoutTranslationChanges: item.publishable_without_translation_changes,
           }
           changed = true
         }

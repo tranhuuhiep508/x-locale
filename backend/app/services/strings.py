@@ -175,7 +175,10 @@ def classify_publish_kind(
     return "noop"
 
 
-def _entry_publish_kind(entry: StringEntry | StringOut) -> str:
+def _entry_publish_kind(
+    entry: StringEntry | StringOut, *, include_translations: bool = True
+) -> str:
+    translations = entry.translations if include_translations else None
     return classify_publish_kind(
         deleted_at=entry.deleted_at,
         pending_delete=bool(entry.pending_delete),
@@ -187,7 +190,7 @@ def _entry_publish_kind(entry: StringEntry | StringOut) -> str:
         published_module_id=entry.published_module_id,
         published_source_text=entry.published_source_text,
         translations=[
-            (t.locale, t.value, t.published_value) for t in (entry.translations or [])
+            (t.locale, t.value, t.published_value) for t in (translations or [])
         ],
     )
 
@@ -196,9 +199,11 @@ def has_unpublished_changes(entry: StringEntry | StringOut) -> bool:
     return _entry_publish_kind(entry) in ("update", "removal")
 
 
-def is_publishable_entry(entry: StringEntry | StringOut) -> bool:
+def is_publishable_entry(
+    entry: StringEntry | StringOut, *, include_translations: bool = True
+) -> bool:
     """True when batch publish would change public for this row."""
-    return _entry_publish_kind(entry) != "noop"
+    return _entry_publish_kind(entry, include_translations=include_translations) != "noop"
 
 
 def _status_value(status: TranslationStatus | str) -> str:

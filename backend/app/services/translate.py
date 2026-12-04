@@ -507,6 +507,14 @@ def _proposal_fields(
             t.locale: t.value for t in (entry.translations or []) if t.value
         },
         "existing_publishable": is_publishable_entry(entry),
+        "published_translation_differences": {
+            t.locale: t.published_value or ""
+            for t in (entry.translations or [])
+            if (t.value or "") != (t.published_value or "")
+        },
+        "publishable_without_translation_changes": is_publishable_entry(
+            entry, include_translations=False
+        ),
     }
 
 

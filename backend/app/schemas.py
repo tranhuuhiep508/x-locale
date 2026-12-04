@@ -679,6 +679,8 @@ class TranslateProposalItem(BaseModel):
     memory_error: str | None = None
     existing_translations: dict[str, str] = Field(default_factory=dict)
     existing_publishable: bool | None = None
+    published_translation_differences: dict[str, str] | None = None
+    publishable_without_translation_changes: bool | None = None
 
 
 class TranslateProposalsResult(BaseModel):

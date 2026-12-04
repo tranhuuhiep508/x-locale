@@ -444,6 +444,8 @@ export interface TranslateProposalItem {
   memory_error?: string | null
   existing_translations?: Record<string, string>
   existing_publishable?: boolean | null
+  published_translation_differences?: Record<string, string> | null
+  publishable_without_translation_changes?: boolean | null
   /** Local review state, sent as exclude_cells when requesting AI. */
   memory_selected?: string[]
   /** Local review state: locale → id of the match the user chose. */

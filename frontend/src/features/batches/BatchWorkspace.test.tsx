@@ -972,6 +972,44 @@ it('uses proposal baselines for off-page AI translations without corrupting miss
   expect(screen.getByText(/1 changed strings/)).toBeDefined()
 })
 
+it('removes only fully reverted off-page rows from the changed count', async () => {
+  const items = Array.from({ length: 50 }, (_, i) => ({
+    ...entry(i),
+    published_source_text: entry(i).source_text,
+    has_unpublished_changes: false,
+  }))
+  vi.mocked(stringsApi.cliPushBatch).mockResolvedValue({
+    ...batch,
+    items,
+    total: 53,
+    page: 1,
+    page_size: 50,
+    counts: { new: 0, update: 3, removal: 0, noop: 50 },
+    missing_count: 0,
+  })
+  vi.mocked(stringsApi.translateProposals).mockResolvedValue({
+    items: [50, 51, 52].map((i): TranslateProposalItem => ({
+      ...proposal(i),
+      translations: { en: 'Old' },
+      existing_translations: { en: 'Working edit', ja: '既存' },
+      existing_publishable: true,
+      published_translation_differences: i === 52 ? { en: 'Old', ja: 'Published' } : { en: 'Old' },
+      publishable_without_translation_changes: i === 51,
+    })),
+    locales: ['en'],
+    job_id: null,
+    total: 53,
+    page: 1,
+    page_size: 53,
+  })
+
+  show()
+  await screen.findByText(/3 changed strings/)
+  fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+  await screen.findByText(/translations still need review/)
+  expect(screen.getByText(/2 changed strings/)).toBeDefined()
+})
+
 it('adopts updated fingerprint when browsing before editing, reuses cached pages, restarts cleanly from page 2, and clamps shrunk pages', async () => {
   const page1Entries = Array.from({ length: 50 }, (_, i) => entry(i))
   const page2Entries = Array.from({ length: 5 }, (_, i) => entry(50 + i))

@@ -49,6 +49,52 @@ def test_publish_preview_does_not_mutate(client):
     assert refreshed["has_unpublished_changes"] is False
 
 
+def test_publish_preview_fingerprint_matches_rows_during_concurrent_edit(
+    client, monkeypatch, session_factory
+):
+    from uuid import UUID
+
+    from sqlalchemy import update
+
+    from app.models import StringEntry
+    from app.services import publish_preview
+
+    pid = _project(client)["id"]
+    created = _create_string(client, pid, source="Reviewed source")
+    root = f"/api/projects/{pid}/strings"
+    scope = {"string_ids": [created["id"]]}
+    load_entries = publish_preview.load_string_entries
+
+    def edit(source_text):
+        with session_factory() as writer:
+            writer.execute(
+                update(StringEntry)
+                .where(StringEntry.id == UUID(created["id"]))
+                .values(source_text=source_text)
+            )
+            writer.commit()
+
+    def load_after_concurrent_edit(*args, **kwargs):
+        edit("Concurrent edit")
+        return load_entries(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_preview, "load_string_entries", load_after_concurrent_edit)
+        response = client.post(f"{root}/publish-preview", json=scope)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+
+    publish = {"action": "publish", **scope, "fingerprint": preview["fingerprint"]}
+    stale = client.post(f"{root}/batch", json=publish)
+    assert stale.status_code == 409, stale.text
+
+    edit("Reviewed source")
+    response = client.post(f"{root}/batch", json=publish)
+    assert response.status_code == 200, response.text
+    stored = client.get(f"{root}/{created['id']}").json()
+    assert stored["published_source_text"] == preview["items"][0]["source_text"]
+
+
 def test_publish_preview_includes_unpublished_and_pending_delete(client):
     project = _project(client)
     pid = project["id"]
