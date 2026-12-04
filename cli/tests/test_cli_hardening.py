@@ -578,6 +578,45 @@ def test_prune_alias_stat_permission_error_aborts_before_writing(workspace, monk
     assert stale.is_symlink()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
+def test_prune_alias_lstat_permission_error_aborts_before_writing(workspace, monkeypatch):
+    config = replace(config_for(workspace, "modular"), locales=["vi", "ko"])
+    root = config.output_path
+    target = root / "auth/vi.json"
+    stale = root / "auth/ko.json"
+    stale.symlink_to(target.name)
+    stored = workspace / "restricted" / "stored"
+    stored.mkdir(parents=True)
+    alias = stored / "en.json"
+    alias.symlink_to(stale)
+    (root / "parked").symlink_to(stored, target_is_directory=True)
+    export = {
+        "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
+        "unassigned": {"vi": {}, "en": {}},
+        "manifest": {"modules": ["auth"], "locales": ["vi", "en"], "base_language": "vi"},
+    }
+    real_os_lstat = os.lstat
+    real_path_lstat = Path.lstat
+
+    def checked_os_lstat(path, *args, **kwargs):
+        if path in (alias, str(alias)):
+            raise PermissionError("fixture: linked alias entry is unreadable")
+        return real_os_lstat(path, *args, **kwargs)
+
+    def checked_path_lstat(path, *args, **kwargs):
+        if path == alias:
+            raise PermissionError("fixture: linked alias entry is unreadable")
+        return real_path_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", checked_os_lstat)
+    monkeypatch.setattr(Path, "lstat", checked_path_lstat)
+    validated = validate_export(config, export, sync_state(config))
+    with pytest.raises(XLocaleError, match="inspect locale aliases"):
+        prepare_pull_export(config, validated, output_root=root, write_manifest=False)
+    assert load_json_file(target) == {"k": "Local"}
+    assert stale.is_symlink()
+
+
 @pytest.mark.parametrize("other_command", ["push", "pull", "sync"])
 def test_push_keeps_workspace_lock_until_index_is_saved(workspace, monkeypatch, other_command):
     config = config_for(workspace)
@@ -703,14 +742,7 @@ def test_modular_push_scan_ignores_case_variant_of_manifest(workspace, monkeypat
     config = config_for(workspace, "modular")
     path = config.output_path / "MANIFEST.JSON"
     path.touch()
-    is_dir = Path.is_dir
-
-    def check_directory(candidate):
-        if candidate == path:
-            raise PermissionError("fixture: manifest target is inaccessible")
-        return is_dir(candidate)
-
-    monkeypatch.setattr(Path, "is_dir", check_directory)
+    _deny_stat(monkeypatch, path, "fixture: manifest target is inaccessible")
     assert scan_modular_base(config.output_path, config.base_language) == {"auth": {"k": "Local"}}
 
 
@@ -728,15 +760,7 @@ def test_disabled_manifest_unlinks_alias_without_resolving_it(
     external.write_text("{}", encoding="utf-8")
     paths = {"external": external, "loop": path, "locale": config.output_path / "auth/vi.json"}
     path.symlink_to(paths[target_kind])
-
-    is_dir = Path.is_dir
-
-    def check_directory(candidate):
-        if candidate == path:
-            raise PermissionError("fixture: manifest target is inaccessible")
-        return is_dir(candidate)
-
-    monkeypatch.setattr(Path, "is_dir", check_directory)
+    _deny_stat(monkeypatch, path, "fixture: manifest target is inaccessible")
     data = {
         "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
         "unassigned": {"vi": {}, "en": {}},

@@ -435,13 +435,20 @@ def _is_existing_dir(path: Path) -> bool:
         raise
 
 
+def _is_symlink(path: Path) -> bool:
+    try:
+        return stat.S_ISLNK(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _retain_links(path: Path, retained: set[Path], inspected: set[Path]) -> None:
     """Record every symlink segment needed to reach *path* or its link targets."""
     for entry in (*path.parents, path):
         if entry in inspected:
             continue
         inspected.add(entry)
-        if entry.is_symlink():
+        if _is_symlink(entry):
             link = entry.parent.resolve() / entry.name
             if link not in retained:
                 retained.add(link)
@@ -510,7 +517,7 @@ def _select_prune_paths(
                         module_path.name.startswith((".", "_")) or module_path.suffix
                     ):
                         continue
-                    if not module_path.is_symlink():
+                    if not _is_symlink(module_path):
                         continue
                     with suppress(RuntimeError):  # Path.resolve() raises on loops in older Python.
                         directory = module_path.resolve()
@@ -524,7 +531,7 @@ def _select_prune_paths(
                 for entry in directory.iterdir():
                     if (
                         entry.suffix.lower() == ".json"
-                        and entry.is_symlink()
+                        and _is_symlink(entry)
                         and entry_identity(entry) not in unlink_ids
                     ):
                         _retain_links(entry, retained_entries, inspected_entries)
