@@ -353,6 +353,10 @@ export interface TranslateRequest extends BatchFilter {
   exclude_cells?: Record<string, string[]>
 }
 
+export interface TranslateProposalRequest extends TranslateRequest {
+  expected_batch_fingerprint?: string
+}
+
 export interface TranslateResult {
   translated_count: number
   skipped_source_conflicts: TranslationSourceConflict[]

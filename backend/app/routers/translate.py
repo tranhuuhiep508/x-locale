@@ -20,6 +20,7 @@ from app.schemas import (
     TranslatePreviewBatchResult,
     TranslatePreviewRequest,
     TranslatePreviewResult,
+    TranslateProposalRequest,
     TranslateProposalsResult,
     TranslateRequest,
     TranslateResult,
@@ -45,6 +46,7 @@ from app.services.translate import (
     preview_translations,
     propose_translations,
     queued_progress,
+    require_batch_proposal_fingerprint,
     resolve_translation_locales,
     run_propose_job,
     run_translate_job,
@@ -248,13 +250,14 @@ def translate_missing(
 
 @router.post("/translate/proposals", response_model=TranslateProposalsResult)
 def translate_proposals(
-    payload: TranslateRequest,
+    payload: TranslateProposalRequest,
     background_tasks: BackgroundTasks,
     project: ProjectAccess,
     db: DbSession,
 ) -> TranslateProposalsResult:
     locales = resolve_translation_locales(project, payload.locales)
     entries = select_entries(db, project, payload, locales)
+    require_batch_proposal_fingerprint(entries, payload.expected_batch_fingerprint)
     descriptions = parse_descriptions(payload.descriptions)
     work = count_work(entries, locales, payload.overwrite, payload.exclude_cells)
     entry_ids = [e.id for e in entries]
@@ -289,6 +292,7 @@ def translate_proposals(
             job_id,
             desc_payload,
             {str(key): value for key, value in payload.exclude_cells.items()},
+            payload.expected_batch_fingerprint,
         )
         return TranslateProposalsResult(
             locales=locales,

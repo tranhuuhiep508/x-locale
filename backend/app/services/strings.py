@@ -252,35 +252,44 @@ def compute_publish_fingerprint(
     entries: Sequence[StringEntry], *, include_unchanged: bool = False
 ) -> str:
     """Hash reviewed content; ordinary publication omits unchanged strings."""
-    rows: list[dict[str, object]] = []
-    for entry in entries:
-        if not include_unchanged and not is_publishable_entry(entry):
-            continue
+    reviewed = sorted(
+        (entry for entry in entries if include_unchanged or is_publishable_entry(entry)),
+        key=lambda entry: str(entry.id),
+    )
+    hasher = hashlib.sha256()
+    hasher.update(b'{"ids":')
+    hasher.update(_review_json_bytes([str(entry.id) for entry in reviewed]))
+    hasher.update(b',"rows":[')
+    for index, entry in enumerate(reviewed):
+        if index:
+            hasher.update(b",")
         translations = sorted(entry.translations or [], key=lambda item: item.locale)
-        rows.append(
-            _fingerprint_row_dict(
-                entry_id=entry.id,
-                key=entry.key,
-                module_id=entry.module_id,
-                source_text=entry.source_text,
-                pending_delete=bool(entry.pending_delete),
-                status=entry.status,
-                published_key=entry.published_key,
-                published_module_id=entry.published_module_id,
-                published_source_text=entry.published_source_text,
-                translations=[
-                    (t.locale, t.value, t.published_value) for t in translations
-                ],
-            )
+        row = _fingerprint_row_dict(
+            entry_id=entry.id,
+            key=entry.key,
+            module_id=entry.module_id,
+            source_text=entry.source_text,
+            pending_delete=bool(entry.pending_delete),
+            status=entry.status,
+            published_key=entry.published_key,
+            published_module_id=entry.published_module_id,
+            published_source_text=entry.published_source_text,
+            translations=[(t.locale, t.value, t.published_value) for t in translations],
         )
-    rows.sort(key=lambda row: str(row["id"]))
-    return hash_review({"ids": [row["id"] for row in rows], "rows": rows})
+        hasher.update(_review_json_bytes(row))
+    hasher.update(b"]}")
+    return hasher.hexdigest()
+
+
+def _review_json_bytes(payload: object) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode(
+        "utf-8"
+    )
 
 
 def hash_review(payload: object) -> str:
     """Stable SHA-256 of a JSON-able review payload; every review fingerprint uses this."""
-    canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_review_json_bytes(payload)).hexdigest()
 
 
 def review_settings(project: Project) -> list[object]:

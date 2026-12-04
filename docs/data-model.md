@@ -274,6 +274,12 @@ controlled by the browser. Partial AI responses leave unresolved cells visible;
 retries exclude completed or manually edited cells. Publication waits until those
 cells are generated or explicitly reviewed through manual editing.
 
+Batch proposal requests send the pinned review fingerprint as
+`expected_batch_fingerprint` to `/translate/proposals`. The server checks the
+fingerprint against the rows used for generation, including when a queued job
+reloads them. A mismatch reports HTTP 409 `publish_fingerprint_mismatch` in the
+response or job result. The workspace keeps unsaved edits and prompts for a restart.
+
 Both `POST /api/projects/{project_id}/cli-push-batches/{batch_id}/draft` and
 `POST /api/projects/{project_id}/cli-push-batches/{batch_id}/publish` accept
 the original review fingerprint and all staged translation changes. The server

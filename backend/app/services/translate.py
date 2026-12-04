@@ -37,11 +37,14 @@ from app.schemas import (
 )
 from app.services.catalog import owned_module
 from app.services.job_progress import write_job_progress
-from app.services.jobs import _finish, owned_job_connection
+from app.services.jobs import _finish, _record_failure, owned_job_connection
 from app.services.strings import (
+    PUBLISH_FINGERPRINT_MISMATCH,
     _missing_locales_clause,
     _uuid_any,
+    compute_publish_fingerprint,
     filtered_string_query,
+    fingerprints_match,
     is_publishable_entry,
     load_string_entries,
     validate_locales,
@@ -113,6 +116,17 @@ def select_entries(
         .all()
     )
     return _load_entries_by_ids(db, [row[0] for row in id_rows])
+
+
+def require_batch_proposal_fingerprint(
+    entries: Sequence[StringEntry], expected: str | None
+) -> None:
+    if expected is None:
+        return
+    if any(entry.deleted_at is not None or entry.pending_delete for entry in entries) or (
+        not fingerprints_match(compute_publish_fingerprint(entries, include_unchanged=True), expected)
+    ):
+        raise HTTPException(409, detail={"code": PUBLISH_FINGERPRINT_MISMATCH})
 
 
 def list_missing_page(
@@ -826,6 +840,7 @@ def run_propose_job(
     job_id: uuid.UUID,
     descriptions: dict[str, str] | None = None,
     exclude_cells: dict[str, list[str]] | None = None,
+    expected_batch_fingerprint: str | None = None,
 ) -> None:
     with _ai_job(job_id) as (owned, lock_conn):
         if not owned:
@@ -837,6 +852,12 @@ def run_propose_job(
                 raise HTTPException(status_code=404, detail="Project not found")
             base_language = project.base_language
             entries = _load_entries_by_ids(db, entry_ids)
+            try:
+                require_batch_proposal_fingerprint(entries, expected_batch_fingerprint)
+            except HTTPException as exc:
+                _require_job_lock(lock_conn)
+                _record_failure(job_id, exc, conn=lock_conn)
+                return
             exclusions = {uuid.UUID(key): value for key, value in (exclude_cells or {}).items()}
             fields = {str(entry.id): _proposal_fields(entry, parsed) for entry in entries}
             items = with_memory(

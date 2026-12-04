@@ -570,6 +570,15 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     }))
   }
 
+  function handleProposalError(error: unknown) {
+    if (isPublishFingerprintMismatch(error)) {
+      setStale(true)
+      setError('The batch changed. Restart the workflow to review the latest content.')
+    } else {
+      setError(message(error))
+    }
+  }
+
   const job = useQuery({
     queryKey: ['batch-translation-job', jobId],
     queryFn: () => jobsApi.get(jobId!),
@@ -586,7 +595,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     if (!result || handled.current === result.id) return
     if (result.status === 'failed') {
       handled.current = result.id
-      setError(jobError(result).message)
+      handleProposalError(jobError(result))
       setJobId(null)
     } else if (result.status === 'completed') {
       handled.current = result.id
@@ -606,9 +615,11 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
   const unresolvedCount = generationStarted ? remainingCount : 0
 
   async function translate() {
+    const fingerprint = sessionFingerprint.current ?? query.data?.fingerprint
     if (
       operation.current ||
       query.isPlaceholderData ||
+      !fingerprint ||
       !locales.length ||
       jobId ||
       stale ||
@@ -646,6 +657,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       const result = await stringsApi.translateProposals(projectRef, {
         scope: 'strings',
         batch_id: batchId,
+        expected_batch_fingerprint: fingerprint,
         deleted: false,
         pending_delete: false,
         overwrite: true,
@@ -656,7 +668,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       if (result.job_id) setJobId(result.job_id)
       else stage(result.items)
     } catch (e) {
-      if (mounted.current) setError(message(e))
+      if (mounted.current) handleProposalError(e)
     } finally {
       operation.current = false
       if (mounted.current) setAction(null)

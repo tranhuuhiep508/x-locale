@@ -32,6 +32,108 @@ def workspace(client, pid, bid):
     return response.json()
 
 
+def test_cli_batch_hydration_shares_the_fingerprint_snapshot(client, monkeypatch, session_factory):
+    from sqlalchemy import update
+
+    from app.models import StringEntry
+    from app.services import publish_preview
+
+    pid = make_project(client, targets=["en"])["id"]
+    bid = push(client, pid, {"key": "Reviewed source"})["batch_id"]
+    before = workspace(client, pid, bid)
+    sid = uuid.UUID(before["items"][0]["id"])
+    hydrate = publish_preview.load_string_entries
+
+    def load_after_concurrent_edit(*args, **kwargs):
+        with session_factory() as writer:
+            writer.execute(
+                update(StringEntry).where(StringEntry.id == sid).values(source_text="Concurrent edit")
+            )
+            writer.commit()
+        return hydrate(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_preview, "load_string_entries", load_after_concurrent_edit)
+        reviewed = workspace(client, pid, bid)
+
+    assert reviewed["items"][0]["source_text"] == "Reviewed source"
+    assert reviewed["fingerprint"] == before["fingerprint"]
+    assert workspace(client, pid, bid)["fingerprint"] != reviewed["fingerprint"]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_cli_batch_proposals_reject_off_page_edits_before_generation(client, monkeypatch, background):
+    from app.services import translate
+
+    pid = make_project(client, targets=["en"])["id"]
+    root = f"/api/projects/{pid}"
+    bid = push(client, pid, {"a.visible": "Source A", "z.offpage": "Source Z"})["batch_id"]
+    rows = workspace(client, pid, bid)["items"]
+    publish_strings(client, pid, [row["id"] for row in rows])
+    preview = client.get(f"{root}/cli-push-batches/{bid}", params={"page_size": 1}).json()
+    assert preview["counts"]["update"] == 0
+    offpage = next(row for row in rows if row["key"] == "z.offpage")
+
+    def edit():
+        response = client.patch(
+            f"{root}/strings/{offpage['id']}", json={"translations": {"en": "Concurrent edit"}}
+        )
+        assert response.status_code == 200, response.text
+
+    queued = []
+    if background:
+        monkeypatch.setattr("app.routers.translate.SYNC_THRESHOLD", 0)
+        monkeypatch.setattr(
+            "app.routers.translate.run_propose_job",
+            lambda *args, **kwargs: queued.append((args, kwargs)),
+        )
+    else:
+        edit()
+    generated = []
+
+    def fake_batch(source_locale, items, on_progress=None):
+        generated.extend(items)
+        return {item.id: {"en": "Generated"} for item in items}
+
+    monkeypatch.setattr(translate, "translate_batch", fake_batch)
+    payload = {
+        "scope": "strings",
+        "batch_id": bid,
+        "deleted": False,
+        "pending_delete": False,
+        "overwrite": True,
+        "locales": ["en"],
+        "expected_batch_fingerprint": preview["fingerprint"],
+    }
+    response = client.post(f"{root}/translate/proposals", json=payload)
+    detail = {"code": "publish_fingerprint_mismatch"}
+    if background:
+        assert response.status_code == 200, response.text
+        assert len(queued) == 1
+        edit()
+        args, kwargs = queued.pop()
+        translate.run_propose_job(*args, **kwargs)
+        job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
+        assert job["status"] == "failed"
+        assert job["result"]["error"] == {"status_code": 409, "detail": detail}
+    else:
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == detail
+    assert not generated
+
+    payload["expected_batch_fingerprint"] = workspace(client, pid, bid)["fingerprint"]
+    fresh = client.post(f"{root}/translate/proposals", json=payload)
+    assert fresh.status_code == 200, fresh.text
+    result = fresh.json()
+    if background:
+        args, kwargs = queued.pop()
+        translate.run_propose_job(*args, **kwargs)
+        job = client.get(f"/api/jobs/{result['job_id']}").json()
+        assert job["status"] == "completed"
+        result = job["result"]
+    assert {item["string_id"] for item in result["items"]} == {row["id"] for row in rows}
+
+
 @pytest.mark.parametrize("background", [False, True])
 def test_cli_batch_metadata_scope_and_publication(client, monkeypatch, background):
     pid = make_project(client, targets=["en", "ja"])["id"]

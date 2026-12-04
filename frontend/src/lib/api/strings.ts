@@ -28,6 +28,7 @@ import type {
   TranslateSaveResult,
   TranslatePreviewRequest,
   TranslatePreviewResult,
+  TranslateProposalRequest,
   TranslateProposalsResult,
   TranslateRequest,
   TranslateResult,
@@ -137,7 +138,7 @@ export const stringsApi = {
     api.post<TranslatePreviewResult>(`/projects/${projectId}/translate/preview`, body),
   translatePreviewBatch: (projectId: string, body: TranslatePreviewBatchRequest) =>
     api.post<TranslatePreviewBatchResult>(`/projects/${projectId}/translate/preview-batch`, body),
-  translateProposals: (projectId: string, body: TranslateRequest) =>
+  translateProposals: (projectId: string, body: TranslateProposalRequest) =>
     api.post<TranslateProposalsResult>(`/projects/${projectId}/translate/proposals`, body),
   translateMissing: (projectId: string, body: TranslateRequest) =>
     api.post<TranslateProposalsResult>(`/projects/${projectId}/translate/missing`, body),

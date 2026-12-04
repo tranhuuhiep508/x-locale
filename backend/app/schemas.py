@@ -563,6 +563,10 @@ class TranslateRequest(BatchFilter):
     exclude_cells: dict[UUID, list[str]] = Field(default_factory=dict)
 
 
+class TranslateProposalRequest(TranslateRequest):
+    expected_batch_fingerprint: str | None = Field(default=None, min_length=1)
+
+
 class TranslationSourceConflict(BaseModel):
     string_id: UUID
     key: str

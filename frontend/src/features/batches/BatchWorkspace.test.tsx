@@ -1010,6 +1010,40 @@ it('removes only fully reverted off-page rows from the changed count', async () 
   expect(screen.getByText(/2 changed strings/)).toBeDefined()
 })
 
+it.each([false, true])('preserves drafts when proposals detect a stale batch (background: %s)', async (background) => {
+  const detail = { code: 'publish_fingerprint_mismatch' }
+  if (background) {
+    vi.mocked(stringsApi.translateProposals).mockResolvedValue({
+      items: [], locales: ['en', 'ja'], job_id: 'job', total: 1, page: 1, page_size: 1,
+    })
+    vi.mocked(jobsApi.get).mockResolvedValue({
+      id: 'job',
+      kind: 'translate_proposals',
+      status: 'failed',
+      result: { error: { status_code: 409, detail } },
+      error: 'Changed',
+      created_at: null,
+      completed_at: null,
+      progress: null,
+    })
+  } else {
+    vi.mocked(stringsApi.translateProposals).mockRejectedValue(new ApiError(409, 'Changed', { detail }))
+  }
+
+  show()
+  await loaded()
+  const english = screen.getByRole<HTMLInputElement>('textbox', { name: 'EN translation for login.0' })
+  fireEvent.change(english, { target: { value: 'My review' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+  expect(stringsApi.translateProposals).toHaveBeenCalledWith(
+    'demo',
+    expect.objectContaining({ expected_batch_fingerprint: 'reviewed' })
+  )
+  await screen.findByText(/The batch changed.*Restart the workflow/)
+  expect(english.value).toBe('My review')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save as draft' }).disabled).toBe(true)
+})
+
 it('adopts updated fingerprint when browsing before editing, reuses cached pages, restarts cleanly from page 2, and clamps shrunk pages', async () => {
   const page1Entries = Array.from({ length: 50 }, (_, i) => entry(i))
   const page2Entries = Array.from({ length: 5 }, (_, i) => entry(50 + i))

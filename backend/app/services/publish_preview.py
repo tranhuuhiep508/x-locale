@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -35,6 +34,7 @@ from app.schemas import (
 from app.services.strings import (
     PUBLISH_FINGERPRINT_MISMATCH,
     _fingerprint_row_dict,
+    _review_json_bytes,
     _uuid_any,
     apply_translation_values,
     classify_publish_kind,
@@ -192,11 +192,7 @@ def scan_publish_review(
                         published_source_text=row.published_source_text,
                         translations=translations,
                     )
-                    rows_buf.write(
-                        json.dumps(
-                            row_dict, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-                        ).encode("utf-8")
-                    )
+                    rows_buf.write(_review_json_bytes(row_dict))
 
                 if load_page and (kind is None or row_kind == kind):
                     rank = _KIND_RANK[row_kind] if order == "kind" else 0
@@ -204,7 +200,7 @@ def scan_publish_review(
 
         hasher = hashlib.sha256()
         hasher.update(b'{"ids":')
-        hasher.update(json.dumps(fp_ids, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        hasher.update(_review_json_bytes(fp_ids))
         hasher.update(b',"rows":[')
         rows_buf.seek(0)
         while chunk := rows_buf.read(65536):
