@@ -354,16 +354,33 @@ replace short or example values before upgrading.
 | `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | Entra app registration credentials |
 | `OIDC_REDIRECT_URL` | Must match a Web redirect URI in Entra (`http://localhost:5173/api/auth/callback` for Vite) |
 | `X_LOCALE_DEMO_API_KEY` | Seeded demo project key |
-| `WEB_CONCURRENCY` | Production uvicorn worker processes (default 4). Each worker keeps its own database pool, about 15 connections, so size Postgres `max_connections` for `workers × 15` plus headroom. Dev compose stays on one process with `--reload`. |
+| `WEB_CONCURRENCY` | Production Uvicorn workers per backend instance (default 4). |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | Per-worker PostgreSQL pool size and temporary overflow (defaults 3 and 4). |
+| `POSTGRES_MAX_CONNECTIONS` | PostgreSQL connection limit in production Compose (default 150). |
 | `DEFAULT_BASE_LANGUAGE` | Default for new projects (`vi`) |
 | `ACTIVITY_RETENTION_DAYS` | Delete activity rows older than N days (default 90; 0 = keep forever). Run `python -m app.cli prune-activities` on a schedule. Drops old feed/history, not strings. |
+| `JOB_RETENTION_DAYS` | Automatically prune completed and failed jobs older than N days based on completion time (default 30, 0 = keep forever). |
+| `JOB_SHUTDOWN_TIMEOUT_SECONDS` | Time to drain import and undo workers and stop job recovery during application shutdown (default 15 seconds). |
 | `OPENAI_API_KEY` | OpenAI key or gateway virtual key; required only for real AI translation. |
 | `OPENAI_MODEL` | Model accepted by the endpoint (default `gpt-6-luna`). |
 | `OPENAI_BASE_URL` | Optional API base URL; empty uses the SDK's normal OpenAI endpoint. |
+| `OPENAI_TIMEOUT_SECONDS` | Per-attempt read, write, and pool timeouts (default 60 seconds). Connections also have a five-second cap. |
 | `OPENAI_MAX_OUTPUT_TOKENS` | Positive output-token limit per request (default 16000). |
 | `OPENAI_REASONING_EFFORT` | Responses API `reasoning.effort`: `none`, `low`, `medium`, `high`, `xhigh`, or `max`. API default is `medium`; x-locale default is `none`. |
 | `AI_TRANSLATE_BATCH_SIZE` | Positive source-item count per request (default 20). |
 | `AI_TRANSLATE_MAX_WORKERS` | Positive concurrent-batch limit per translation operation (default 5). |
+| `AI_SHUTDOWN_TIMEOUT_SECONDS` | Time to wait for active model operations before closing the shared client (default 5 seconds). |
+
+Two overlapping four-worker instances can use up to 56 pooled connections with
+the defaults. Size PostgreSQL for all overlapping workers plus import handoffs,
+job ownership, migrations, and other database clients. Production Compose allows
+45 seconds for container shutdown (`BACKEND_STOP_GRACE_PERIOD`), including up to
+20 seconds for Uvicorn requests (`UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN`) followed by
+the two application shutdown deadlines.
+
+The job maintenance migration builds its indexes in one transaction. Reads from
+`jobs` can continue during a normal build, and writes to `jobs` wait for it to
+finish. For a large existing jobs table, schedule the upgrade during low traffic.
 
 AI translation uses the official OpenAI Python SDK's Responses API and strict
 structured output with an object root (`{"items": [...]}`). Sampling retains model

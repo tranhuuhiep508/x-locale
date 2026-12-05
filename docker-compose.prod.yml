@@ -10,6 +10,7 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-150}"]
     environment:
       POSTGRES_USER: xlocale
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
@@ -25,6 +26,7 @@ services:
 
   backend:
     restart: unless-stopped
+    stop_grace_period: ${BACKEND_STOP_GRACE_PERIOD:-45s}
     build:
       context: .
       dockerfile: backend/Dockerfile.prod
@@ -38,6 +40,7 @@ services:
       - AUTH_DEV_BYPASS=${AUTH_DEV_BYPASS:-false}
       - STATIC_DIR=static
       - WEB_CONCURRENCY=${WEB_CONCURRENCY:-4}
+      - UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=${UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN:-20}
       # Bare entries are omitted when unset; explicit empty overrides stay empty.
       - AWS_DEFAULT_REGION
       - AWS_PROFILE
@@ -45,6 +48,8 @@ services:
       - AWS_SECRET_ACCESS_KEY
       - AWS_SESSION_TOKEN
       - DATABASE_URL
+      - DB_POOL_SIZE
+      - DB_MAX_OVERFLOW
       - X_LOCALE_SECRET
       - X_LOCALE_DEMO_API_KEY
       - ENV
@@ -52,10 +57,12 @@ services:
       - OPENAI_API_KEY
       - OPENAI_MODEL
       - OPENAI_BASE_URL
+      - OPENAI_TIMEOUT_SECONDS
       - OPENAI_MAX_OUTPUT_TOKENS
       - OPENAI_REASONING_EFFORT
       - AI_TRANSLATE_BATCH_SIZE
       - AI_TRANSLATE_MAX_WORKERS
+      - AI_SHUTDOWN_TIMEOUT_SECONDS
       - AI_TRANSLATE_STUB
       - AI_TRANSLATE_STUB_DELAY_MS
       - DEFAULT_BASE_LANGUAGE
@@ -66,6 +73,8 @@ services:
       - OIDC_SCOPES
       - OIDC_REDIRECT_URL
       - IMPORT_ASYNC_THRESHOLD
+      - JOB_SHUTDOWN_TIMEOUT_SECONDS
+      - JOB_RETENTION_DAYS
       - ACTIVITY_RETENTION_DAYS
       - CORS_ORIGINS
     depends_on:

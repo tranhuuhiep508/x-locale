@@ -315,7 +315,7 @@ def _scores_from_cells(
 
 def save_translations(
     db: Session,
-    project: Project,
+    project_id: uuid.UUID,
     items: list[TranslateItem],
     results: dict[str, dict],
     overwrite: bool,
@@ -328,7 +328,7 @@ def save_translations(
         row[0]
         for row in db.query(StringEntry.id)
         .filter(
-            StringEntry.project_id == project.id,
+            StringEntry.project_id == project_id,
             _uuid_any(StringEntry.id, ids, "apply_translate_ids"),
             StringEntry.deleted_at.is_(None),
         )
@@ -343,7 +343,7 @@ def save_translations(
     ).order_by(
         Translation.id
     ).with_for_update().all()
-    refreshed = load_string_entries(db, project.id, locked_ids, refresh=True)
+    refreshed = load_string_entries(db, project_id, locked_ids, refresh=True)
     by_id = {str(entry.id): entry for entry in refreshed}
     translated = 0
     skipped: list[TranslationSourceConflict] = []
@@ -386,8 +386,11 @@ def apply_translations(
     items = with_memory(db, project, work_items(project, entries, locales, overwrite))
     if not items:
         return 0, []
-    results = translate_batch(project.base_language, items)
-    return save_translations(db, project, items, results, overwrite)
+    project_id, base_language = project.id, project.base_language
+    # End the read transaction before generation. Saving rechecks current rows under lock.
+    db.rollback()
+    results = translate_batch(base_language, items)
+    return save_translations(db, project_id, items, results, overwrite)
 
 
 def preview_translations(
@@ -424,10 +427,12 @@ def preview_translation_batch(
                 id=f"r{index}", source_text=source_text, locales=tuple(locales), context=context
             )
         )
+    base_language = project.base_language
     db = db if db is not None else object_session(project)
     if db is not None:
         items = with_memory(db, project, items)
-    results = translate_batch(project.base_language, items)
+        db.rollback()
+    results = translate_batch(base_language, items)
     out = []
     for (row_id, *_rest), item in zip(rows, items, strict=True):
         cells = _cell_map(results, item.id)
@@ -581,12 +586,14 @@ def propose_translations(
 ) -> list[dict[str, Any]]:
     items = work_items(project, entries, locales, overwrite, descriptions, exclude_cells)
     fields = {str(entry.id): _proposal_fields(entry, descriptions) for entry in entries}
+    base_language = project.base_language
     db = object_session(project)
     if db is not None:
         items = with_memory(db, project, items, fields)
+        db.rollback()
     if not items:
         return []
-    results = translate_batch(project.base_language, items, on_progress=on_progress)
+    results = translate_batch(base_language, items, on_progress=on_progress)
     return proposals_from_results(items, results, fields)
 
 
@@ -818,7 +825,7 @@ def run_translate_job(
                 raise HTTPException(status_code=404, detail="Project not found")
             db.info["activity"] = _actor_from_job(db, job_id)
             attach_batch(db, batch_id, "translate")
-            translated, skipped = save_translations(db, project, items, results, overwrite)
+            translated, skipped = save_translations(db, project_id, items, results, overwrite)
             completed = _complete_ai_job(
                 db,
                 job_id,

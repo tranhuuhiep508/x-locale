@@ -2,13 +2,15 @@
 
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event, current_thread
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.pool import NullPool
 
+from app import database
 from app.config import settings
 from app.models import Activity, Job, JobStatus, Module, StringEntry
 from app.services import import_lock, imports, jobs
@@ -304,6 +306,76 @@ def test_second_import_during_handoff_is_rejected(
     assert source == "Imported"
 
 
+def test_handoff_unlock_failure_invalidates_connection_and_releases_lock(session_factory, monkeypatch):
+    project_id = uuid.uuid4()
+    held, release = Event(), Event()
+    release.set()
+    invalidated = Event()
+    lock_connections = []
+
+    def fail_unlock(conn, locked_project_id):
+        assert locked_project_id == project_id
+        lock_connections.append(conn)
+        with session_factory() as observer, pytest.raises(HTTPException) as exc:
+            import_lock.acquire_import_lock(observer, project_id)
+        assert exc.value.status_code == 409
+        original = conn.invalidate
+
+        def track_invalidation():
+            original()
+            invalidated.set()
+
+        monkeypatch.setattr(conn, "invalidate", track_invalidation)
+        raise RuntimeError("Injected handoff unlock failure")
+
+    monkeypatch.setattr(import_lock, "release_import_session_lock", fail_unlock)
+    try:
+        jobs._hold_session_lock(project_id, held, release, Future())
+        assert held.is_set() and invalidated.is_set()
+        assert len(lock_connections) == 1
+        assert lock_connections[0].engine is jobs.job_lock_engine
+        assert isinstance(lock_connections[0].engine.pool, NullPool)
+        assert lock_connections[0].closed
+        with session_factory() as observer:
+            import_lock.acquire_import_lock(observer, project_id)
+    finally:
+        # Clear a leaked advisory lock if this test runs against the old handoff.
+        database.engine.dispose()
+
+
+def test_handoff_aborts_when_worker_does_not_queue(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    original = jobs.wait_for_import_lock
+    waiting, release = Event(), Event()
+    workers = []
+
+    def delay_worker(db, project_id):
+        workers.append(current_thread())
+        waiting.set()
+        assert release.wait(5), "test did not release delayed worker"
+        original(db, project_id)
+
+    monkeypatch.setattr(jobs, "wait_for_import_lock", delay_worker)
+    monkeypatch.setattr(jobs, "_HANDOFF_TIMEOUT_S", 0.5)
+    try:
+        path, kwargs = async_request(project, "cli")
+        response = client.post(path, **kwargs)
+        assert waiting.wait(2)
+        assert response.status_code == 503, response.text
+        # The next import can acquire the handoff after the rejected job released it.
+        path, kwargs = import_request(project, "cli")
+        assert client.post(path, **kwargs).status_code == 200
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(5)
+            assert not worker.is_alive()
+    with session_factory() as db:
+        job = db.query(Job).filter(Job.project_id == uuid.UUID(project["id"])).one()
+        assert job.status == JobStatus.failed
+
+
 @pytest.mark.parametrize("after_commit", [False, True])
 def test_job_start_failure_releases_handoff_lock(
     client, project, small_threshold, monkeypatch, after_commit
@@ -313,10 +385,10 @@ def test_job_start_failure_releases_handoff_lock(
     original_hold = jobs._hold_session_lock
     original_start = jobs.start_job
 
-    def hold(project_id, held, release):
+    def hold(project_id, held, release, ready):
         captured["release"] = release
         try:
-            original_hold(project_id, held, release)
+            original_hold(project_id, held, release, ready)
         finally:
             finished.set()
 

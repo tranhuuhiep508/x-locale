@@ -7,10 +7,53 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
+from app import database
 from app.config import settings
 from app.limits import TEXT_MAX_LENGTH
 from tests.helpers import _make_project
+
+
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("translate", {"locales": ["en"]}),
+        ("translate/preview", {"locales": ["en"], "source_text": "Xin chào"}),
+        (
+            "translate/preview-batch",
+            {"items": [{"id": "row", "locales": ["en"], "source_text": "Xin chào"}]},
+        ),
+        ("translate/proposals", {"locales": ["en"]}),
+    ],
+)
+def test_sync_ai_releases_db_connection(client, database_engine, monkeypatch, route, payload):
+    project = _make_project(client, "Sync AI", targets=["en"])
+    root = f"/api/projects/{project['id']}"
+    created = client.post(f"{root}/strings", json={"key": "hello", "source_text": "Xin chào"})
+    assert created.status_code == 201, created.text
+
+    tiny = create_engine(database_engine.url, pool_size=1, max_overflow=0, pool_timeout=0.2)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=tiny, autoflush=False))
+    during_generation = []
+
+    def fake_batch(source_locale, items, on_progress=None):
+        readiness = client.get("/healthcheck/readiness")
+        during_generation.append((tiny.pool.checkedout(), readiness.status_code))
+        return {item.id: {"en": "Hello"} for item in items}
+
+    monkeypatch.setattr("app.services.translate.translate_batch", fake_batch)
+    try:
+        response = client.post(f"{root}/{route}", json=payload)
+        assert response.status_code == 200, response.text
+        assert response.json().get("job_id") is None
+        assert during_generation == [(0, 200)]
+        string = client.get(f"{root}/strings/{created.json()['id']}").json()
+        values = {row["locale"]: row["value"] for row in string["translations"]}
+        assert values.get("en", "") == ("Hello" if route == "translate" else "")
+    finally:
+        tiny.dispose()
 
 
 def test_translate_preview_does_not_persist(client, monkeypatch):

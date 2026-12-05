@@ -35,7 +35,7 @@ from app.routers import (
 )
 from app.services.activity_state import is_key_integrity_error
 from app.services.catalog import is_module_project_fk_error
-from app.services.jobs import recover_jobs_safely, recovery_loop
+from app.services.jobs import drain_job_threads, recover_jobs_safely, recovery_loop
 from app.services.key_policy import is_key_policy_error, key_policy_conflict
 
 require_postgres_database_url(settings.database_url)
@@ -47,12 +47,13 @@ async def lifespan(_: FastAPI):
     register_activity_listener()
     await asyncio.to_thread(recover_jobs_safely)
     stop = threading.Event()
-    recovery = asyncio.create_task(asyncio.to_thread(recovery_loop, stop))
+    recovery = threading.Thread(target=recovery_loop, args=(stop,), daemon=True, name="job-recovery")
+    recovery.start()
     try:
         yield
     finally:
         stop.set()
-        await recovery
+        await asyncio.to_thread(drain_job_threads, recovery, settings.job_shutdown_timeout_seconds)
         await asyncio.to_thread(close_ai_client)
 
 
