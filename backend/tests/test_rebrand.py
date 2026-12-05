@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,7 +136,11 @@ def test_compose_uses_xlocale_postgres_and_x_locale_env():
     assert "/run/x-locale/secrets-arn" not in prod
     assert "      - X_LOCALE_SECRET\n" in prod
     assert "seed-demo" not in prod
-    assert "command:" not in prod
+    services = yaml.safe_load(prod)["services"]
+    assert "command" not in services["backend"]
+    assert services["postgres"]["command"] == [
+        "postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-150}"
+    ]
     assert 'POSTGRES_INITDB_ARGS: "--encoding=UTF8"' in prod
     for setting, default in (
         ("OPENAI_API_KEY", ""),

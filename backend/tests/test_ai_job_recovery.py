@@ -349,7 +349,7 @@ else:
 def test_ai_request_releases_request_pool_during_model_call(
     client, session_factory, project, monkeypatch, kind
 ):
-    tiny = create_engine(jobs.engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
+    tiny = create_engine(database.engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
     TinySession = sessionmaker(bind=tiny, autoflush=False, autocommit=False)
     monkeypatch.setattr(database, "SessionLocal", TinySession)
     monkeypatch.setattr(translate, "SessionLocal", TinySession)

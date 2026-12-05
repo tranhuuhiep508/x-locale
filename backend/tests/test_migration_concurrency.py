@@ -8,6 +8,7 @@ import sys
 import time
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
 from tests.postgres_support import BACKEND_DIR, alembic_check
@@ -54,7 +55,9 @@ def test_concurrent_cli_migrate_invocations_succeed(throwaway_database):
 
 def test_migrate_waits_for_advisory_lock_and_releases_it(throwaway_database):
     engine = create_engine(throwaway_database, poolclass=NullPool)
-    env = _cli_env(throwaway_database)
+    application_name = "xlocale-alembic-wait-test"
+    url = make_url(throwaway_database).update_query_dict({"application_name": application_name})
+    env = _cli_env(url.render_as_string(hide_password=False))
     proc = None
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as holder:
@@ -81,23 +84,23 @@ def test_migrate_waits_for_advisory_lock_and_releases_it(throwaway_database):
                             text(
                                 """
                                 SELECT EXISTS (
-                                    SELECT 1 FROM pg_locks
-                                    WHERE database = (
-                                        SELECT oid FROM pg_database
-                                        WHERE datname = current_database()
-                                    )
-                                      AND locktype = 'advisory'
-                                      AND NOT granted
+                                    SELECT 1 FROM pg_stat_activity
+                                    WHERE datname = current_database()
+                                      AND application_name = :application_name
+                                      AND state = 'idle'
+                                      AND xact_start IS NULL
+                                      AND query LIKE 'SELECT pg_try_advisory_lock%'
                                 )
                                 """
-                            )
+                            ),
+                            {"application_name": application_name},
                         )
                     )
                     if waiting:
                         break
                     time.sleep(0.05)
 
-                assert waiting, "migrate did not block on the PostgreSQL advisory lock"
+                assert waiting, "migrate did not wait for the advisory lock outside a transaction"
             finally:
                 holder.execute(
                     text("SELECT pg_advisory_unlock(hashtext(:lock_key))"),

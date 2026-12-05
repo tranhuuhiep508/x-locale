@@ -3,7 +3,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError, ClientError
-from pydantic import Field, PositiveInt, TypeAdapter
+from pydantic import Field, NonNegativeInt, PositiveInt, TypeAdapter
 from pydantic_settings import AWSSecretsManagerSettingsSource, BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     secret_enable: bool = False
     x_locale_secret_id: str = ""
     database_url: str = ""
+    db_pool_size: PositiveInt = 3
+    db_max_overflow: NonNegativeInt = 4
     # Bootstrap database for CREATE/DROP. Harnesses connect here, not to postgres.
     test_database_url: str = ""
     # production makes seed-demo refuse unless --allow-production is passed.
@@ -128,10 +130,12 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = "gpt-6-luna"
     openai_base_url: str = ""
+    openai_timeout_seconds: PositiveInt = 60
     openai_max_output_tokens: PositiveInt = 16000
     openai_reasoning_effort: OpenAIReasoningEffort = "none"
     ai_translate_batch_size: PositiveInt = 20
     ai_translate_max_workers: PositiveInt = 5
+    ai_shutdown_timeout_seconds: NonNegativeInt = 5
     # Deterministic AI translations for E2E / local dev (no model calls).
     ai_translate_stub: bool = False
     ai_translate_stub_delay_ms: int = 0
@@ -161,6 +165,8 @@ class Settings(BaseSettings):
     # Imports with more values, and undos with more activities, run as a background
     # job when the client sends `Prefer: respond-async`.
     import_async_threshold: int = 5000
+    job_shutdown_timeout_seconds: NonNegativeInt = 15
+    job_retention_days: NonNegativeInt = 30
 
     # Optional retention for append-only activity log (0 = keep forever)
     activity_retention_days: int = 90

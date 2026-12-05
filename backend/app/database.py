@@ -12,7 +12,12 @@ from app.config import require_postgres_database_url, settings
 logger = logging.getLogger(__name__)
 
 require_postgres_database_url(settings.database_url)
-engine = create_engine(settings.database_url, pool_pre_ping=True)
+engine = create_engine(
+    settings.database_url,
+    pool_pre_ping=True,
+    pool_size=settings.db_pool_size,
+    max_overflow=settings.db_max_overflow,
+)
 # Job ownership sits idle during AI calls; keep it off the request pool.
 job_lock_engine = create_engine(settings.database_url, poolclass=NullPool, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

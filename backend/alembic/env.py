@@ -1,3 +1,4 @@
+import time
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool, text
@@ -48,12 +49,16 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
-    with connectable.connect() as connection:
-        connection.execute(
-            text("SELECT pg_advisory_lock(hashtext(:lock_key))"),
+    with connectable.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        # Concurrent index builds can wait on virtual transactions, including migration
+        # waiters. Poll for the session lock so waiters leave no transaction open.
+        while not connection.scalar(
+            text("SELECT pg_try_advisory_lock(hashtext(:lock_key))"),
             {"lock_key": ALEMBIC_LOCK_KEY},
-        )
+        ):
+            time.sleep(0.1)
         connection.commit()
+        connection.execution_options(isolation_level=connection.default_isolation_level)
         try:
             context.configure(
                 connection=connection,
