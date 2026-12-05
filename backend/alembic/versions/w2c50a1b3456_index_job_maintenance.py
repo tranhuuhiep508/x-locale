@@ -20,28 +20,26 @@ _INDEXES = (
 
 
 def upgrade() -> None:
-    context = op.get_context()
-    with context.autocommit_block():
-        for name, column, predicate in _INDEXES:
-            if not context.as_sql:
-                valid = op.get_bind().scalar(
-                    sa.text("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)"),
-                    {"name": name},
-                )
-                # An interrupted concurrent build can leave an invalid index with this name.
-                if valid is False:
-                    op.drop_index(name, table_name="jobs", postgresql_concurrently=True)
-            op.create_index(
-                name,
-                "jobs",
-                [column],
-                postgresql_where=sa.text(predicate),
-                postgresql_concurrently=True,
-                if_not_exists=True,
+    # A concurrent build waits on older snapshots and can deadlock with a prior
+    # release's migrator waiting for our advisory lock inside a transaction.
+    for name, column, predicate in _INDEXES:
+        if not op.get_context().as_sql:
+            valid = op.get_bind().scalar(
+                sa.text("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)"),
+                {"name": name},
             )
+            # An interrupted build from an earlier draft may have left an invalid index.
+            if valid is False:
+                op.drop_index(name, table_name="jobs")
+        op.create_index(
+            name,
+            "jobs",
+            [column],
+            postgresql_where=sa.text(predicate),
+            if_not_exists=True,
+        )
 
 
 def downgrade() -> None:
-    with op.get_context().autocommit_block():
-        for name, _, _ in reversed(_INDEXES):
-            op.drop_index(name, table_name="jobs", postgresql_concurrently=True, if_exists=True)
+    for name, _, _ in reversed(_INDEXES):
+        op.drop_index(name, table_name="jobs", if_exists=True)

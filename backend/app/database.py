@@ -1,7 +1,11 @@
 import logging
-from collections.abc import Generator
+from collections.abc import AsyncIterator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated
 
+from anyio import CapacityLimiter
+from anyio.lowlevel import RunVar
+from anyio.to_thread import current_default_thread_limiter
 from fastapi import Depends
 from sqlalchemy import create_engine, event, func, update
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -21,13 +25,36 @@ engine = create_engine(
 # Job ownership sits idle during AI calls; keep it off the request pool.
 job_lock_engine = create_engine(settings.database_url, poolclass=NullPool, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+_request_limiter = RunVar[CapacityLimiter]("database_request_limiter")
 
 
 class Base(DeclarativeBase):
     pass
 
 
-def get_db() -> Generator[Session]:
+@asynccontextmanager
+async def admit_db_request() -> AsyncIterator[None]:
+    # A request can hold a connection between synchronous dependencies. Limit requests
+    # before they enter the thread pool so checkout waiters leave room for those holders.
+    # Use the thread budget so requests that release connections during AI can still run.
+    thread_slots = current_default_thread_limiter().total_tokens
+    limiter = _request_limiter.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(thread_slots)
+        _request_limiter.set(limiter)
+    elif limiter.total_tokens != thread_slots:
+        limiter.total_tokens = thread_slots
+    async with limiter:
+        yield
+
+
+async def _admit_db_request() -> AsyncIterator[None]:
+    async with admit_db_request():
+        yield
+
+
+@contextmanager
+def request_session() -> Generator[Session]:
     db = SessionLocal()
     try:
         yield db
@@ -52,6 +79,11 @@ def get_db() -> Generator[Session]:
                 logger.warning(
                     "Failed to persist API key last_used_at for %s", key_id, exc_info=True
                 )
+
+
+def get_db(_admission: Annotated[None, Depends(_admit_db_request)] = None) -> Generator[Session]:
+    with request_session() as db:
+        yield db
 
 
 DbSession = Annotated[Session, Depends(get_db)]

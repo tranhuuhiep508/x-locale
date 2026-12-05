@@ -378,6 +378,10 @@ job ownership, migrations, and other database clients. Production Compose allows
 20 seconds for Uvicorn requests (`UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN`) followed by
 the two application shutdown deadlines.
 
+The job maintenance migration builds its indexes in one transaction. Reads from
+`jobs` can continue during a normal build, and writes to `jobs` wait for it to
+finish. For a large existing jobs table, schedule the upgrade during low traffic.
+
 AI translation uses the official OpenAI Python SDK's Responses API and strict
 structured output with an object root (`{"items": [...]}`). Sampling retains model
 defaults; `reasoning.effort` defaults to `none` via `OPENAI_REASONING_EFFORT` (override to `low`–`max` when needed).

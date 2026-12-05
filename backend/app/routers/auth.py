@@ -10,12 +10,14 @@ import httpx
 from authlib.integrations.starlette_client import OAuth
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import RedirectResponse
 
 from app.auth import SESSION_COOKIE, CurrentUser, decode_session_token, get_or_create_dev_user
 from app.config import settings
-from app.database import get_db
+from app.database import DbSession, admit_db_request, get_db, request_session
 from app.models import User
-from app.oidc import OidcProfileError, map_oidc_profile, oidc_iss_claims_options
+from app.oidc import OidcProfile, OidcProfileError, map_oidc_profile, oidc_iss_claims_options
 from app.schemas import UserOut
 from app.services.auth import clear_session, login_redirect, upsert_oidc_user
 
@@ -41,12 +43,18 @@ def _configure_oauth() -> None:
         )
 
 
-@router.get("/login")
-async def login(request: Request, db: Annotated[Session, Depends(get_db)]):
-    if settings.dev_bypass_active:
+def _dev_login() -> RedirectResponse:
+    with request_session() as db:
         user = get_or_create_dev_user(db)
         db.commit()
         return login_redirect(user)
+
+
+@router.get("/login")
+async def login(request: Request):
+    if settings.dev_bypass_active:
+        async with admit_db_request():
+            return await run_in_threadpool(_dev_login)
 
     if not settings.oidc_configured:
         raise HTTPException(status_code=503, detail="OIDC is not configured")
@@ -56,8 +64,7 @@ async def login(request: Request, db: Annotated[Session, Depends(get_db)]):
     return await oauth.oidc.authorize_redirect(request, redirect_uri)
 
 
-@router.get("/callback")
-async def callback(request: Request, db: Annotated[Session, Depends(get_db)]):
+async def _oidc_profile(request: Request) -> OidcProfile:
     if not settings.oidc_configured:
         raise HTTPException(status_code=503, detail="OIDC is not configured")
 
@@ -83,10 +90,13 @@ async def callback(request: Request, db: Annotated[Session, Depends(get_db)]):
             userinfo = resp.json()
 
     try:
-        profile = map_oidc_profile(userinfo, configured_issuer=settings.oidc_issuer)
+        return map_oidc_profile(userinfo, configured_issuer=settings.oidc_issuer)
     except OidcProfileError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
+@router.get("/callback")
+def callback(profile: Annotated[OidcProfile, Depends(_oidc_profile)], db: DbSession):
     user = upsert_oidc_user(
         db,
         issuer=profile.issuer,

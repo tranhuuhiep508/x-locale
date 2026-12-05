@@ -50,8 +50,7 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        # Concurrent index builds can wait on virtual transactions, including migration
-        # waiters. Poll for the session lock so waiters leave no transaction open.
+        # Poll for the session lock without leaving a transaction open while waiting.
         while not connection.scalar(
             text("SELECT pg_try_advisory_lock(hashtext(:lock_key))"),
             {"lock_key": ALEMBIC_LOCK_KEY},
