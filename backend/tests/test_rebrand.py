@@ -138,6 +138,7 @@ def test_compose_uses_xlocale_postgres_and_x_locale_env():
     assert "seed-demo" not in prod
     services = yaml.safe_load(prod)["services"]
     assert "command" not in services["backend"]
+    assert services["backend"]["init"] is True
     assert services["postgres"]["command"] == [
         "postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-150}"
     ]

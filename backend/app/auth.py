@@ -11,6 +11,7 @@ from typing import Annotated
 
 import jwt
 from fastapi import Cookie, Depends, Header, HTTPException, Path, Request
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -77,24 +78,17 @@ def decode_session_token(token: str) -> dict:
 
 
 def get_or_create_dev_user(db: Session) -> User:
-    user = (
-        db.query(User)
-        .filter(User.oidc_issuer == DEV_ISSUER, User.oidc_sub == DEV_SUB)
-        .first()
-    )
-    if user:
-        user.last_login_at = datetime.now(UTC)
-        return user
-    user = User(
+    insert = pg_insert(User).values(
         email="dev@localhost",
         name="Dev User",
         oidc_issuer=DEV_ISSUER,
         oidc_sub=DEV_SUB,
         last_login_at=datetime.now(UTC),
     )
-    db.add(user)
-    db.flush()
-    return user
+    upsert = insert.on_conflict_do_update(
+        constraint="uq_user_oidc", set_={"last_login_at": insert.excluded.last_login_at}
+    )
+    return db.scalars(upsert.returning(User), execution_options={"populate_existing": True}).one()
 
 
 def set_activity_context(db: Session, ctx: AuthContext, *, batch_id: uuid.UUID | None = None, batch_kind: str | None = None) -> None:

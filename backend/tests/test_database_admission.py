@@ -1,5 +1,6 @@
 import asyncio
 import time
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -10,11 +11,18 @@ from sqlalchemy.orm import sessionmaker
 from starlette.responses import RedirectResponse
 
 from app import database
-from app.auth import SESSION_COOKIE, create_session_token
+from app.auth import SESSION_COOKIE, create_session_token, decode_session_token
 from app.config import settings
 from app.main import app
 from app.models import User
 from app.routers import auth
+
+
+def configure_oidc(monkeypatch, provider):
+    monkeypatch.setattr(settings, "oidc_issuer", "https://issuer.example.test")
+    monkeypatch.setattr(settings, "oidc_client_id", "test-client")
+    monkeypatch.setattr(settings, "oidc_client_secret", "test-secret")
+    monkeypatch.setattr(auth, "oauth", SimpleNamespace(_clients={"oidc": provider}, oidc=provider))
 
 
 @pytest.mark.asyncio
@@ -59,9 +67,6 @@ async def test_burst_leaves_threads_available_for_requests_holding_connections(
 @pytest.mark.parametrize("endpoint", ["login", "callback"])
 async def test_oidc_wait_leaves_room_for_database_requests(database_engine, monkeypatch, endpoint):
     monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=database_engine))
-    monkeypatch.setattr(settings, "oidc_issuer", "https://issuer.example.test")
-    monkeypatch.setattr(settings, "oidc_client_id", "test-client")
-    monkeypatch.setattr(settings, "oidc_client_secret", "test-secret")
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def provider_call(*args, **kwargs):
@@ -74,7 +79,7 @@ async def test_oidc_wait_leaves_room_for_database_requests(database_engine, monk
     provider = SimpleNamespace(
         authorize_redirect=provider_call, authorize_access_token=provider_call
     )
-    monkeypatch.setattr(auth, "oauth", SimpleNamespace(_clients={"oidc": provider}, oidc=provider))
+    configure_oidc(monkeypatch, provider)
 
     limiter = current_default_thread_limiter()
     original_tokens = limiter.total_tokens
@@ -94,3 +99,39 @@ async def test_oidc_wait_leaves_room_for_database_requests(database_engine, monk
             assert response.status_code == 302
     finally:
         limiter.total_tokens = original_tokens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["login", "callback"])
+async def test_concurrent_first_sign_ins_share_one_account(database_engine, monkeypatch, endpoint):
+    sessions = sessionmaker(bind=database_engine, autoflush=False)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(settings, "auth_dev_bypass", True)
+    if endpoint == "callback":
+
+        async def provider_call(*args, **kwargs):
+            return {"userinfo": {"sub": "oidc-test-user", "email": "oidc@example.test"}}
+
+        configure_oidc(monkeypatch, SimpleNamespace(authorize_access_token=provider_call))
+
+    concurrent_inserts = Barrier(2, timeout=5)
+
+    def synchronize_inserts(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO users"):
+            concurrent_inserts.wait()
+
+    event.listen(database_engine, "before_cursor_execute", synchronize_inserts)
+    try:
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            url = f"/api/auth/{endpoint}"
+            responses = await asyncio.gather(client.get(url), client.get(url))
+        assert [response.status_code for response in responses] == [302, 302]
+        with sessions() as db:
+            user = db.scalars(select(User)).one()
+            assert [
+                decode_session_token(response.cookies[SESSION_COOKIE])["sub"]
+                for response in responses
+            ] == [str(user.id)] * 2
+    finally:
+        event.remove(database_engine, "before_cursor_execute", synchronize_inserts)

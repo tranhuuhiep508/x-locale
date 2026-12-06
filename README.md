@@ -376,7 +376,9 @@ the defaults. Size PostgreSQL for all overlapping workers plus import handoffs,
 job ownership, migrations, and other database clients. Production Compose allows
 45 seconds for container shutdown (`BACKEND_STOP_GRACE_PERIOD`), including up to
 20 seconds for Uvicorn requests (`UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN`) followed by
-the two application shutdown deadlines.
+the two application shutdown deadlines. Compose uses an init process to forward
+termination signals to Uvicorn, including when running one worker. When starting
+the production image directly with Docker, use `--init`.
 
 The job maintenance migration builds its indexes in one transaction. Reads from
 `jobs` can continue during a normal build, and writes to `jobs` wait for it to

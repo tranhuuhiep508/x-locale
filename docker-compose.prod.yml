@@ -25,6 +25,7 @@ services:
       retries: 5
 
   backend:
+    init: true
     restart: unless-stopped
     stop_grace_period: ${BACKEND_STOP_GRACE_PERIOD:-45s}
     build:
