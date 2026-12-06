@@ -53,7 +53,7 @@ def _dev_login() -> RedirectResponse:
 @router.get("/login")
 async def login(request: Request):
     if settings.dev_bypass_active:
-        async with admit_db_request():
+        async with admit_db_request(request):
             return await run_in_threadpool(_dev_login)
 
     if not settings.oidc_configured:

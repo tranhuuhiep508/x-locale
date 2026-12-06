@@ -18,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.ai import close_ai_client
 from app.config import require_postgres_database_url, settings
 from app.csrf import SameOriginCsrfMiddleware
-from app.database import DbSession, register_activity_listener
+from app.database import DatabaseRequestMiddleware, DbSession, register_activity_listener
 from app.routers import (
     activities,
     auth,
@@ -69,6 +69,8 @@ app = FastAPI(
     redoc_url=_api_redoc,
     openapi_url=_api_openapi,
 )
+
+app.add_middleware(DatabaseRequestMiddleware)
 
 # SessionMiddleware required by Authlib OIDC authorize_redirect
 app.add_middleware(

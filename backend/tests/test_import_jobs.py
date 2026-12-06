@@ -7,13 +7,14 @@ from threading import Event, current_thread
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app import database
 from app.config import settings
 from app.models import Activity, Job, JobStatus, Module, StringEntry
-from app.services import import_lock, imports, jobs
+from app.services import import_bulk, import_lock, imports, job_progress, jobs
 from app.services.jobs import wants_async
 from tests.helpers import make_project
 from tests.test_import_concurrency import (
@@ -104,6 +105,61 @@ def test_large_import_returns_202_and_job_completes(
     assert {row.batch_kind.value for row in audited} == {
         "excel_import" if kind == "xlsx" else "cli_push" if kind == "cli" else "import"
     }
+
+
+def test_import_progress_can_write_while_editor_waits_for_import_lock(
+    client, project, session_factory, small_threshold, monkeypatch
+):
+    with session_factory() as db:
+        string_id = db.scalar(
+            select(StringEntry.id).where(
+                StringEntry.project_id == uuid.UUID(project["id"]), StringEntry.key == "changed"
+            )
+        )
+    assert string_id is not None
+    tiny = create_engine(database.engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
+    sessions = sessionmaker(bind=tiny, autoflush=False)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(job_progress, "SessionLocal", sessions)
+    import_locked, editor_waiting, release_import = Event(), Event(), Event()
+    original_progress = import_bulk.report_progress
+
+    def pause_progress(db, phase, *counts):
+        if phase == "validating":
+            import_locked.set()
+            assert release_import.wait(5), "test did not resume the import"
+        original_progress(db, phase, *counts)
+
+    monkeypatch.setattr(import_bulk, "report_progress", pause_progress)
+
+    @event.listens_for(tiny, "before_cursor_execute")
+    def watch_editor_lock(conn, cursor, statement, parameters, context, executemany):
+        if "lock_string_ids" in statement and "FOR UPDATE" in statement:
+            editor_waiting.set()
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                path, kwargs = async_request(project, "json")
+                accepted = client.post(path, **kwargs)
+                assert accepted.status_code == 202, accepted.text
+                assert import_locked.wait(5), "import did not reach progress reporting"
+                patch = pool.submit(
+                    client.patch,
+                    f"/api/projects/{project['id']}/strings/{string_id}",
+                    json={"description": "Edited after import"},
+                )
+                assert editor_waiting.wait(5), "editor did not try to lock the imported string"
+            finally:
+                release_import.set()
+            edited = patch.result(timeout=5)
+            assert edited.status_code == 200, edited.text
+        job = poll(client, project, "json", accepted.json()["job_id"])
+        assert job["status"] == "completed", job
+        assert edited.json()["source_text"] == "Imported"
+        assert edited.json()["description"] == "Edited after import"
+    finally:
+        tiny.dispose()
 
 
 @pytest.mark.parametrize("kind", KINDS)

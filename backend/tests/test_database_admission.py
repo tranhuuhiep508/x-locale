@@ -1,6 +1,6 @@
 import asyncio
 import time
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +61,59 @@ async def test_burst_leaves_threads_available_for_requests_holding_connections(
     finally:
         limiter.total_tokens = original_tokens
         tiny.dispose()
+
+
+@pytest.mark.asyncio
+async def test_request_cancellation_keeps_session_open_until_sync_work_finishes(monkeypatch):
+    loop = asyncio.get_running_loop()
+    entered, closed = asyncio.Event(), asyncio.Event()
+    release = Event()
+    closed_during_execute = []
+
+    class BlockingSession:
+        info = {}
+
+        def execute(self, statement):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5), "test did not resume database work"
+            closed_during_execute.append(closed.is_set())
+
+        def get_bind(self):
+            return None
+
+        def close(self):
+            loop.call_soon_threadsafe(closed.set)
+
+    monkeypatch.setattr(database, "SessionLocal", BlockingSession)
+    monkeypatch.setattr(current_default_thread_limiter(), "total_tokens", 1)
+
+    async def wait_for_queued_request():
+        while not database._request_limiter.get().statistics().tasks_waiting:
+            await asyncio.sleep(0.01)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        request = asyncio.create_task(client.get("/healthcheck/readiness"))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            queued = asyncio.create_task(client.get("/healthcheck/readiness"))
+            try:
+                await asyncio.wait_for(wait_for_queued_request(), timeout=5)
+            finally:
+                queued.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(queued, timeout=5)
+            request.cancel()
+            done, _ = await asyncio.wait([request], timeout=0.1)
+            assert not done, "request cancelled before synchronizing with its worker"
+            assert not closed.is_set()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(request, timeout=5)
+        await asyncio.wait_for(closed.wait(), timeout=5)
+    assert closed_during_execute == [False]
 
 
 @pytest.mark.asyncio
