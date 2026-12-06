@@ -11,7 +11,7 @@ from sqlalchemy import delete, update
 from app.database import get_db
 from app.main import app
 from app.models import StringEntry, Translation
-from tests.helpers import make_project
+from tests.helpers import make_project, publish_strings
 
 
 @pytest.fixture()
@@ -93,6 +93,10 @@ def assert_filter_parity(client, pid, filters, expected_ids):
     assert {item["id"] for item in listed.json()["items"]} == expected_ids
     assert listed.json()["total"] == len(expected_ids)
 
+    selected = client.post(f"/api/projects/{pid}/strings/selection", json={"filter": filters})
+    assert selected.status_code == 200, selected.text
+    assert {item["id"] for item in selected.json()} == expected_ids
+
     preview = client.post(
         f"/api/projects/{pid}/strings/publish-preview",
         json={"filter": filters},
@@ -122,6 +126,49 @@ def assert_filter_parity(client, pid, filters, expected_ids):
         for item in after
         if any(tag["id"] == tag_id for tag in item["tags"])
     } == expected_ids
+
+
+def test_string_selection_spans_pages_and_preserves_explicit_ids(client, filter_catalog):
+    project, _, _, entries = filter_catalog
+    project_id = project["id"]
+    strings = f"/api/projects/{project_id}/strings"
+    public_id = entries["boundary"]["id"]
+    deleted_id = entries["empty"]["id"]
+    publish_strings(client, project_id, [public_id])
+    edited = client.put(f"{strings}/{public_id}/translations/en", json={"value": "Edited"})
+    assert edited.status_code == 200, edited.text
+    assert client.delete(f"{strings}/{deleted_id}").status_code == 204
+
+    page = client.get(strings, params={"page_size": 1}).json()
+    selected = client.post(f"{strings}/selection", json={"filter": {}})
+    assert selected.status_code == 200, selected.text
+    by_id = {item["id"]: item for item in selected.json()}
+    assert len(page["items"]) == 1
+    assert len(by_id) == page["total"] == len(entries) - 1
+    assert deleted_id not in by_id
+    assert by_id[public_id] == {
+        "id": public_id,
+        "status": "public",
+        "deleted": False,
+        "pending_delete": False,
+        "released": True,
+        "has_unpublished_changes": True,
+    }
+
+    other = make_project(client, "Other selection project")
+    foreign = client.post(
+        f"/api/projects/{other['id']}/strings", json={"key": "foreign", "source_text": "Foreign"}
+    )
+    assert foreign.status_code == 201, foreign.text
+    assert client.delete(f"{strings}/{public_id}").status_code == 204
+    explicit = client.post(
+        f"{strings}/selection", json={"string_ids": [public_id, deleted_id, foreign.json()["id"]]}
+    )
+    assert explicit.status_code == 200, explicit.text
+    by_id = {item["id"]: item for item in explicit.json()}
+    assert set(by_id) == {public_id, deleted_id}
+    assert by_id[public_id]["pending_delete"] is True
+    assert by_id[deleted_id]["deleted"] is True
 
 
 @pytest.mark.parametrize(

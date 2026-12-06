@@ -209,7 +209,7 @@ it('fills the editor and hides the AI QA badge while a cell uses a match', () =>
 
 it('bulk uses exact matches on the current page, excludes them from AI, and undoes only those cells', () => {
   const { onTranslate, onApply } = memoryReview()
-  const useExact = screen.getByRole('button', { name: 'Use 1 exact match' })
+  const useExact = screen.getByRole('button', { name: 'Use 1 exact match on this page' })
   fireEvent.click(useExact)
   const unmatched = screen.getByRole('group', { name: 'Translations for unmatched' })
   fireEvent.change(within(unmatched).getByLabelText('en'), { target: { value: 'Manual text' } })
@@ -223,7 +223,7 @@ it('bulk uses exact matches on the current page, excludes them from AI, and undo
 
 it('restores AI text and selection with Undo and the Use match toggle', () => {
   memoryReview()
-  fireEvent.click(screen.getByRole('button', { name: 'Use 1 exact match' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Use 1 exact match on this page' }))
   fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
   const greeting = screen.getByRole('group', { name: 'Translations for greeting' })
   expect((within(greeting).getByLabelText('en') as HTMLTextAreaElement).value).toBe('Hello')
@@ -354,7 +354,7 @@ it('blocks paging while generated translations differ from the loaded page', asy
 
 it('blocks next and previous while this page has unapplied work', async () => {
   const blocked = pagedReview()
-  fireEvent.click(screen.getByRole('button', { name: 'Use 1 exact match' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Use 1 exact match on this page' }))
   const next = screen.getByRole('button', { name: 'Next page' })
   expect((screen.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(true)
   expect(next.getAttribute('aria-disabled')).toBe('true')

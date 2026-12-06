@@ -1,18 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { StringEntry } from '@/lib/api/types'
+import type { StringSelectionEntry } from '@/lib/api/types'
 import { batchActionSelection, batchSkippedMessage } from './batch-selection'
 
-function entry(id: string, overrides: Partial<StringEntry> = {}): StringEntry {
+function entry(id: string, overrides: Partial<StringSelectionEntry> = {}): StringSelectionEntry {
   return {
-    id, key: id, source_text: 'Source', description: null,
-    status: 'public', pending_delete: false, deleted_at: null,
-    has_unpublished_changes: false, published_at: '2026-01-01T00:00:00Z',
-    published_key: id, published_source_text: 'Source',
-    published_module_id: null, published_module_slug: null,
-    module_id: null, module_slug: null, tags: [], translations: [],
-    created_at: null, created_by_type: null, created_by_label: null,
-    updated_at: null, updated_by_type: null, updated_by_label: null,
-    ...overrides,
+    id, status: 'public', deleted: false, pending_delete: false,
+    released: true, has_unpublished_changes: false, ...overrides,
   }
 }
 
@@ -20,12 +13,11 @@ describe('batchActionSelection', () => {
   it('keeps pending removals and tombstones separate in a mixed selection', () => {
     const actions = batchActionSelection([
       entry('live'),
-      entry('draft', { status: 'draft', published_key: null, published_at: null }),
-      entry('edited', { source_text: 'Changed', has_unpublished_changes: true }),
+      entry('draft', { status: 'draft', released: false }),
+      entry('edited', { has_unpublished_changes: true }),
       entry('pending', { pending_delete: true, has_unpublished_changes: true }),
-      entry('deleted', { deleted_at: '2026-02-01T00:00:00Z' }),
-      entry('deleted-draft', { status: 'draft', published_key: null,
-        published_at: null, deleted_at: '2026-02-01T00:00:00Z' }),
+      entry('deleted', { deleted: true }),
+      entry('deleted-draft', { status: 'draft', released: false, deleted: true }),
     ])
     expect(actions.discard_delete).toEqual(['pending'])
     expect(actions.restore).toEqual(['deleted', 'deleted-draft'])
@@ -40,7 +32,7 @@ describe('batchActionSelection', () => {
 
   it('offers no live lifecycle actions for deleted strings, even with pending flags', () => {
     const actions = batchActionSelection([
-      entry('deleted', { deleted_at: '2026-02-01T00:00:00Z', pending_delete: true,
+      entry('deleted', { deleted: true, pending_delete: true,
         has_unpublished_changes: true }),
     ])
     expect(actions.discard_delete).toEqual([])

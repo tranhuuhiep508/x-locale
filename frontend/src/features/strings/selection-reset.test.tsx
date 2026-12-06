@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import type { RowSelectionState } from '@tanstack/react-table'
 import { StringsFilters } from '@/features/strings/StringsFilters'
@@ -13,7 +13,8 @@ const BATCH = '11111111-1111-4111-8111-111111111111'
 
 function Probe({ search }: { search: SelectionResetSearch }) {
   const [selection, setSelection] = useState<RowSelectionState>({})
-  useClearStringSelection(search, setSelection)
+  const clearSelection = useCallback(() => setSelection({}), [])
+  useClearStringSelection(search, clearSelection)
   const selected = Object.keys(selection)
     .filter((id) => selection[id])
     .sort()
@@ -34,7 +35,8 @@ function Probe({ search }: { search: SelectionResetSearch }) {
 function BatchCatalogProbe({ initial }: { initial: StringsSearch }) {
   const [search, setSearch] = useState(initial)
   const [selection, setSelection] = useState<RowSelectionState>({})
-  useClearStringSelection(search, setSelection)
+  const clearSelection = useCallback(() => setSelection({}), [])
+  useClearStringSelection(search, clearSelection)
   const selected = Object.keys(selection)
     .filter((id) => selection[id])
     .sort()

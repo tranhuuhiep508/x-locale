@@ -473,6 +473,20 @@ class BatchFilter(BaseModel):
     until: UtcDateTime | None = None
 
 
+class StringSelectionRequest(BaseModel):
+    string_ids: list[UUID] | None = None
+    filter: BatchFilter | None = None
+
+
+class StringSelectionEntry(BaseModel):
+    id: UUID
+    status: TranslationStatus
+    deleted: bool
+    pending_delete: bool
+    released: bool
+    has_unpublished_changes: bool
+
+
 class BatchRequest(BaseModel):
     action: Literal[
         "publish",

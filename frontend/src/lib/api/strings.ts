@@ -19,6 +19,8 @@ import type {
   StringCreate,
   StringEntry,
   StringListResponse,
+  StringSelectionEntry,
+  StringSelectionRequest,
   StringUpdate,
   TranslateApplyRequest,
   TranslateApplyResult,
@@ -114,6 +116,8 @@ export const stringsApi = {
     api.post<TranslationMemoryResult>(`/projects/${projectId}/translate/memory`, body),
   list: (projectId: string, params: StringListParams) =>
     api.get<StringListResponse>(`/projects/${projectId}/strings`, params),
+  selection: (projectId: string, body: StringSelectionRequest, signal?: AbortSignal) =>
+    api.post<StringSelectionEntry[]>(`/projects/${projectId}/strings/selection`, body, undefined, undefined, signal),
   get: (projectId: string, id: string) =>
     api.get<StringEntry>(`/projects/${projectId}/strings/${id}`),
   create: (projectId: string, body: StringCreate) =>

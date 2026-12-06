@@ -59,6 +59,10 @@ export type StringTableMeta = {
   onPublishPreview: (entry: StringEntry, opener?: HTMLElement | null) => void
   catalogSort: CatalogSortSearch
   onCatalogSortToggle: (columnId: CatalogSortField) => void
+  selectionChecked?: boolean | 'indeterminate'
+  selectionDisabled?: boolean
+  selectingAll?: boolean
+  onToggleAllSelection?: (checked: boolean) => void
 }
 
 function CatalogSortableHeader({
@@ -463,20 +467,24 @@ export function getStringColumns(targetLocales: string[]): ColumnDef<StringEntry
         headerClassName: 'w-10 min-w-10 max-w-10',
         className: 'align-middle w-10 min-w-10 max-w-10',
       },
-      header: ({ table }) => (
-        <Checkbox
-          checked={
-            table.getIsAllPageRowsSelected() ||
-            (table.getIsSomePageRowsSelected() && 'indeterminate')
-          }
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label="Select all"
-        />
-      ),
-      cell: ({ row }) => (
+      header: ({ table }) => {
+        const meta = metaOf(table)
+        return (
+          <Checkbox
+            checked={meta.selectionChecked}
+            disabled={meta.selectionDisabled}
+            aria-busy={meta.selectingAll}
+            onCheckedChange={(value) => meta.onToggleAllSelection?.(value === true)}
+            aria-label="Select all matching strings"
+            title="Select all matching strings across pages"
+          />
+        )
+      },
+      cell: ({ row, table }) => (
         <div onClick={(event) => event.stopPropagation()}>
           <Checkbox
             checked={row.getIsSelected()}
+            disabled={metaOf(table).selectionDisabled}
             onCheckedChange={(value) => row.toggleSelected(!!value)}
             aria-label="Select row"
           />

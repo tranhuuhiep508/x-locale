@@ -41,6 +41,8 @@ from app.schemas import (
     StringExpected,
     StringListOut,
     StringOut,
+    StringSelectionEntry,
+    StringSelectionRequest,
     StringUpdate,
     TagOut,
     TranslationOut,
@@ -882,6 +884,35 @@ def resolve_string_ids(
         return []
     q = filtered_string_query(db, project, filt, eager=False)
     return [row.id for row in q.with_entities(StringEntry.id).all()]
+
+
+def string_selection(
+    db: Session, project: Project, payload: StringSelectionRequest
+) -> list[StringSelectionEntry]:
+    """Read matching IDs and action eligibility in one query without loading catalog rows."""
+    if payload.string_ids is not None:
+        if not payload.string_ids:
+            return []
+        query = db.query(StringEntry).filter(
+            StringEntry.project_id == project.id,
+            _uuid_any(StringEntry.id, payload.string_ids, "selection_ids"),
+        )
+    elif payload.filter is not None:
+        query = filtered_string_query(db, project, payload.filter, eager=False)
+    else:
+        return []
+
+    rows = query.with_entities(
+        StringEntry.id,
+        StringEntry.status,
+        StringEntry.deleted_at.isnot(None).label("deleted"),
+        StringEntry.pending_delete,
+        or_(StringEntry.published_key.isnot(None), StringEntry.published_at.isnot(None)).label(
+            "released"
+        ),
+        unpublished_changes_clause().is_(True).label("has_unpublished_changes"),
+    ).order_by(StringEntry.id).all()
+    return [StringSelectionEntry(**row._mapping) for row in rows]
 
 
 def validate_locales(project: Project, translations: Collection[str] | None) -> None:

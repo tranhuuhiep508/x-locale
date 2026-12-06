@@ -606,7 +606,7 @@ export function TranslateReviewDialog({
                 {unusedExact.length > 0 ? (
                   <Button type="button" variant="outline" size="xs" disabled={busy} onClick={useExactMatches}>
                     <CheckCheck data-icon="inline-start" />
-                    {`Use ${unusedExact.length} exact ${unusedExact.length === 1 ? 'match' : 'matches'}`}
+                    {`Use ${unusedExact.length} exact ${unusedExact.length === 1 ? 'match' : 'matches'}${canPage ? ' on this page' : ''}`}
                   </Button>
                 ) : null}
                 {memoryUndo ? (

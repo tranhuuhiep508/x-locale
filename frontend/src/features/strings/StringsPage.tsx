@@ -250,6 +250,21 @@ export function StringsPage() {
   const toast = useToast()
 
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
+  const [selectionSnapshot, setSelectionSnapshot] = useState<string[] | null>(null)
+  const [selectingAll, setSelectingAll] = useState(false)
+  const selectAllRequest = useRef<AbortController | null>(null)
+  const clearSelection = useCallback(() => {
+    selectAllRequest.current?.abort()
+    selectAllRequest.current = null
+    setSelectingAll(false)
+    setSelectionSnapshot(null)
+    setRowSelection({})
+  }, [])
+  useClearStringSelection(search, clearSelection)
+  useEffect(() => {
+    clearSelection()
+    return () => selectAllRequest.current?.abort()
+  }, [projectId, clearSelection])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
     created_at: false,
     created_by_label: false,
@@ -492,7 +507,7 @@ export function StringsPage() {
     mutationFn: ({ request }: SelectionBatchRequest) => stringsApi.batch(projectId, request),
     onSuccess: (data, { request: req, selectedCount }) => {
       invalidateStrings()
-      setRowSelection({})
+      clearSelection()
       setShowMoveModule(false)
       setShowAddTags(false)
       setDeleteConfirm(false)
@@ -845,6 +860,46 @@ export function StringsPage() {
         : null
   const hasActiveFilters = hasActiveStringFilters(search)
   const emptyCopy = catalogEmptyCopy(Boolean(search.batch_id), hasActiveFilters)
+  const selection = useBatchSelection(projectId, rowSelection, data, selectionSnapshot)
+  const selectedList = selection.ids
+  const selectedCount = selectedList.length
+  const actionIds = selection.actions
+  const selectionChecked = selectedCount > 0 && selectedCount === total &&
+    data.every((entry) => rowSelection[entry.id])
+  const selectionDisabled = selectingAll || batchMut.isPending || stringsResult.isPlaceholderData
+
+  const toggleAllSelection = useCallback(async (checked: boolean) => {
+    if (!checked) {
+      clearSelection()
+      return
+    }
+    if (selectionDisabled || selectAllRequest.current || data.length === 0) return
+    if (search.saved_string) {
+      setSelectionSnapshot(null)
+      setRowSelection(Object.fromEntries(data.map(({ id }) => [id, true])))
+      return
+    }
+
+    const controller = new AbortController()
+    const { signal } = controller
+    selectAllRequest.current = controller
+    setSelectingAll(true)
+    try {
+      const entries = await stringsApi.selection(projectId, { filter: searchToBatchFilter(search) }, signal)
+      if (signal.aborted) return
+      const ids = entries.map(({ id }) => id).sort()
+      qc.setQueryData(queryKeys.projects.strings.selection(projectId, ids), entries)
+      setSelectionSnapshot(ids.length ? ids : null)
+      setRowSelection(Object.fromEntries(ids.map((id) => [id, true])))
+    } catch {
+      if (!signal.aborted) toast.error('Could not select all matching strings. Try again.')
+    } finally {
+      if (selectAllRequest.current === controller) {
+        selectAllRequest.current = null
+        setSelectingAll(false)
+      }
+    }
+  }, [clearSelection, data, projectId, qc, search, selectionDisabled, toast])
 
   const columns = useMemo(() => getStringColumns(locales), [locales])
   const pagination = useMemo<PaginationState>(
@@ -861,6 +916,10 @@ export function StringsPage() {
         requestPublishPreview({ string_ids: [entry.id] }, opener ?? null),
       catalogSort: catalogSortSearch,
       onCatalogSortToggle: handleCatalogSortToggle,
+      selectionChecked: selectionChecked || (selectedCount > 0 && 'indeterminate' as const),
+      selectionDisabled,
+      selectingAll,
+      onToggleAllSelection: toggleAllSelection,
     }),
     [
       projectId,
@@ -869,6 +928,11 @@ export function StringsPage() {
       invalidateStrings,
       catalogSortSearch,
       handleCatalogSortToggle,
+      selectedCount,
+      selectionChecked,
+      selectionDisabled,
+      selectingAll,
+      toggleAllSelection,
     ],
   )
 
@@ -894,7 +958,11 @@ export function StringsPage() {
     state: { pagination, rowSelection, columnVisibility, sorting },
     initialState: { columnPinning: STRING_COLUMN_PINNING },
     enableColumnPinning: true,
-    onRowSelectionChange: setRowSelection,
+    onRowSelectionChange: (updater) => {
+      const next = typeof updater === 'function' ? updater(rowSelection) : updater
+      if (Object.keys(next).length === 0) setSelectionSnapshot(null)
+      setRowSelection(next)
+    },
     onColumnVisibilityChange: setColumnVisibility,
     onPaginationChange: (updater) => {
       const next = typeof updater === 'function' ? updater(pagination) : updater
@@ -921,14 +989,8 @@ export function StringsPage() {
     meta: tableMeta,
   })
 
-  const selection = useBatchSelection(projectId, rowSelection, data)
-  const selectedList = selection.ids
-  const selectedCount = selectedList.length
-  const selectedEntries = selection.entries
-  const actionIds = selection.actions
-
   function runSelectedAction(action: BatchAction, payload?: Record<string, unknown>) {
-    if (!selection.ready || batchMut.isPending || actionIds[action].length === 0) return
+    if (!selection.ready || selectingAll || batchMut.isPending || actionIds[action].length === 0) return
     batchMut.mutate({
       request: { action, string_ids: actionIds[action], payload },
       selectedCount,
@@ -936,7 +998,7 @@ export function StringsPage() {
   }
 
   useEffect(() => {
-    if (selectedCount === 0) return
+    if (selectedCount === 0 && !selectingAll) return
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return
       if (event.defaultPrevented) return
@@ -950,13 +1012,11 @@ export function StringsPage() {
         deleteConfirm ||
         unpublishConfirm
       ) return
-      setRowSelection({})
+      clearSelection()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedCount, dialogOpen, reviewOpen, publishOpen, showMoveModule, showAddTags, deleteConfirm, unpublishConfirm])
-
-  useClearStringSelection(search, setRowSelection)
+  }, [selectedCount, selectingAll, clearSelection, dialogOpen, reviewOpen, publishOpen, showMoveModule, showAddTags, deleteConfirm, unpublishConfirm])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -981,8 +1041,8 @@ export function StringsPage() {
   }, [])
 
   const unpublishCopy = unpublishConfirmCopy(actionIds.unpublish.length, selectedCount)
-  const selectedReleased = selectedEntries.some(
-    (entry) => actionIds.delete.includes(entry.id) && (entry.status === 'public' || entry.published_at),
+  const selectedReleased = selection.entries.some(
+    (entry) => !entry.deleted && !entry.pending_delete && (entry.status === 'public' || entry.released),
   )
   const publishPreview = useMemo(
     () => (publishEntries ? buildPublishPreview(publishEntries) : null),
@@ -990,6 +1050,7 @@ export function StringsPage() {
   )
 
   function openReviewPublishPreview(opener?: HTMLElement | null) {
+    if (selectingAll) return
     if (selectedCount > 0) {
       requestPublishPreview({ string_ids: selectedList }, opener ?? null)
       return
@@ -1326,7 +1387,7 @@ export function StringsPage() {
           />
         )}
 
-        {selectedCount > 0 && data.length > 0 ? (
+        {selectedCount > 0 ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3 sm:px-6">
             <div className="pointer-events-auto max-w-full">
               <BatchActionBar
@@ -1334,7 +1395,7 @@ export function StringsPage() {
                 visible={selectedCount > 0}
                 pending={batchMut.isPending}
                 actions={actionIds}
-                checking={selection.checking}
+                checking={selectingAll || selection.checking}
                 selectionError={selection.error}
                 onRetry={() => { void selection.retry() }}
                 modules={modules}
@@ -1348,7 +1409,7 @@ export function StringsPage() {
                 onDiscardDelete={() => runSelectedAction('discard_delete')}
                 onRestore={() => runSelectedAction('restore')}
                 onRestoreLastEdit={() => setRestoreLastConfirm(true)}
-                onClear={() => setRowSelection({})}
+                onClear={clearSelection}
               />
             </div>
           </div>

@@ -309,6 +309,17 @@ export interface BatchRequest {
   fingerprint?: string
 }
 
+export type StringSelectionRequest = Pick<BatchRequest, 'string_ids' | 'filter'>
+
+export interface StringSelectionEntry {
+  id: string
+  status: TranslationStatus
+  deleted: boolean
+  pending_delete: boolean
+  released: boolean
+  has_unpublished_changes: boolean
+}
+
 export interface BatchResult {
   affected: number
   batch_id: string

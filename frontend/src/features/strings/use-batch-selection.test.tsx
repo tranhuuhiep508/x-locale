@@ -3,12 +3,13 @@ import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { stringsApi } from '@/lib/api/strings'
-import type { StringEntry } from '@/lib/api/types'
+import type { StringEntry, StringSelectionEntry } from '@/lib/api/types'
 import { queryKeys } from '@/lib/query-keys'
+import { toStringSelectionEntry } from './batch-selection'
 import { useBatchSelection } from './use-batch-selection'
 
 vi.mock('@/lib/api/strings', () => ({
-  stringsApi: { publishPreview: vi.fn() },
+  stringsApi: { selection: vi.fn() },
 }))
 
 function entry(id: string, overrides: Partial<StringEntry> = {}): StringEntry {
@@ -43,15 +44,15 @@ describe('useBatchSelection', () => {
     ]), { wrapper })
     expect(result.current.ready).toBe(true)
     expect(result.current.actions.discard_delete).toEqual(['pending'])
-    expect(stringsApi.publishPreview).not.toHaveBeenCalled()
+    expect(stringsApi.selection).not.toHaveBeenCalled()
   })
 
   it('loads the full selection after pagination, keeps actions blocked while loading, and updates after invalidation', async () => {
     const { client, wrapper } = setup()
     const pending = entry('pending', { pending_delete: true })
     const deleted = entry('deleted', { deleted_at: '2026-02-01T00:00:00Z' })
-    let resolve!: (value: { items: StringEntry[]; fingerprint: string }) => void
-    vi.mocked(stringsApi.publishPreview).mockImplementationOnce(() =>
+    let resolve!: (value: StringSelectionEntry[]) => void
+    vi.mocked(stringsApi.selection).mockImplementationOnce(() =>
       new Promise((done) => { resolve = done }),
     )
     const { result, rerender } = renderHook(({ rows }) =>
@@ -63,29 +64,29 @@ describe('useBatchSelection', () => {
     expect(result.current.ready).toBe(false)
     expect(result.current.checking).toBe(true)
     await waitFor(() =>
-      expect(stringsApi.publishPreview).toHaveBeenCalledWith(
+      expect(stringsApi.selection).toHaveBeenCalledWith(
         'p1',
-        { string_ids: ['deleted', 'pending'], page: 1, page_size: 200 },
+        { string_ids: ['deleted', 'pending'] },
         expect.any(AbortSignal),
       ),
     )
-    resolve({ items: [deleted, pending], fingerprint: 'fp' })
+    resolve([deleted, pending].map(toStringSelectionEntry))
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.actions.discard_delete).toEqual(['pending'])
     expect(result.current.actions.restore).toEqual(['deleted'])
 
-    vi.mocked(stringsApi.publishPreview).mockResolvedValue({
-      items: [deleted, { ...pending, pending_delete: false }], fingerprint: 'fp2',
-    })
+    vi.mocked(stringsApi.selection).mockResolvedValue(
+      [deleted, { ...pending, pending_delete: false }].map(toStringSelectionEntry),
+    )
     await client.invalidateQueries({ queryKey: queryKeys.projects.strings.all('p1') })
     await waitFor(() => expect(result.current.actions.discard_delete).toEqual([]))
   })
 
   it('does not use the previous selection while a new set is loading', async () => {
     const { wrapper } = setup()
-    vi.mocked(stringsApi.publishPreview).mockResolvedValueOnce({
-      items: [entry('pending', { pending_delete: true })], fingerprint: 'fp',
-    }).mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(stringsApi.selection).mockResolvedValueOnce([
+      toStringSelectionEntry(entry('pending', { pending_delete: true })),
+    ]).mockImplementationOnce(() => new Promise(() => {}))
     const { result, rerender } = renderHook(({ selected }) =>
       useBatchSelection('p1', selected, []),
       { wrapper, initialProps: { selected: { pending: true } as Record<string, boolean> } },
@@ -99,8 +100,8 @@ describe('useBatchSelection', () => {
 
   it('blocks actions on an off-page read error and supports retry', async () => {
     const { wrapper } = setup()
-    vi.mocked(stringsApi.publishPreview).mockRejectedValueOnce(new Error('Offline'))
-      .mockResolvedValueOnce({ items: [entry('live')], fingerprint: 'fp' })
+    vi.mocked(stringsApi.selection).mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce([toStringSelectionEntry(entry('live'))])
     const { result } = renderHook(() => useBatchSelection('p1', { live: true }, []), { wrapper })
     await waitFor(() => expect(result.current.error).toBe(true))
     expect(result.current.ready).toBe(false)
@@ -109,97 +110,38 @@ describe('useBatchSelection', () => {
     expect(result.current.error).toBe(false)
   })
 
-  it('chunks large off-page selections into 200-ID requests and deduplicates entries', async () => {
+  it('loads more than one catalog page in a single selection request', async () => {
     const { wrapper } = setup()
-    const selected: Record<string, boolean> = {}
-    const allIds: string[] = []
-    for (let i = 0; i < 201; i += 1) {
-      const id = `id-${String(i).padStart(3, '0')}`
-      selected[id] = true
-      allIds.push(id)
-    }
-    vi.mocked(stringsApi.publishPreview)
-      .mockResolvedValueOnce({
-        items: allIds.slice(0, 200).map((id, idx) => entry(id, idx === 0 ? { pending_delete: true } : {})),
-        fingerprint: 'fp1',
-        total: 200,
-        page: 1,
-        page_size: 200,
-      })
-      .mockResolvedValueOnce({
-        items: [entry(allIds[200], { deleted_at: '2026-02-01T00:00:00Z' })],
-        fingerprint: 'fp2',
-        total: 1,
-        page: 1,
-        page_size: 200,
-      })
+    const ids = Array.from({ length: 201 }, (_, index) => `id-${String(index).padStart(3, '0')}`)
+    const selected = Object.fromEntries(ids.map((id) => [id, true]))
+    vi.mocked(stringsApi.selection).mockResolvedValueOnce(ids.map((id) => toStringSelectionEntry(entry(id))))
     const { result } = renderHook(() => useBatchSelection('p1', selected, []), { wrapper })
     await waitFor(() => expect(result.current.ready).toBe(true))
-    expect(stringsApi.publishPreview).toHaveBeenCalledTimes(2)
-    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(
-      1,
-      'p1',
-      { string_ids: allIds.slice(0, 200), page: 1, page_size: 200 },
-      expect.any(AbortSignal),
-    )
-    expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(
-      2,
-      'p1',
-      { string_ids: allIds.slice(200, 201), page: 1, page_size: 200 },
-      expect.any(AbortSignal),
+    expect(stringsApi.selection).toHaveBeenCalledTimes(1)
+    expect(stringsApi.selection).toHaveBeenCalledWith(
+      'p1', { string_ids: ids }, expect.any(AbortSignal),
     )
     expect(result.current.entries).toHaveLength(201)
-    expect(result.current.actions.discard_delete).toEqual(['id-000'])
-    expect(result.current.actions.restore).toEqual(['id-200'])
   })
 
-  it('forwards AbortSignal and does not commit truncated chunks when aborted mid-hydration', async () => {
+  it('forwards AbortSignal and discards results after the selection is cleared', async () => {
     const { client, wrapper } = setup()
-    const selected: Record<string, boolean> = {}
-    const allIds: string[] = []
-    for (let i = 0; i < 201; i += 1) {
-      const id = `id-${String(i).padStart(3, '0')}`
-      selected[id] = true
-      allIds.push(id)
-    }
     let receivedSignal: AbortSignal | undefined
-    let resolveChunk1!: (value: {
-      items: StringEntry[]
-      fingerprint: string
-      total: number
-      page: number
-      page_size: number
-    }) => void
-    vi.mocked(stringsApi.publishPreview).mockImplementationOnce((_project, _body, signal) => {
+    let resolve!: (value: StringSelectionEntry[]) => void
+    vi.mocked(stringsApi.selection).mockImplementationOnce((_project, _body, signal) => {
       receivedSignal = signal
-      return new Promise((done) => {
-        resolveChunk1 = done
-      })
+      return new Promise((done) => { resolve = done })
     })
     const { rerender } = renderHook(
       ({ sel }) => useBatchSelection('p1', sel, []),
-      { wrapper, initialProps: { sel: selected as Record<string, boolean> } },
+      { wrapper, initialProps: { sel: { live: true } as Record<string, boolean> } },
     )
-    await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1))
-    expect(receivedSignal).toBeDefined()
+    await waitFor(() => expect(stringsApi.selection).toHaveBeenCalledTimes(1))
     expect(receivedSignal?.aborted).toBe(false)
-    const cancelPromise = client.cancelQueries({
-      queryKey: queryKeys.projects.strings.selection('p1', allIds),
-    })
     rerender({ sel: {} })
-    await cancelPromise
     expect(receivedSignal?.aborted).toBe(true)
-    resolveChunk1({
-      items: allIds.slice(0, 200).map((id) => entry(id)),
-      fingerprint: 'fp1',
-      total: 200,
-      page: 1,
-      page_size: 200,
-    })
+    resolve([toStringSelectionEntry(entry('live'))])
     await Promise.resolve()
-    expect(stringsApi.publishPreview).toHaveBeenCalledTimes(1)
-    expect(
-      client.getQueryData(queryKeys.projects.strings.selection('p1', allIds)),
-    ).toBeUndefined()
+    expect(client.getQueryData(queryKeys.projects.strings.selection('p1', ['live']))).toBeUndefined()
   })
 })

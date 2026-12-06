@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import type { RowSelectionState } from '@tanstack/react-table'
 import type { StringsSearch } from '@/lib/schemas'
 
 /** Catalog filters that replace the visible row set. Page size and page do not. */
@@ -35,10 +34,10 @@ export type SelectionResetSearch = Pick<
  */
 export function useClearStringSelection(
   search: SelectionResetSearch,
-  setRowSelection: (selection: RowSelectionState) => void,
+  clearSelection: () => void,
 ) {
   useEffect(() => {
-    setRowSelection({})
+    clearSelection()
   }, [
     search.has_unpublished_changes,
     search.status,
@@ -61,6 +60,6 @@ export function useClearStringSelection(
     search.until,
     search.batch_id,
     search.batch_kind,
-    setRowSelection,
+    clearSelection,
   ])
 }

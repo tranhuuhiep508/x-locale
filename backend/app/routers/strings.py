@@ -22,6 +22,8 @@ from app.schemas import (
     StringCreate,
     StringListOut,
     StringOut,
+    StringSelectionEntry,
+    StringSelectionRequest,
     StringUpdate,
     TranslationUpdate,
     UpdatedWithinDays,
@@ -93,6 +95,13 @@ def create_string(
     db: DbSession,
 ) -> StringOut:
     return strings_service.create_string(db, project, payload)
+
+
+@router.post("/strings/selection")
+def string_selection(
+    payload: StringSelectionRequest, project: ProjectAccess, db: DbSession
+) -> list[StringSelectionEntry]:
+    return strings_service.string_selection(db, project, payload)
 
 
 @router.post("/strings/editor-preview")

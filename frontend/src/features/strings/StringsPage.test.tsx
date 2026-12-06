@@ -9,6 +9,7 @@ import { stringsApi } from '@/lib/api/strings'
 import type { Project, StringEntry } from '@/lib/api/types'
 import type { StringsSearch } from '@/lib/schemas'
 import { stringsQuery } from '@/lib/queries'
+import { toStringSelectionEntry } from './batch-selection'
 import { StringsPage } from './StringsPage'
 
 const navigate = vi.hoisted(() => vi.fn())
@@ -49,7 +50,7 @@ vi.mock('@/lib/api/projects', () => ({
 vi.mock('@/lib/api/strings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/strings')>()),
   stringsApi: {
-    list: vi.fn(), get: vi.fn(), editorSave: vi.fn(), editorPreview: vi.fn(), translateMemory: vi.fn(), translateQa: vi.fn(),
+    list: vi.fn(), selection: vi.fn(), get: vi.fn(), editorSave: vi.fn(), editorPreview: vi.fn(), translateMemory: vi.fn(), translateQa: vi.fn(),
     publishPreview: vi.fn(), batch: vi.fn(), pasteReview: vi.fn(), pasteSave: vi.fn(),
   },
 }))
@@ -292,6 +293,67 @@ describe('StringsPage revamp', () => {
     await waitFor(() => {
       expect(screen.getByText('1–2 of 2')).toBeTruthy()
     })
+  })
+
+  it('selects the full filtered catalog and sends only the remaining selection to a batch action', async () => {
+    const lastRow = { ...rows[1], id: 's3', key: 'auth.settings.title' }
+    const matching = [...rows, ...Array.from({ length: 8 }, (_, index) => ({
+      ...rows[1], id: `off-page-${index}`, key: `auth.other.${index}`,
+    })), lastRow]
+    useSearch.mockReturnValue({ q: 'auth', page: 1, page_size: 10 })
+    vi.mocked(stringsApi.list).mockImplementation(async (_project, { page = 1, page_size = 10 }) => ({
+      items: matching.slice((page - 1) * page_size, page * page_size),
+      total: matching.length,
+      page,
+      page_size,
+    }))
+    vi.mocked(stringsApi.selection).mockResolvedValue(matching.map(toStringSelectionEntry))
+    vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 10, batch_id: 'deleted-batch' })
+    const view = renderPage()
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select all matching strings' }))
+    const toolbar = await screen.findByRole('toolbar', { name: 'Batch actions' })
+    expect(within(toolbar).getByRole('button', { name: 'Delete' }).getAttribute('aria-description')).toContain('11 of 11')
+    expect(stringsApi.selection).toHaveBeenCalledWith('demo-app', { filter: { q: 'auth' } }, expect.any(AbortSignal))
+
+    useSearch.mockReturnValue({ q: 'auth', page: 2, page_size: 10, sort: 'key', order: 'desc' })
+    view.rerender(<StringsPage />)
+    await screen.findByRole('button', { name: 'Copy key auth.settings.title' })
+    const row = screen.getByRole('checkbox', { name: 'Select row' })
+    expect(row.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(row)
+    expect(screen.getByRole('checkbox', { name: 'Select all matching strings' }).getAttribute('aria-checked')).toBe('mixed')
+
+    useSearch.mockReturnValue({ q: 'auth', page: 1, page_size: 20 })
+    view.rerender(<StringsPage />)
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: 'Select row', checked: true })).toHaveLength(10))
+    expect(stringsApi.selection).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(toolbar).getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete 10 strings?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(stringsApi.batch).toHaveBeenCalledWith('demo-app', {
+      action: 'delete',
+      string_ids: matching.filter(({ id }) => id !== 's3').map(({ id }) => id),
+    }))
+  })
+
+  it('cancels Select all when the catalog filter changes before the response', async () => {
+    useSearch.mockReturnValue({ page: 1, page_size: 10 })
+    vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 11, page: 1, page_size: 10 })
+    let resolveSelection!: (entries: ReturnType<typeof toStringSelectionEntry>[]) => void
+    vi.mocked(stringsApi.selection).mockImplementationOnce(() => new Promise((resolve) => { resolveSelection = resolve }))
+    const view = renderPage()
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select all matching strings' }))
+    const signal = vi.mocked(stringsApi.selection).mock.calls[0][2]
+    expect(signal?.aborted).toBe(false)
+
+    useSearch.mockReturnValue({ q: 'settings', page: 1, page_size: 10 })
+    view.rerender(<StringsPage />)
+    expect(signal?.aborted).toBe(true)
+    await act(async () => resolveSelection(rows.map(toStringSelectionEntry)))
+    expect(screen.queryByRole('toolbar', { name: 'Batch actions' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'Select all matching strings' }).getAttribute('aria-checked')).toBe('false')
   })
 
   it('offers Clear filters on a filtered empty state', async () => {
