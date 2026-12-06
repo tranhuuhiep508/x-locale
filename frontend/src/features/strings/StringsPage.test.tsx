@@ -295,15 +295,16 @@ describe('StringsPage revamp', () => {
     })
   })
 
-  it('selects the full filtered catalog and sends only the remaining selection to a batch action', async () => {
+  it('keeps the selected IDs across pages and excludes deselected and newly added strings from a batch', async () => {
     const lastRow = { ...rows[1], id: 's3', key: 'auth.settings.title' }
     const matching = [...rows, ...Array.from({ length: 8 }, (_, index) => ({
       ...rows[1], id: `off-page-${index}`, key: `auth.other.${index}`,
     })), lastRow]
+    let catalog = matching
     useSearch.mockReturnValue({ q: 'auth', page: 1, page_size: 10 })
     vi.mocked(stringsApi.list).mockImplementation(async (_project, { page = 1, page_size = 10 }) => ({
-      items: matching.slice((page - 1) * page_size, page * page_size),
-      total: matching.length,
+      items: catalog.slice((page - 1) * page_size, page * page_size),
+      total: catalog.length,
       page,
       page_size,
     }))
@@ -324,9 +325,12 @@ describe('StringsPage revamp', () => {
     fireEvent.click(row)
     expect(screen.getByRole('checkbox', { name: 'Select all matching strings' }).getAttribute('aria-checked')).toBe('mixed')
 
+    catalog = [...matching, { ...rows[1], id: 'new-string', key: 'auth.new.title' }]
     useSearch.mockReturnValue({ q: 'auth', page: 1, page_size: 20 })
     view.rerender(<StringsPage />)
-    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: 'Select row', checked: true })).toHaveLength(10))
+    await screen.findByRole('button', { name: 'Copy key auth.new.title' })
+    expect(screen.getAllByRole('checkbox', { name: 'Select row', checked: true })).toHaveLength(10)
+    expect(screen.getAllByRole('checkbox', { name: 'Select row', checked: false })).toHaveLength(2)
     expect(stringsApi.selection).toHaveBeenCalledTimes(1)
     fireEvent.click(within(toolbar).getByRole('button', { name: 'Delete' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete 10 strings?' })
@@ -335,6 +339,27 @@ describe('StringsPage revamp', () => {
       action: 'delete',
       string_ids: matching.filter(({ id }) => id !== 's3').map(({ id }) => id),
     }))
+  })
+
+  it('keeps the previous selection after Select all fails and lets the user retry', async () => {
+    vi.mocked(stringsApi.selection)
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(rows.map(toStringSelectionEntry))
+    renderPage()
+
+    const [first, second] = await screen.findAllByRole('checkbox', { name: 'Select row' })
+    fireEvent.click(first)
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all matching strings' })
+    fireEvent.click(selectAll)
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('Could not select all matching strings. Try again.'))
+    expect(first.getAttribute('aria-checked')).toBe('true')
+    expect(second.getAttribute('aria-checked')).toBe('false')
+    expect(selectAll.getAttribute('aria-checked')).toBe('mixed')
+
+    fireEvent.click(selectAll)
+    await waitFor(() => expect(selectAll.getAttribute('aria-checked')).toBe('true'))
+    expect(second.getAttribute('aria-checked')).toBe('true')
+    expect(stringsApi.selection).toHaveBeenCalledTimes(2)
   })
 
   it('cancels Select all when the catalog filter changes before the response', async () => {
