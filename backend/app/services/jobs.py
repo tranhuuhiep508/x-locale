@@ -6,23 +6,24 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import and_, func, or_, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.auth import membership_for
 from app.config import settings
-from app.database import SessionLocal, engine, job_lock_engine
-from app.models import Job, JobStatus, Project, User
+from app.database import SessionLocal, job_lock_engine
+from app.models import ACTIVE_JOB_PREDICATE, TERMINAL_JOB_PREDICATE, Job, JobStatus, Project, User
 from app.schemas import JobAcceptedOut
 from app.services import import_lock
 from app.services.import_lock import wait_for_import_lock
@@ -62,13 +63,47 @@ def runs_async(prefer: str | None, size: int) -> bool:
 
 
 _HANDOFF_TIMEOUT_S = 5
+_HANDOFF_UNAVAILABLE = "Unable to start job. Please try again."
 RECOVERY_INTERVAL_S = 60
+_JOB_PRUNE_BATCH_SIZE = 1000
 JOB_LOCK_NAMESPACE = 0x584C4A42
 RECOVERABLE_KINDS = ("import", "excel_import", "revert")
 AI_JOB_KINDS = ("translate", "translate_proposals")
 INTERRUPTED_MESSAGE = (
     "This operation was interrupted by a server restart or lost worker. Please run it again."
 )
+_job_threads: set[threading.Thread] = set()
+_ai_job_completions: set[threading.Event] = set()
+_job_threads_lock = threading.Lock()
+_job_admission_open = True
+
+
+def _require_open_job_admission() -> None:
+    if not _job_admission_open:
+        raise HTTPException(503, "Server is shutting down. Please try again.")
+
+
+async def _ai_job_admission() -> AsyncIterator[Callable[[], None]]:
+    completion: threading.Event | None = None
+
+    def admit() -> None:
+        nonlocal completion
+        with _job_threads_lock:
+            _require_open_job_admission()
+            completion = threading.Event()
+            _ai_job_completions.add(completion)
+
+    try:
+        yield admit
+    finally:
+        if completion is not None:
+            # Request scope includes the response's background task and its cleanup.
+            with _job_threads_lock:
+                completion.set()
+                _ai_job_completions.discard(completion)
+
+
+AiJobAdmission = Annotated[Callable[[], None], Depends(_ai_job_admission, scope="request")]
 
 
 def try_job_lock(db: Connection | Session, job_id: uuid.UUID, *, session: bool = False) -> bool:
@@ -89,7 +124,7 @@ def owned_job_connection(job_id: uuid.UUID):
     try:
         acquired = try_job_lock(conn, job_id, session=True)
         if not acquired:
-            raise HTTPException(503, "Unable to start job. Please try again.")
+            raise HTTPException(503, _HANDOFF_UNAVAILABLE)
         conn.commit()  # The ORM must start its own transaction on this pinned connection.
         yield conn
     finally:
@@ -143,22 +178,62 @@ def start_job(
 
 
 def _hold_session_lock(
-    project_id: uuid.UUID, held: threading.Event, release: threading.Event
+    project_id: uuid.UUID,
+    held: threading.Event,
+    release: threading.Event,
+    ready: Future[int],
+    abort: threading.Event,
 ) -> None:
     """Hold the session lock on a connection this function keeps open.
 
     ``Session.commit`` returns the request connection to the pool, so the lock
     cannot live there: a later unlock may check out a different connection.
     """
-    conn = engine.connect()
+    if abort.is_set():
+        return
     try:
-        import_lock.acquire_import_session_lock(conn, project_id)
-        held.set()
-        release.wait()
-        import_lock.release_import_session_lock(conn, project_id)
-    finally:
-        held.set()
-        conn.close()
+        with job_lock_engine.connect() as conn:
+            try:
+                if abort.is_set():
+                    return
+                # Bound the lock wait if the request aborts just as the holder queues.
+                conn.execute(
+                    text("SELECT set_config('lock_timeout', :timeout, true)"),
+                    {"timeout": f"{max(1, int(_HANDOFF_TIMEOUT_S * 1000))}ms"},
+                )
+                pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                if abort.is_set():
+                    return
+                ready.set_result(pid)
+                import_lock.acquire_import_session_lock(conn, project_id)
+                conn.commit()  # Keep the session lock while ending the transaction.
+                held.set()
+                release.wait()
+                import_lock.release_import_session_lock(conn, project_id)
+            except Exception:
+                conn.invalidate()
+                raise
+    except Exception as exc:
+        if not ready.done():
+            ready.set_exception(exc)
+        logger.exception("Import lock handoff failed for project %s", project_id)
+
+
+def _wait_for_handoff_connection(ready: Future[int]) -> int:
+    try:
+        return ready.result(timeout=_HANDOFF_TIMEOUT_S)
+    except (TimeoutError, OperationalError) as exc:
+        raise HTTPException(503, _HANDOFF_UNAVAILABLE) from exc
+
+
+def _wait_for_lock_waiter(
+    db: Session, project_id: uuid.UUID, backend_pid: int, thread: threading.Thread
+) -> None:
+    deadline = time.monotonic() + _HANDOFF_TIMEOUT_S
+    while not import_lock.import_lock_waiting(db, project_id, backend_pid):
+        if not thread.is_alive() or time.monotonic() >= deadline:
+            raise HTTPException(503, _HANDOFF_UNAVAILABLE)
+        time.sleep(0.01)
 
 
 def launch_job(
@@ -175,50 +250,54 @@ def launch_job(
     only once the worker is blocked on the same key.
     """
     job_id = uuid.uuid4()
-    ready: Future[None] = Future()
+    ready: Future[int] = Future()
     execute, abort = threading.Event(), threading.Event()
+    held, release_holder = threading.Event(), threading.Event()
+    holder_ready: Future[int] = Future()
+
+    def run() -> None:
+        try:
+            run_job(job_id, project_id, work, ready, execute, abort, release_holder)
+        finally:
+            with _job_threads_lock:
+                _job_threads.discard(threading.current_thread())
+
     worker = threading.Thread(
-        target=run_job,
-        args=(job_id, project_id, work, ready, execute, abort),
+        target=run,
         name=f"job-{job_id}",
         daemon=True,
     )
-    held, release_holder = threading.Event(), threading.Event()
     holder = threading.Thread(
         target=_hold_session_lock,
-        args=(project_id, held, release_holder),
+        args=(project_id, held, release_holder, holder_ready, abort),
         name="import-lock-handoff",
         daemon=True,
     )
-    dispatched = False
+    job_write_started = False
     try:
-        worker.start()
-        ready.result(timeout=_HANDOFF_TIMEOUT_S)
+        with _job_threads_lock:
+            _require_open_job_admission()
+            _job_threads.add(worker)
+            try:
+                worker.start()
+            except Exception:
+                _job_threads.discard(worker)
+                raise
+        worker_pid = _wait_for_handoff_connection(ready)
         holder.start()
-        deadline = time.monotonic() + _HANDOFF_TIMEOUT_S
-        while time.monotonic() < deadline and not import_lock.import_lock_waiting(db, project_id):
-            time.sleep(0.01)
+        holder_pid = _wait_for_handoff_connection(holder_ready)
+        _wait_for_lock_waiter(db, project_id, holder_pid, holder)
+        job_write_started = True
         job = start_job(db, project_id, kind, meta, job_id=job_id)
         if not held.wait(_HANDOFF_TIMEOUT_S):
-            logger.warning("Job %s session lock was not granted", job.id)
-        dispatched = True
+            raise HTTPException(503, _HANDOFF_UNAVAILABLE)
         execute.set()
-        deadline = time.monotonic() + _HANDOFF_TIMEOUT_S
-        worker_waiting = False
-        while time.monotonic() < deadline:
-            if import_lock.import_lock_waiting(db, project_id):
-                worker_waiting = True
-                break
-            time.sleep(0.01)
-        if not worker_waiting:
-            # shortcut: the overwrite gap returns if the worker never queues. A job
-            # queue should own this lock instead of a handoff thread.
-            logger.warning("Job %s did not reach the import lock; releasing the handoff", job.id)
+        _wait_for_lock_waiter(db, project_id, worker_pid, worker)
         return job
     except Exception as exc:
+        abort.set()
         db.rollback()
-        if not dispatched:
-            abort.set()
+        if job_write_started:
             try:
                 _record_failure(job_id, exc)
             except Exception:
@@ -286,9 +365,10 @@ def run_job(
     job_id: uuid.UUID,
     project_id: uuid.UUID,
     work: JobWork,
-    ready: Future[None],
+    ready: Future[int],
     execute: threading.Event,
     abort: threading.Event,
+    release_holder: threading.Event,
 ) -> None:
     """Run ``work`` in its own session while holding the project's import lock.
 
@@ -298,13 +378,22 @@ def run_job(
     """
     try:
         with owned_job_connection(job_id) as conn:
-            ready.set_result(None)
+            backend_pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            conn.commit()
+            ready.set_result(backend_pid)
             execute.wait()
             if abort.is_set():
                 return
             with SessionLocal(bind=conn) as db:
                 try:
-                    wait_for_import_lock(db, project_id)
+                    if not wait_for_import_lock(
+                        db, project_id, abort=abort, timeout_seconds=_HANDOFF_TIMEOUT_S
+                    ):
+                        return
+                    # A lost handoff connection can grant this lock before dispatch is confirmed.
+                    release_holder.wait()
+                    if abort.is_set():
+                        return
                     job = db.get(Job, job_id)
                     if job is None or job.status != JobStatus.running:
                         return
@@ -323,6 +412,8 @@ def run_job(
                     db.commit()
                 except Exception as exc:
                     db.rollback()
+                    if abort.is_set():
+                        return
                     if is_key_policy_error(exc):
                         exc = key_policy_conflict()
                     if not isinstance(exc, HTTPException):
@@ -338,12 +429,10 @@ def run_job(
 def recover_abandoned_jobs() -> int:
     """Age selects candidates; database ownership proves that work cannot still commit."""
     eligible = (
+        ACTIVE_JOB_PREDICATE,
         or_(
             and_(Job.kind.in_(RECOVERABLE_KINDS), Job.status == JobStatus.running),
-            and_(
-                Job.kind.in_(AI_JOB_KINDS),
-                Job.status.in_((JobStatus.pending, JobStatus.running)),
-            ),
+            Job.kind.in_(AI_JOB_KINDS),
         ),
         Job.created_at < func.now() - timedelta(seconds=RECOVERY_INTERVAL_S),
     )
@@ -394,13 +483,63 @@ def recover_abandoned_jobs() -> int:
     return recovered
 
 
+def prune_terminal_jobs() -> int:
+    """Prune one batch per sweep. Other workers skip rows already being pruned."""
+    days = settings.job_retention_days
+    if not days:
+        return 0
+    expired = (
+        select(Job.id)
+        .where(TERMINAL_JOB_PREDICATE, Job.completed_at < func.now() - timedelta(days=days))
+        .order_by(Job.completed_at)
+        .limit(_JOB_PRUNE_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
+    )
+    with SessionLocal.begin() as db:
+        result = db.execute(
+            delete(Job).where(Job.id.in_(expired)),
+            execution_options={"synchronize_session": False},
+        )
+        return result.rowcount
+
+
 def recover_jobs_safely() -> None:
     try:
         recover_abandoned_jobs()
     except Exception:
         logger.exception("Job recovery failed; retrying on the next interval")
+    try:
+        prune_terminal_jobs()
+    except Exception:
+        logger.exception("Job pruning failed; retrying on the next interval")
 
 
 def recovery_loop(stop: threading.Event) -> None:
     while not stop.wait(RECOVERY_INTERVAL_S):
         recover_jobs_safely()
+
+
+def open_job_admission() -> None:
+    global _job_admission_open
+    with _job_threads_lock:
+        _job_admission_open = True
+
+
+def drain_jobs(recovery: threading.Thread, timeout: int) -> None:
+    """Close admission and give accepted jobs and recovery one shared shutdown deadline."""
+    global _job_admission_open
+    deadline = time.monotonic() + timeout
+    with _job_threads_lock:
+        _job_admission_open = False
+        threads = (*_job_threads, recovery)
+        ai_jobs = tuple(_ai_job_completions)
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+    for completion in ai_jobs:
+        completion.wait(max(0, deadline - time.monotonic()))
+    remaining = sum(thread.is_alive() for thread in threads)
+    remaining += sum(not completion.is_set() for completion in ai_jobs)
+    if remaining:
+        logger.warning(
+            "Job shutdown timed out with %s jobs or recovery workers still running", remaining
+        )

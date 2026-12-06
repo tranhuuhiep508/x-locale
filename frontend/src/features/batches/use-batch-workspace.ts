@@ -67,9 +67,9 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
   const navigate = useNavigate()
   const { data: project } = useQuery(projectQuery(projectRef))
   const [page, setPage] = useState(1)
-  const [serverPaginated, setServerPaginated] = useState(false)
+  const [paginateRequests, setPaginateRequests] = useState(false)
   const [action, setAction] = useState<'translate' | 'publish' | 'draft' | 'restart' | null>(null)
-  const requestPage = serverPaginated ? page : 1
+  const requestPage = paginateRequests ? page : 1
   const key = ['cli-push-batch', projectRef, batchId, requestPage] as const
   const query = useQuery({
     queryKey: key,
@@ -79,12 +79,16 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         page_size: BATCH_PAGE_SIZE,
       }),
     enabled: action !== 'restart',
-    placeholderData: serverPaginated ? keepPreviousData : undefined,
+    placeholderData: paginateRequests ? keepPreviousData : undefined,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: 'always',
     staleTime: Infinity,
   })
+  const responseIsPaginated =
+    query.data?.total != null && query.data.total > query.data.items.length
+  // First-render actions need to accept off-page results as soon as the batch loads.
+  const serverPaginated = paginateRequests || responseIsPaginated
 
   const [loadedEntries, setLoadedEntries] = useState<Record<string, StringEntry>>({})
   const sessionFingerprint = useRef<string | null>(null)
@@ -122,9 +126,8 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     if (stale) return
     const serverTotal = data.total ?? data.items.length
     const maxPage = Math.max(1, Math.ceil(serverTotal / BATCH_PAGE_SIZE))
-    const isMultiPage = data.total != null && data.total > data.items.length
-    if (isMultiPage && !serverPaginated) {
-      setServerPaginated(true)
+    if (responseIsPaginated && !paginateRequests) {
+      setPaginateRequests(true)
     }
     if (sessionFingerprint.current === null) {
       sessionFingerprint.current = data.fingerprint
@@ -178,7 +181,8 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     query.isPlaceholderData,
     page,
     requestPage,
-    serverPaginated,
+    responseIsPaginated,
+    paginateRequests,
     started,
     stale,
     qc,
@@ -693,7 +697,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
     if (!mounted.current) return false
     const isMultiPage = next.total != null && next.total > next.items.length
     const resolvedPage = isMultiPage ? (next.page ?? targetPage) : 1
-    setServerPaginated(isMultiPage)
+    setPaginateRequests(isMultiPage)
     setPage(resolvedPage)
     sessionFingerprint.current = next.fingerprint
     setLoadedEntries(Object.fromEntries(next.items.map((item) => [item.id, item])))

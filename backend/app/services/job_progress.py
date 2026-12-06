@@ -8,7 +8,7 @@ import uuid
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.database import SessionLocal
+from app.database import SessionLocal, job_lock_engine
 from app.models import Job, JobStatus
 
 JOB_ID_KEY = "job_id"
@@ -23,28 +23,25 @@ def write_job_progress(
 ) -> None:
     # A separate session commits at once. The job's work session must not have
     # updated this row yet, or this write would wait on that open transaction.
-    with _progress_lock:
-        db = SessionLocal()
-        try:
-            job = (
-                db.query(Job)
-                .filter(Job.id == job_id, Job.status == JobStatus.running)
-                .with_for_update()
-                .first()
-            )
-            if job is None:
-                return
-            payload = dict(job.payload or {})
-            payload["progress"] = {
-                "phase": phase,
-                "chunks_done": chunks_done,
-                "chunks_total": chunks_total,
-            }
-            job.payload = payload
-            flag_modified(job, "payload")
-            db.commit()
-        finally:
-            db.close()
+    # Requests can hold pool connections while waiting for the job's row locks.
+    with _progress_lock, SessionLocal(bind=job_lock_engine) as db:
+        job = (
+            db.query(Job)
+            .filter(Job.id == job_id, Job.status == JobStatus.running)
+            .with_for_update()
+            .first()
+        )
+        if job is None:
+            return
+        payload = dict(job.payload or {})
+        payload["progress"] = {
+            "phase": phase,
+            "chunks_done": chunks_done,
+            "chunks_total": chunks_total,
+        }
+        job.payload = payload
+        flag_modified(job, "payload")
+        db.commit()
 
 
 def report_progress(db: Session, phase: str, chunks_done: int = 0, chunks_total: int = 0) -> None:

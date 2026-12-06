@@ -13,8 +13,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import select, text
 
+from app import database
+from app.config import Settings
 from app.models import Job, JobStatus, Module
 from app.services import import_lock, jobs
 from tests.test_import_concurrency import import_request, seed_import_project
@@ -70,6 +73,93 @@ def test_recovery_leaves_ineligible_jobs_untouched(session_factory, project, opt
     assert jobs.recover_abandoned_jobs() == 0
     with session_factory() as db:
         assert db.get(Job, job_id).status == options.get("status", JobStatus.running)
+
+
+def test_db_pool_settings_bound_worker_connection_budget(monkeypatch):
+    monkeypatch.delenv("DB_POOL_SIZE", raising=False)
+    monkeypatch.delenv("DB_MAX_OVERFLOW", raising=False)
+    config = Settings(_env_file=None)
+    assert (config.db_pool_size, config.db_max_overflow) == (3, 4)
+    assert (database.engine.pool.size(), database.engine.pool._max_overflow) == (
+        jobs.settings.db_pool_size,
+        jobs.settings.db_max_overflow,
+    )
+    monkeypatch.setenv("DB_POOL_SIZE", "2")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "0")
+    config = Settings(_env_file=None)
+    assert (config.db_pool_size, config.db_max_overflow) == (2, 0)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, db_pool_size=0)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, db_max_overflow=-1)
+
+
+def test_maintenance_prunes_only_old_terminal_jobs(session_factory, project, monkeypatch):
+    now = datetime.now(UTC)
+    old = now - timedelta(days=40)
+    old_completed = running_job(session_factory, project, status=JobStatus.completed)
+    old_failed = running_job(session_factory, project, status=JobStatus.failed)
+    recent_completed = running_job(session_factory, project, status=JobStatus.completed)
+    unknown_completion = running_job(session_factory, project, status=JobStatus.completed)
+    active = running_job(session_factory, project, age=5)
+    with session_factory.begin() as db:
+        for job_id in (old_completed, old_failed, active):
+            db.get(Job, job_id).completed_at = old
+        db.get(Job, recent_completed).completed_at = now
+
+    monkeypatch.setattr(jobs.settings, "job_retention_days", 0)
+    jobs.recover_jobs_safely()
+    with session_factory() as db:
+        assert len(db.scalars(select(Job.id)).all()) == 5
+
+    monkeypatch.setattr(jobs.settings, "job_retention_days", 30)
+    jobs.recover_jobs_safely()
+    with session_factory() as db:
+        assert set(db.scalars(select(Job.id))) == {recent_completed, unknown_completion, active}
+
+
+@pytest.mark.parametrize("grace_seconds", [0, 5])
+def test_lifespan_drains_import_jobs_up_to_grace_period(
+    project, session_factory, monkeypatch, grace_seconds
+):
+    from app.main import app
+
+    monkeypatch.setattr(jobs.settings, "job_shutdown_timeout_seconds", grace_seconds)
+    working, shutting_down, release = threading.Event(), threading.Event(), threading.Event()
+    workers = []
+
+    def work(db, loaded_project):
+        workers.append(threading.current_thread())
+        working.set()
+        assert release.wait(10), "test did not release job"
+        return {}
+
+    def run_lifespan():
+        with TestClient(app):
+            with session_factory() as db:
+                project_id = uuid.UUID(project["id"])
+                import_lock.acquire_import_lock(db, project_id)
+                jobs.launch_job(db, project_id, "import", {}, work)
+            assert working.wait(5)
+            shutting_down.set()
+        return workers[0].is_alive()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stopped = pool.submit(run_lifespan)
+        try:
+            assert shutting_down.wait(5)
+            if grace_seconds:
+                with pytest.raises(TimeoutError):
+                    stopped.result(timeout=0.2)
+            else:
+                assert stopped.result(timeout=2)
+        finally:
+            release.set()
+            if workers:
+                workers[0].join(5)
+                assert not workers[0].is_alive()
+        if grace_seconds:
+            assert not stopped.result(timeout=5)
 
 
 def test_owner_survives_work_rollback_and_other_worker_startup(session_factory, project):
@@ -140,7 +230,7 @@ def test_worker_owns_job_before_publication(client, session_factory, project, mo
 def test_owned_connection_releases_lock_before_pool_reuse():
     from sqlalchemy.pool import NullPool
 
-    assert jobs.job_lock_engine is not jobs.engine
+    assert jobs.job_lock_engine is not database.engine
     assert isinstance(jobs.job_lock_engine.pool, NullPool)
     job_id = uuid.uuid4()
     with jobs.owned_job_connection(job_id):
@@ -205,7 +295,7 @@ from app.services import jobs, import_lock
 job_id, project_id = map(uuid.UUID, sys.argv[1:])
 with jobs.owned_job_connection(job_id) as conn:
     with jobs.SessionLocal(bind=conn) as db:
-        import_lock.wait_for_import_lock(db, project_id)
+        import_lock.acquire_import_lock(db, project_id)
         db.add(Module(project_id=project_id, slug='interrupted', name='Uncommitted'))
         db.flush()
         print('ready', flush=True)

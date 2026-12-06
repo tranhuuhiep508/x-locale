@@ -1,5 +1,6 @@
 """AI worker ownership, terminal fencing, and interruption on real Postgres."""
 
+import asyncio
 import os
 import selectors
 import signal
@@ -12,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import PendingRollbackError
@@ -20,6 +22,7 @@ from sqlalchemy.orm import sessionmaker
 from app import database
 from app.main import app
 from app.models import Activity, Job, JobStatus, Translation
+from app.routers import translate as translate_router
 from app.services import import_lock, job_progress, jobs, translate
 from app.services.job_progress import write_job_progress
 from tests.helpers import make_project
@@ -49,6 +52,83 @@ def fake_batch(source_locale, items, on_progress=None):
     if on_progress:
         on_progress("translating", 1, 1)
     return {item.id: {"en": "Hello"} for item in items}
+
+
+@pytest.mark.parametrize("route", ["translate", "translate/proposals"])
+def test_ai_request_cannot_queue_after_shutdown_starts_draining(
+    client, session_factory, project, monkeypatch, route
+):
+    selecting, release = threading.Event(), threading.Event()
+    original = translate_router.select_entries
+
+    def slow_select(*args, **kwargs):
+        selecting.set()
+        assert release.wait(5), "test did not resume the request"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(translate_router, "select_entries", slow_select)
+    monkeypatch.setattr(translate_router, "SYNC_THRESHOLD", 0)
+    monkeypatch.setattr(translate, "translate_batch", fake_batch)
+    recovery = threading.Thread()
+    recovery.start()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        submitted = pool.submit(
+            client.post, f"/api/projects/{project['id']}/{route}", json={"locales": ["en"]}
+        )
+        try:
+            assert selecting.wait(5)
+            jobs.drain_jobs(recovery, 5)
+        finally:
+            release.set()
+        rejected = submitted.result(timeout=5)
+    assert rejected.status_code == 503, rejected.text
+    with session_factory() as db:
+        assert db.query(Job).count() == 0
+
+
+@pytest.mark.parametrize("route", ["translate", "translate/proposals"])
+def test_shutdown_drains_accepted_ai_job_before_background_work_starts(
+    client, session_factory, project, monkeypatch, route
+):
+    queued, release, draining = threading.Event(), threading.Event(), threading.Event()
+    original_background = BackgroundTasks.__call__
+    recovery = threading.Thread()
+    original_join = recovery.join
+
+    async def pause_background(tasks):
+        queued.set()
+        assert await asyncio.to_thread(release.wait, 5), "test did not resume the background job"
+        await original_background(tasks)
+
+    def observe_join(timeout=None):
+        draining.set()
+        return original_join(timeout)
+
+    monkeypatch.setattr(BackgroundTasks, "__call__", pause_background)
+    monkeypatch.setattr(translate_router, "SYNC_THRESHOLD", 0)
+    monkeypatch.setattr(translate, "translate_batch", fake_batch)
+    monkeypatch.setattr(recovery, "join", observe_join)
+    recovery.start()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        submitted = pool.submit(
+            client.post, f"/api/projects/{project['id']}/{route}", json={"locales": ["en"]}
+        )
+        try:
+            assert queued.wait(5)
+            with session_factory() as db:
+                job = db.query(Job).one()
+                assert job.status == JobStatus.pending
+            stopped = pool.submit(jobs.drain_jobs, recovery, 5)
+            assert draining.wait(5)
+            with pytest.raises(TimeoutError):
+                stopped.result(timeout=0.2)
+        finally:
+            release.set()
+        accepted = submitted.result(timeout=5)
+        stopped.result(timeout=5)
+    assert accepted.status_code == 200, accepted.text
+    with session_factory() as db:
+        assert db.query(Job).one().status == JobStatus.completed
 
 
 @pytest.mark.parametrize("kind", jobs.AI_JOB_KINDS)
@@ -263,7 +343,6 @@ def test_lost_ownership_connection_leaves_failure_to_recovery(
 
 @pytest.mark.parametrize("kind", jobs.AI_JOB_KINDS)
 def test_killed_ai_worker_recovers_and_can_be_retried(
-    client,
     session_factory,
     project,
     monkeypatch,
@@ -326,19 +405,19 @@ else:
             body = restarted.get(f"/api/jobs/{job_id}").json()
             assert body["status"] == "failed"
             assert body["error"] == jobs.INTERRUPTED_MESSAGE
-        with session_factory() as db:
-            assert db.query(Activity).count() == activities_before
-            assert not db.query(Translation).filter(Translation.value == "Hello").count()
-        monkeypatch.setattr(translate, "translate_batch", fake_batch)
-        monkeypatch.setattr("app.routers.translate.SYNC_THRESHOLD", 0)
-        route = "translate" if kind == "translate" else "translate/proposals"
-        response = client.post(
-            f"/api/projects/{project['id']}/{route}",
-            json={"scope": "strings", "string_ids": [project["string_id"]]},
-        )
-        assert response.status_code == 200, response.text
-        retried = client.get(f"/api/jobs/{response.json()['job_id']}").json()
-        assert retried["status"] == "completed"
+            with session_factory() as db:
+                assert db.query(Activity).count() == activities_before
+                assert not db.query(Translation).filter(Translation.value == "Hello").count()
+            monkeypatch.setattr(translate, "translate_batch", fake_batch)
+            monkeypatch.setattr(translate_router, "SYNC_THRESHOLD", 0)
+            route = "translate" if kind == "translate" else "translate/proposals"
+            response = restarted.post(
+                f"/api/projects/{project['id']}/{route}",
+                json={"scope": "strings", "string_ids": [project["string_id"]]},
+            )
+            assert response.status_code == 200, response.text
+            retried = restarted.get(f"/api/jobs/{response.json()['job_id']}").json()
+            assert retried["status"] == "completed"
     finally:
         if process.poll() is None:
             process.kill()
@@ -349,7 +428,7 @@ else:
 def test_ai_request_releases_request_pool_during_model_call(
     client, session_factory, project, monkeypatch, kind
 ):
-    tiny = create_engine(jobs.engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
+    tiny = create_engine(database.engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
     TinySession = sessionmaker(bind=tiny, autoflush=False, autocommit=False)
     monkeypatch.setattr(database, "SessionLocal", TinySession)
     monkeypatch.setattr(translate, "SessionLocal", TinySession)

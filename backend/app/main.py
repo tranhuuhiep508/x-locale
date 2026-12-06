@@ -18,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.ai import close_ai_client
 from app.config import require_postgres_database_url, settings
 from app.csrf import SameOriginCsrfMiddleware
-from app.database import DbSession, register_activity_listener
+from app.database import DatabaseRequestMiddleware, DbSession, register_activity_listener
 from app.routers import (
     activities,
     auth,
@@ -35,7 +35,12 @@ from app.routers import (
 )
 from app.services.activity_state import is_key_integrity_error
 from app.services.catalog import is_module_project_fk_error
-from app.services.jobs import recover_jobs_safely, recovery_loop
+from app.services.jobs import (
+    drain_jobs,
+    open_job_admission,
+    recover_jobs_safely,
+    recovery_loop,
+)
 from app.services.key_policy import is_key_policy_error, key_policy_conflict
 
 require_postgres_database_url(settings.database_url)
@@ -47,12 +52,14 @@ async def lifespan(_: FastAPI):
     register_activity_listener()
     await asyncio.to_thread(recover_jobs_safely)
     stop = threading.Event()
-    recovery = asyncio.create_task(asyncio.to_thread(recovery_loop, stop))
+    recovery = threading.Thread(target=recovery_loop, args=(stop,), daemon=True, name="job-recovery")
+    recovery.start()
+    open_job_admission()
     try:
         yield
     finally:
         stop.set()
-        await recovery
+        await asyncio.to_thread(drain_jobs, recovery, settings.job_shutdown_timeout_seconds)
         await asyncio.to_thread(close_ai_client)
 
 
@@ -68,6 +75,8 @@ app = FastAPI(
     redoc_url=_api_redoc,
     openapi_url=_api_openapi,
 )
+
+app.add_middleware(DatabaseRequestMiddleware)
 
 # SessionMiddleware required by Authlib OIDC authorize_redirect
 app.add_middleware(

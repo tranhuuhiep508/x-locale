@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fastapi import Response
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse
 
@@ -22,26 +23,24 @@ def upsert_oidc_user(
     name: str,
     avatar: str | None,
 ) -> User:
-    user = (
-        db.query(User)
-        .filter(User.oidc_issuer == issuer, User.oidc_sub == sub)
-        .first()
+    insert = pg_insert(User).values(
+        email=email,
+        name=name,
+        avatar_url=avatar,
+        oidc_issuer=issuer,
+        oidc_sub=sub,
+        last_login_at=datetime.now(UTC),
     )
-    if user:
-        user.email = email
-        user.name = name
-        user.avatar_url = avatar
-        user.last_login_at = datetime.now(UTC)
-    else:
-        user = User(
-            email=email,
-            name=name,
-            avatar_url=avatar,
-            oidc_issuer=issuer,
-            oidc_sub=sub,
-            last_login_at=datetime.now(UTC),
-        )
-        db.add(user)
+    upsert = insert.on_conflict_do_update(
+        constraint="uq_user_oidc",
+        set_={
+            "email": insert.excluded.email,
+            "name": insert.excluded.name,
+            "avatar_url": insert.excluded.avatar_url,
+            "last_login_at": insert.excluded.last_login_at,
+        },
+    )
+    user = db.scalars(upsert.returning(User), execution_options={"populate_existing": True}).one()
     db.commit()
     db.refresh(user)
     return user
