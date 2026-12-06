@@ -35,7 +35,12 @@ from app.routers import (
 )
 from app.services.activity_state import is_key_integrity_error
 from app.services.catalog import is_module_project_fk_error
-from app.services.jobs import drain_job_threads, recover_jobs_safely, recovery_loop
+from app.services.jobs import (
+    drain_job_threads,
+    open_job_admission,
+    recover_jobs_safely,
+    recovery_loop,
+)
 from app.services.key_policy import is_key_policy_error, key_policy_conflict
 
 require_postgres_database_url(settings.database_url)
@@ -49,6 +54,7 @@ async def lifespan(_: FastAPI):
     stop = threading.Event()
     recovery = threading.Thread(target=recovery_loop, args=(stop,), daemon=True, name="job-recovery")
     recovery.start()
+    open_job_admission()
     try:
         yield
     finally:
