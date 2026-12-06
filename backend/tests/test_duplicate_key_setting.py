@@ -605,10 +605,11 @@ def test_waiting_async_import_blocks_policy_change(client, monkeypatch):
     entered, release = Event(), Event()
     original = jobs.wait_for_import_lock
 
-    def pause(db, project_id):
-        original(db, project_id)
+    def pause(db, project_id, **options):
+        acquired = original(db, project_id, **options)
         entered.set()
         assert release.wait(10)
+        return acquired
 
     monkeypatch.setattr(jobs, "wait_for_import_lock", pause)
     monkeypatch.setattr(settings, "import_async_threshold", 1)

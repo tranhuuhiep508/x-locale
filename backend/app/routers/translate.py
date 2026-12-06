@@ -34,6 +34,7 @@ from app.schemas import (
     TranslationQaResult,
     TranslationSourceConflict,
 )
+from app.services.jobs import AiJobAdmission
 from app.services.strings import get_string, validate_locales
 from app.services.translate import (
     SYNC_THRESHOLD,
@@ -81,6 +82,7 @@ def _ai_http_error(exc: Exception) -> HTTPException:
 def translate(
     payload: TranslateRequest,
     background_tasks: BackgroundTasks,
+    admit_job: AiJobAdmission,
     project: ProjectAccess,
     db: DbSession,
 ) -> TranslateResult:
@@ -95,6 +97,7 @@ def translate(
     entry_ids = [e.id for e in entries]
 
     if work > SYNC_THRESHOLD:
+        admit_job()
         job = Job(
             project_id=project.id,
             kind="translate",
@@ -252,6 +255,7 @@ def translate_missing(
 def translate_proposals(
     payload: TranslateProposalRequest,
     background_tasks: BackgroundTasks,
+    admit_job: AiJobAdmission,
     project: ProjectAccess,
     db: DbSession,
 ) -> TranslateProposalsResult:
@@ -264,6 +268,7 @@ def translate_proposals(
     desc_payload = serialize_descriptions(descriptions)
 
     if work > SYNC_THRESHOLD:
+        admit_job()
         job = Job(
             project_id=project.id,
             kind="translate_proposals",

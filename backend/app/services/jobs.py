@@ -6,13 +6,13 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.engine import Connection
@@ -73,8 +73,37 @@ INTERRUPTED_MESSAGE = (
     "This operation was interrupted by a server restart or lost worker. Please run it again."
 )
 _job_threads: set[threading.Thread] = set()
+_ai_job_completions: set[threading.Event] = set()
 _job_threads_lock = threading.Lock()
 _job_admission_open = True
+
+
+def _require_open_job_admission() -> None:
+    if not _job_admission_open:
+        raise HTTPException(503, "Server is shutting down. Please try again.")
+
+
+async def _ai_job_admission() -> AsyncIterator[Callable[[], None]]:
+    completion: threading.Event | None = None
+
+    def admit() -> None:
+        nonlocal completion
+        with _job_threads_lock:
+            _require_open_job_admission()
+            completion = threading.Event()
+            _ai_job_completions.add(completion)
+
+    try:
+        yield admit
+    finally:
+        if completion is not None:
+            # Request scope includes the response's background task and its cleanup.
+            with _job_threads_lock:
+                completion.set()
+                _ai_job_completions.discard(completion)
+
+
+AiJobAdmission = Annotated[Callable[[], None], Depends(_ai_job_admission, scope="request")]
 
 
 def try_job_lock(db: Connection | Session, job_id: uuid.UUID, *, session: bool = False) -> bool:
@@ -247,8 +276,7 @@ def launch_job(
     job_write_started = False
     try:
         with _job_threads_lock:
-            if not _job_admission_open:
-                raise HTTPException(503, "Server is shutting down. Please try again.")
+            _require_open_job_admission()
             _job_threads.add(worker)
             try:
                 worker.start()
@@ -358,7 +386,10 @@ def run_job(
                 return
             with SessionLocal(bind=conn) as db:
                 try:
-                    wait_for_import_lock(db, project_id)
+                    if not wait_for_import_lock(
+                        db, project_id, abort=abort, timeout_seconds=_HANDOFF_TIMEOUT_S
+                    ):
+                        return
                     # A lost handoff connection can grant this lock before dispatch is confirmed.
                     release_holder.wait()
                     if abort.is_set():
@@ -381,6 +412,8 @@ def run_job(
                     db.commit()
                 except Exception as exc:
                     db.rollback()
+                    if abort.is_set():
+                        return
                     if is_key_policy_error(exc):
                         exc = key_policy_conflict()
                     if not isinstance(exc, HTTPException):
@@ -492,17 +525,21 @@ def open_job_admission() -> None:
         _job_admission_open = True
 
 
-def drain_job_threads(recovery: threading.Thread, timeout: int) -> None:
-    """Close admission and give active workers one shared shutdown deadline."""
+def drain_jobs(recovery: threading.Thread, timeout: int) -> None:
+    """Close admission and give accepted jobs and recovery one shared shutdown deadline."""
     global _job_admission_open
     deadline = time.monotonic() + timeout
     with _job_threads_lock:
         _job_admission_open = False
         threads = (*_job_threads, recovery)
+        ai_jobs = tuple(_ai_job_completions)
     for thread in threads:
         thread.join(max(0, deadline - time.monotonic()))
+    for completion in ai_jobs:
+        completion.wait(max(0, deadline - time.monotonic()))
     remaining = sum(thread.is_alive() for thread in threads)
+    remaining += sum(not completion.is_set() for completion in ai_jobs)
     if remaining:
         logger.warning(
-            "Job shutdown timed out with %s worker or recovery threads still running", remaining
+            "Job shutdown timed out with %s jobs or recovery workers still running", remaining
         )

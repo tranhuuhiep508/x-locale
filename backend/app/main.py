@@ -36,7 +36,7 @@ from app.routers import (
 from app.services.activity_state import is_key_integrity_error
 from app.services.catalog import is_module_project_fk_error
 from app.services.jobs import (
-    drain_job_threads,
+    drain_jobs,
     open_job_admission,
     recover_jobs_safely,
     recovery_loop,
@@ -59,7 +59,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         stop.set()
-        await asyncio.to_thread(drain_job_threads, recovery, settings.job_shutdown_timeout_seconds)
+        await asyncio.to_thread(drain_jobs, recovery, settings.job_shutdown_timeout_seconds)
         await asyncio.to_thread(close_ai_client)
 
 

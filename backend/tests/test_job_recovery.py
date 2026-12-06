@@ -295,7 +295,7 @@ from app.services import jobs, import_lock
 job_id, project_id = map(uuid.UUID, sys.argv[1:])
 with jobs.owned_job_connection(job_id) as conn:
     with jobs.SessionLocal(bind=conn) as db:
-        import_lock.wait_for_import_lock(db, project_id)
+        import_lock.acquire_import_lock(db, project_id)
         db.add(Module(project_id=project_id, slug='interrupted', name='Uncommitted'))
         db.flush()
         print('ready', flush=True)

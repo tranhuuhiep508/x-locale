@@ -360,7 +360,7 @@ replace short or example values before upgrading.
 | `DEFAULT_BASE_LANGUAGE` | Default for new projects (`vi`) |
 | `ACTIVITY_RETENTION_DAYS` | Delete activity rows older than N days (default 90; 0 = keep forever). Run `python -m app.cli prune-activities` on a schedule. Drops old feed/history, not strings. |
 | `JOB_RETENTION_DAYS` | Automatically prune completed and failed jobs older than N days based on completion time (default 30, 0 = keep forever). |
-| `JOB_SHUTDOWN_TIMEOUT_SECONDS` | Time to drain import and undo workers and stop job recovery during application shutdown (default 15 seconds). |
+| `JOB_SHUTDOWN_TIMEOUT_SECONDS` | Time to drain accepted background jobs and stop job recovery during application shutdown (default 15 seconds). |
 | `OPENAI_API_KEY` | OpenAI key or gateway virtual key; required only for real AI translation. |
 | `OPENAI_MODEL` | Model accepted by the endpoint (default `gpt-6-luna`). |
 | `OPENAI_BASE_URL` | Optional API base URL; empty uses the SDK's normal OpenAI endpoint. |
@@ -378,8 +378,8 @@ Compose allows 45 seconds for container shutdown (`BACKEND_STOP_GRACE_PERIOD`),
 including up to 20 seconds for Uvicorn requests
 (`UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN`) followed by the two application shutdown
 deadlines. Requests already admitted for database work keep their sessions until
-their workers finish or the process exits. New import and undo jobs receive HTTP
-503 once the job drain begins. Compose uses an init process to
+their workers finish or the process exits. Requests to start new background jobs
+receive HTTP 503 once the job drain begins. Compose uses an init process to
 forward termination signals to Uvicorn, including when running one worker. When
 starting the production image directly with Docker, use `--init`.
 

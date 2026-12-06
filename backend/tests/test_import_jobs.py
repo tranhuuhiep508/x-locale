@@ -8,7 +8,7 @@ from threading import Event, Thread, current_thread
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -211,10 +211,11 @@ def test_running_job_is_visible_and_holds_import_lock(
     entered, release = Event(), Event()
     original = jobs.wait_for_import_lock
 
-    def pause(db, project_id):
-        original(db, project_id)
+    def pause(db, project_id, **options):
+        acquired = original(db, project_id, **options)
         entered.set()
         assert release.wait(10), "Job test did not release the worker"
+        return acquired
 
     monkeypatch.setattr(jobs, "wait_for_import_lock", pause)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -407,12 +408,15 @@ def test_handoff_aborts_when_worker_does_not_queue(
     original = jobs.wait_for_import_lock
     waiting, release = Event(), Event()
     workers = []
+    lock_results = []
 
-    def delay_worker(db, project_id):
+    def delay_worker(db, project_id, **options):
         workers.append(current_thread())
         waiting.set()
         assert release.wait(5), "test did not release delayed worker"
-        original(db, project_id)
+        acquired = original(db, project_id, **options)
+        lock_results.append(acquired)
+        return acquired
 
     monkeypatch.setattr(jobs, "wait_for_import_lock", delay_worker)
     monkeypatch.setattr(jobs, "_HANDOFF_TIMEOUT_S", 0.5)
@@ -421,6 +425,12 @@ def test_handoff_aborts_when_worker_does_not_queue(
         response = client.post(path, **kwargs)
         assert waiting.wait(2)
         assert response.status_code == 503, response.text
+        with session_factory() as db:
+            import_lock.acquire_import_lock(db, uuid.UUID(project["id"]))
+            release.set()
+            workers[0].join(2)
+            assert not workers[0].is_alive(), "rejected worker waited on a newer import"
+            assert lock_results == [False]
         # The next import can acquire the handoff after the rejected job released it.
         path, kwargs = import_request(project, "cli")
         assert client.post(path, **kwargs).status_code == 200
@@ -432,6 +442,26 @@ def test_handoff_aborts_when_worker_does_not_queue(
     with session_factory() as db:
         job = db.query(Job).filter(Job.project_id == uuid.UUID(project["id"])).one()
         assert job.status == JobStatus.failed
+
+
+def test_worker_lock_timeout_is_bounded_and_local_to_handoff(session_factory):
+    project_id = uuid.uuid4()
+    with session_factory() as worker:
+        with session_factory() as holder:
+            import_lock.acquire_import_lock(holder, project_id)
+            worker.execute(text("SET LOCAL statement_timeout = '1s'"))
+            with pytest.raises(HTTPException) as error:
+                import_lock.wait_for_import_lock(
+                    worker, project_id, abort=Event(), timeout_seconds=0.05
+                )
+            assert error.value.status_code == 503
+            worker.rollback()
+
+        worker.execute(text("SET LOCAL lock_timeout = '2s'"))
+        assert import_lock.wait_for_import_lock(
+            worker, project_id, abort=Event(), timeout_seconds=0.05
+        )
+        assert worker.scalar(text("SHOW lock_timeout")) == "2s"
 
 
 def test_handoff_connection_timeout_rejects_job_without_queuing_late_holder(
@@ -504,7 +534,7 @@ def test_import_request_cannot_launch_after_shutdown_starts_draining(
                 path, kwargs = async_request(project, "json")
                 submitting = pool.submit(client.post, path, **kwargs)
                 assert parsing.wait(5), "request did not reach import parsing"
-                stopped = pool.submit(jobs.drain_job_threads, recovery, 5)
+                stopped = pool.submit(jobs.drain_jobs, recovery, 5)
                 assert draining.wait(5), "drain did not reach the recovery thread"
                 release_parse.set()
                 response = submitting.result(timeout=5)
