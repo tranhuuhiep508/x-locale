@@ -1,0 +1,104 @@
+import { LineCounter, parse } from 'yaml';
+import { configPath, readText } from './workspace.js';
+
+export const defaults = { api_url: 'http://localhost:8000', output_dir: './locales', stage: 'draft' };
+export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const localeCode = (code) => typeof code === 'string' && /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i.test(code);
+
+export function normalizeUrl(input, label) {
+  const value = input.trim().replace(/\/+$/, '');
+  const explicit = value.includes('://');
+  try {
+    if (!value || /[\x00-\x1f\x7f\\]/.test(value)) throw new Error();
+    const url = new URL(explicit ? value : 'https://' + value);
+    if (
+      !['https:', 'http:'].includes(url.protocol) ||
+      !url.hostname ||
+      url.port === '0' ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new Error();
+    if (explicit) return value;
+    const local = /^(localhost\.?|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname);
+    return (local ? 'http://' : 'https://') + value;
+  } catch {
+    throw new Error(label + ' must be an HTTP or HTTPS URL with a host.');
+  }
+}
+
+export function reviewBase(config) {
+  const web = config.web_url || process.env.XLOCALE_WEB_URL?.trim();
+  try {
+    return web ? normalizeUrl(web, 'web_url') : config.api_url.replace(/\/api$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function validateKey(key, source) {
+  if (/[^ -~]/.test(key)) throw new Error(source + ' must contain only printable ASCII characters.');
+}
+
+function locales(value) {
+  if (value == null) return [];
+  const items = typeof value === 'string' ? value.split(',') : value;
+  if (!Array.isArray(items) || items.some((v) => typeof v !== 'string')) {
+    throw new Error('Invalid locales. Expected a list of strings.');
+  }
+  return items.map((v) => v.trim()).filter(Boolean);
+}
+
+export function loadConfig(options) {
+  const lineCounter = new LineCounter();
+  let data;
+  try {
+    data = parse(readText(configPath), { version: '1.1', merge: true, prettyErrors: false, lineCounter });
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('No config found. Run `loc init` first.');
+    const reason = error.code === 'DUPLICATE_KEY' ? 'Duplicate YAML key' : 'Invalid YAML';
+    if (error.syscall || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') {
+      throw new Error('Could not read config ' + configPath + ': ' + error.message);
+    }
+    const pos = error.pos && lineCounter.linePos(error.pos[0]);
+    const location = pos ? ' (line ' + pos.line + ', column ' + pos.col + ')' : '';
+    throw new Error(reason + ' in ' + configPath + location + '.');
+  }
+  if (!isObject(data)) throw new Error('Expected a YAML mapping in ' + configPath);
+  const text = (field, fallback = '') => {
+    const value = data[field] ?? fallback;
+    if (typeof value !== 'string') throw new Error('Invalid ' + field + '. Expected text.');
+    return value || fallback;
+  };
+  const saved = text('api_key').trim();
+  const api_key = saved || process.env.X_LOCALE_API_KEY?.trim() || '';
+  validateKey(api_key, saved ? 'api_key' : 'X_LOCALE_API_KEY');
+  const project = text('project_slug') || text('project_id');
+  const base_language = text('base_language', 'en');
+  if (!localeCode(base_language)) throw new Error('Invalid base_language. Expected a locale code.');
+  if ('manifest' in data && typeof data.manifest !== 'boolean')
+    throw new Error('Invalid manifest. Expected a boolean (true or false).');
+  if ('layout' in data && !['flat', 'modular'].includes(data.layout))
+    throw new Error('Invalid layout. Expected flat or modular.');
+  if ('stage' in data && !['draft', 'public'].includes(data.stage))
+    throw new Error('Invalid stage. Expected draft or public.');
+  const configured = locales(data.locales);
+  const output = text('output_dir', defaults.output_dir);
+  const api_url = normalizeUrl(text('api_url', defaults.api_url), 'api_url');
+  if (!project) throw new Error('project_slug missing from config. Run `loc init` first.');
+  if (project === '.' || project === '..') throw new Error('Invalid project reference.');
+  return {
+    api_url,
+    api_key,
+    project,
+    base_language,
+    web_url: text('web_url').trim(),
+    output_dir: options.outputDir ?? output,
+    locales: options.locales === undefined ? configured : locales(options.locales),
+    stage: options.stage ?? data.stage ?? defaults.stage,
+    layout: options.layout ?? data.layout ?? 'flat',
+    manifest: data.manifest ?? false,
+  };
+}

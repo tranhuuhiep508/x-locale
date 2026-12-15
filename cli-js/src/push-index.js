@@ -1,0 +1,124 @@
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { compare } from './catalog.js';
+import { isObject } from './config.js';
+import { readText, atomicWrite } from './workspace.js';
+
+const index = '.x-locale/push-index.json';
+const pending = '.x-locale/push-index.pending';
+const rejected = new Set([400, 401, 403, 404, 409, 413, 415, 422]);
+
+function scope(config) {
+  return {
+    version: 2,
+    project_id: config.project,
+    api_origin: config.api_url,
+    output_dir: fs.realpathSync(config.output_dir || '.'),
+    layout: config.layout,
+    base_locale: config.base_language,
+  };
+}
+
+function previous(config, full) {
+  if (full) return null;
+  if (fs.existsSync(pending)) {
+    console.log(
+      'Warning: push-index.pending is present from an interrupted push or pull. Performing a full push.',
+    );
+    return null;
+  }
+  if (!fs.existsSync(index)) return null;
+  try {
+    const doc = JSON.parse(readText(index));
+    if (isObject(doc) && isObject(doc.entries)) {
+      if (typeof doc.api_origin === 'string') doc.api_origin = doc.api_origin.trim().replace(/\/+$/, '');
+      if (Object.entries(scope(config)).every(([key, value]) => doc[key] === value)) {
+        return new Map(Object.entries(doc.entries).filter(([, digest]) => typeof digest === 'string'));
+      }
+      console.log('Warning: push-index scope does not match this run. Performing a full push.');
+      return null;
+    }
+  } catch {
+    /* An unreadable index must never suppress an import. */
+  }
+  console.log('Warning: push-index.json is missing or invalid. Performing a full push.');
+  return null;
+}
+
+function hashes(values) {
+  const entries = new Map();
+  for (const [key, text] of values) entries.set(key, createHash('sha256').update(text).digest('hex'));
+  return entries;
+}
+
+export function preparePush(config, modules, local, full) {
+  const prior = previous(config, full);
+  const entries = new Map(prior);
+  const changed = new Set();
+  for (const [key, digest] of hashes(local)) {
+    if (prior?.get(key) !== digest) changed.add(key);
+    entries.set(key, digest);
+  }
+  const removed = prior ? [...prior.keys()].filter((key) => !local.has(key)).sort(compare) : [];
+  const base = config.base_language;
+  const payload = { base_language: base };
+  if (config.layout === 'flat') {
+    payload.strings = Object.fromEntries(Array.from(changed, (key) => [key, local.get(key)]));
+  } else {
+    payload.modules = Object.create(null);
+    for (const [slug, strings] of modules) {
+      const delta = prior
+        ? Object.fromEntries(Object.entries(strings).filter(([key]) => changed.has(slug + '/' + key)))
+        : strings;
+      if (!prior || Object.keys(delta).length) payload.modules[slug] = { [base]: delta };
+    }
+  }
+  return { payload, entries, partial: !!prior, count: changed.size, removed };
+}
+
+// Keep a marker after any ambiguous outcome, including a failed index write.
+export function markPending() {
+  try {
+    fs.closeSync(fs.openSync(pending, 'wx'));
+    return true;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (!fs.lstatSync(pending).isFile()) throw new Error('Invalid push-index.pending file.');
+    return false;
+  }
+}
+
+export function clearRejected(created, error) {
+  if (created && rejected.has(error.status)) fs.unlinkSync(pending);
+}
+
+function persist(config, entries, clear) {
+  try {
+    const sorted = Object.fromEntries([...entries].sort(([a], [b]) => compare(a, b)));
+    atomicWrite(index, JSON.stringify({ ...scope(config), entries: sorted }, null, 2) + '\n');
+    if (clear) fs.rmSync(pending, { force: true });
+  } catch (error) {
+    console.error(
+      'Warning: push-index.json could not be saved (' +
+        error.message +
+        '). The next push may resend the same keys.',
+    );
+  }
+}
+
+export function afterPush(config, entries) {
+  persist(config, entries, true);
+}
+
+export function afterPull(config, values, created) {
+  if (config.stage === 'draft') return persist(config, hashes(values), created);
+  try {
+    fs.rmSync(index, { force: true });
+    fs.rmSync(pending, { force: true });
+    console.log(
+      'Public pull updated base-language files; push-index removed. The next push will be a full push.',
+    );
+  } catch (error) {
+    console.error('Warning: push-index could not be removed (' + error.message + ').');
+  }
+}

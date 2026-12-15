@@ -1,0 +1,31 @@
+{
+  "name": "x-locale-cli",
+  "version": "0.1.0",
+  "description": "Sync translation files with x-locale",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "loc": "bin/loc.js"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "bundleDependencies": [
+    "commander",
+    "http-proxy-agent",
+    "https-proxy-agent",
+    "yaml"
+  ],
+  "dependencies": {
+    "commander": "11.1.0",
+    "http-proxy-agent": "7.0.2",
+    "https-proxy-agent": "7.0.6",
+    "yaml": "2.9.1"
+  }
+}
