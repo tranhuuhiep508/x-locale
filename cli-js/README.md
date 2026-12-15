@@ -5,40 +5,36 @@ It uses the same `loc` commands, project files and server API as the
 [Python CLI](../cli/README.md).
 Python, uv, admin access and a build toolchain are unnecessary to run it.
 
+## Install globally (recommended)
+
+With Node.js 18+ and npm installed, save the [team package](#build-the-package)
+in `~/Downloads`. Install it once to use `loc` from any project.
+
+```sh
+npm install -g ~/Downloads/x-locale-cli-0.1.0.tgz
+loc --help
+```
+
 ## Install from an offline package
 
-Ask a teammate with npm registry access to run these commands from the repository
-root and share the resulting `cli-js/x-locale-cli-0.1.0.tgz` through an approved
-channel. One archive works on both platforms. `npm pack` compiles the TypeScript
-source into separate JavaScript modules and includes all runtime dependencies.
-The destination computer needs only Node.js and npm for installation.
+If your proxy blocks npm or you have no internet access, use the same archive
+with `--offline`. It includes all runtime dependencies.
 
 ```sh
-cd cli-js
-npm ci
-npm pack
+npm install -g --offline ~/Downloads/x-locale-cli-0.1.0.tgz
+loc --help
 ```
 
-On the destination computer, use a separate install directory so your existing
-Python or standalone `loc` stays available. Adjust the archive path if needed.
+### If you lack permissions or already have a Python `loc`
+
+Install in your home directory to keep both versions. The PATH change applies
+to the current terminal. Run `command -v loc` to check which version is active.
 
 ```sh
-node --version
-npm install --global --prefix "$HOME/.local/loc-node" --offline --ignore-scripts \
-  --no-audit --no-fund --no-update-notifier "$HOME/Downloads/x-locale-cli-0.1.0.tgz"
-"$HOME/.local/loc-node/bin/loc" --help
-```
-
-To use Node's `loc` for this terminal session, put it first on your PATH.
-
-```sh
+npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.1.0.tgz
 export PATH="$HOME/.local/loc-node/bin:$PATH"
 command -v loc
 ```
-
-Add the export to `~/.zshrc` or `~/.bashrc` to make the choice permanent.
-To switch back, remove the export and start a fresh terminal. You can also
-call either executable by its full path.
 
 ## Use in a project
 
@@ -72,6 +68,21 @@ For TLS inspection, set `SSL_CERT_FILE` to an approved PEM CA bundle or
 `NODE_EXTRA_CA_CERTS` to additional trusted roots before starting Node.
 Certificate verification stays enabled. Use `XLOCALE_WEB_URL` for a separate
 review site and `X_LOCALE_JOB_TIMEOUT` to change the 1800-second job wait.
+
+## Build the package
+
+One teammate with npm registry access can build the archive from the repository
+root and share it through an approved channel. The same file works on macOS
+and Linux.
+
+```sh
+cd cli-js
+npm ci
+npm pack
+```
+
+`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.0.tgz`
+in `cli-js/`.
 
 ## Develop and test
 
