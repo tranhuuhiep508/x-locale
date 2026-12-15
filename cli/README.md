@@ -4,7 +4,54 @@ Sync locale files with an x-locale server.
 
 ## Install
 
-The CLI supports Python 3.9 or newer. The recommended setup is Git and
+### Standalone binary
+
+Use this option if you cannot install Python or uv. Each executable includes
+Python, its TLS library, and the CLI dependencies. Existing `.x-locale/config.yaml`
+files work unchanged.
+
+In GitHub Actions, open a trusted **Build standalone loc** run and download the
+artifact for your machine. If GitHub is blocked, a teammate can share the
+archive and checksum through an approved internal channel.
+
+| Machine | Artifact |
+| --- | --- |
+| Apple Silicon Mac | `loc-darwin-arm64` |
+| x86-64 Linux (built on Ubuntu 22.04, requires compatible glibc) | `loc-linux-x86_64` |
+
+Unzip the Actions artifact. From the folder containing the archive and checksum,
+run the following commands. On Linux, use `target=linux-x86_64`.
+
+```bash
+target=darwin-arm64
+shasum -a 256 -c "loc-$target.tar.gz.sha256" &&
+  mkdir -p "$HOME/.local/bin" &&
+  tar -xzf "loc-$target.tar.gz" -C "$HOME/.local/bin" loc
+export PATH="$HOME/.local/bin:$PATH"
+loc --help
+```
+
+Extraction replaces any existing `~/.local/bin/loc`. Add the `export` line to
+`~/.zshrc` or `~/.bashrc` to keep it on your PATH. The macOS build has an ad hoc
+signature only. If your Mac requires a notarized binary, use your organization's
+approved signing and distribution process.
+
+For a proxy that inspects HTTPS, set `SSL_CERT_FILE` to the path of an approved
+PEM CA bundle that includes your organization's CA. Certificate verification
+remains enabled.
+
+**Building locally or in CI**
+
+Run `bash cli/build-standalone.sh` from the repository root on the target
+platform with uv and OpenSSL installed. It builds `cli/dist/loc` using Python
+3.14 and tests `loc init` against a local TLS 1.3-only server. The
+[workflow](../.github/workflows/cli-standalone.yml) runs on CLI or workflow
+changes in pull requests and on `master`. You can also select **Run workflow**
+in Actions to build both targets on demand.
+
+### Install with uv
+
+The Python package supports Python 3.9 or newer. The recommended setup is Git and
 [uv](https://docs.astral.sh/uv/); if you cannot install uv, see
 [Install with pip](#install-with-pip-python-39-no-uv) below. To install uv on
 macOS or Linux:
