@@ -1,6 +1,6 @@
 import { isObject, message, type Config, type Overrides } from './types.js';
 import { LineCounter, parse, YAMLParseError } from 'yaml';
-import { configPath, readText } from './workspace.js';
+import { configPath, readText, resolveLinks } from './workspace.js';
 
 export const defaults = {
   api_url: 'http://localhost:8000',
@@ -103,7 +103,7 @@ export function loadConfig(options: Overrides): Config {
     project,
     base_language,
     web_url: text('web_url').trim(),
-    output_dir: options.outputDir ?? output,
+    output_dir: resolveLinks(options.outputDir ?? output),
     locales: options.locales === undefined ? configured : locales(options.locales),
     stage: options.stage ?? stage,
     layout: options.layout ?? layout,

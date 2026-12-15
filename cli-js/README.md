@@ -54,6 +54,10 @@ loc sync                      # Push, then pull using project defaults.
 
 Save local edits before pulling or syncing. Pull replaces in-scope files and
 removes stale ones. A push never deletes remote keys or publishes drafts.
+On both macOS and Linux, pull stops if a selected locale differs from another
+project locale only by case (for example, `en` and `EN`). Use a single spelling
+in the project settings and config to avoid overwriting a file on macOS.
+
 Use `loc <command> --help` for flags. See the shared [config](../cli/README.md#config--x-localeconfigyaml)
 and [command reference](../cli/README.md#commands) for flat and modular layouts,
 `--full`, draft/public behavior, and mismatch categories. Commander prints
@@ -68,6 +72,23 @@ For TLS inspection, set `SSL_CERT_FILE` to an approved PEM CA bundle or
 `NODE_EXTRA_CA_CERTS` to additional trusted roots before starting Node.
 Certificate verification stays enabled. Use `XLOCALE_WEB_URL` for a separate
 review site and `X_LOCALE_JOB_TIMEOUT` to change the 1800-second job wait.
+
+### Migrating an existing Python config
+
+If `loc status` reports `Invalid project_slug. Expected text.` or a similar
+error, check the named field in `.x-locale/config.yaml`. The Node CLI reads
+unquoted `y`, `Y`, `n` and `N` as YAML booleans. Quote those values when
+they represent text. For example, a project named `y` with output folder
+`n` can use these settings in both CLIs.
+
+```yaml
+project_slug: "y"
+output_dir: "n"
+manifest: true
+```
+
+Keep actual booleans such as `manifest` unquoted. Save the file and rerun
+`loc status`. You can keep the existing config and skip `loc init`.
 
 ## Build the package
 

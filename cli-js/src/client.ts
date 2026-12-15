@@ -1,6 +1,7 @@
 import { isObject, message, type Config, type ImportPayload } from './types.js';
 import http from 'node:http';
 import https from 'node:https';
+import { isIPv6 } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { HttpProxyAgent } from 'http-proxy-agent';
@@ -15,8 +16,15 @@ function agentFor(url: URL, ca?: Buffer) {
   const bypass = (env('NO_PROXY') || '').toLowerCase().split(/[,\s]+/);
   for (const entry of bypass) {
     if (entry === '*') return;
-    const host = entry.replace(/:\d+$/, '').replace(/^\*?\./, '');
-    if (/:\d+$/.test(entry) && !entry.endsWith(':' + port)) continue;
+    // Bare IPv6 literals have no port. Only [address]:port scopes one to a port.
+    const match = isIPv6(entry) ? null : /:(\d+)$/.exec(entry);
+    if (match && match[1] !== port) continue;
+    const host = entry.slice(0, match?.index).replace(/^\*?\./, '');
+    const address = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    if (isIPv6(address) && !address.includes('%')) {
+      if (new URL('http://[' + address + ']').hostname === url.hostname) return;
+      continue;
+    }
     if (host && (url.hostname === host || url.hostname.endsWith('.' + host))) return;
   }
   const Agent = secure ? HttpsProxyAgent : HttpProxyAgent;

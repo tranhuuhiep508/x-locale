@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   existsSync,
   rmSync,
@@ -75,6 +76,113 @@ async function workspace(t, layout = 'flat') {
 const config = '.x-locale/config.yaml';
 const index = '.x-locale/push-index.json';
 const pending = '.x-locale/push-index.pending';
+
+for (const layout of ['flat', 'modular']) {
+  test(layout + ' resolves symlinks before .. for reads, writes and index scope', async (t) => {
+    const { api, run, file, read, write, url } = await workspace(t, layout);
+    const subdir = layout === 'flat' ? '' : 'home/';
+    mkdirSync(file('shared/app'), { recursive: true });
+    mkdirSync(file('shared/locales/' + subdir), { recursive: true });
+    mkdirSync(file('locales/' + subdir), { recursive: true });
+    symlinkSync('shared/app', file('app'));
+    const source = 'shared/locales/' + subdir + 'en.json';
+    const other = 'locales/' + subdir + 'en.json';
+    write(source, '{"title":"Source"}');
+    write(other, '{"title":"Unrelated"}');
+    const dir = 'app/../locales';
+    await run(0, 'push', '--output-dir', dir);
+    const body = api.calls.at(-1).body;
+    assert.deepEqual(layout === 'flat' ? body.strings : body.modules.home.en, { title: 'Source' });
+    assert.equal(JSON.parse(read(index)).output_dir, realpathSync(file('shared/locales')));
+    if (layout === 'modular') {
+      api.data = {
+        modules: { home: api.data },
+        unassigned: { en: {}, ja: {} },
+        manifest: { modules: ['home'], locales: ['en', 'ja'], base_language: 'en' },
+      };
+    }
+    await run(0, 'init', '-u', url, '-o', dir, '-y');
+    await run(0, 'pull');
+    assert.equal(JSON.parse(read(source)).title, 'Hello');
+    assert.equal(JSON.parse(read(other)).title, 'Unrelated');
+    assert.match(await run(0, 'push'), /Nothing to push/);
+    if (layout === 'modular') {
+      delete api.data.modules.home.ja;
+      delete api.data.unassigned.ja;
+      api.data.manifest.locales = ['en'];
+    }
+    await run(0, 'status', '--output-dir', file('app') + '/../locales');
+  });
+}
+
+test('a fresh pull rejects case-only locale collisions before writing any files', async (t) => {
+  const { api, run, file } = await workspace(t);
+  api.state.locales = ['en', 'EN'];
+  api.data = { en: { title: 'Original' }, EN: { title: '' } };
+  const error = await run(1, 'pull', '--output-dir', 'fresh', '--locales', 'en,EN');
+  assert.match(error, /differ only by case/);
+  assert.match(error, /\ben\b/);
+  assert.match(error, /\bEN\b/);
+  assert.ok(!existsSync(file('fresh')));
+  assert.ok(!existsSync(file(index)));
+  assert.ok(!existsSync(file(pending)));
+});
+
+test('a partial pull cannot overwrite an unselected case variant', async (t) => {
+  const { api, run, read, write } = await workspace(t);
+  api.state.locales.push('EN');
+  api.data.EN = { title: 'Translation' };
+  write('locales/en.json', '{"title":"Source"}');
+  await run(1, 'pull', '--locales', 'EN');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'Source');
+  await run(0, 'pull', '--locales', 'ja');
+  assert.equal(JSON.parse(read('locales/ja.json')).title, 'こんにちは');
+});
+
+test('pruning tolerates unselected alias loops but rejects a loop on a write target', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  api.data = {
+    modules: { auth: api.data },
+    unassigned: { en: {}, ja: {} },
+    manifest: { modules: ['auth'], locales: ['en', 'ja'], base_language: 'en' },
+  };
+  mkdirSync(file('locales/auth'));
+  write('locales/auth/ko.json', '{}');
+  symlinkSync('loop', file('locales/auth/loop'));
+  symlinkSync('loop/target.json', file('locales/auth/ja.json'));
+  await run(0, 'pull', '--locales', 'en,ko');
+  assert.ok(!existsSync(file('locales/auth/ko.json')));
+  assert.equal(JSON.parse(read('locales/auth/en.json')).title, 'Hello');
+  const before = read(index);
+  api.data.modules.auth.en.title = 'Changed';
+  assert.match(await run(1, 'pull'), /symbolic links/);
+  assert.equal(JSON.parse(read('locales/auth/en.json')).title, 'Hello');
+  assert.equal(read(index), before);
+});
+
+test('NO_PROXY honors IPv6 addresses and bracketed ports', async (t) => {
+  const { api, run, env, url } = await workspace(t);
+  let direct = 0;
+  const origin = createServer((_req, res) => {
+    direct++;
+    res.end('{"slug":"demo","base_language":"en"}');
+  });
+  await new Promise((resolve, reject) => origin.once('error', reject).listen(0, '::1', resolve));
+  t.after(() => origin.close());
+  const port = origin.address().port;
+  const init = () => run(0, 'init', '-u', 'http://[::1]:' + port, '-y');
+  env.http_proxy = url;
+  delete env.no_proxy;
+  for (const entry of ['localhost,127.0.0.1,::1', '[::1]', '[::1]:' + port, '0:0:0:0:0:0:0:1']) {
+    env.NO_PROXY = entry;
+    await init();
+    assert.equal(api.calls.length, 1, 'proxy received a request for ' + entry);
+  }
+  assert.equal(direct, 4);
+  env.NO_PROXY = '[::1]:' + (port + 1);
+  await init();
+  assert.equal(api.calls.length, 2);
+});
 
 test('bootstrap, protected config, environment key and overwrite rules', async (t) => {
   const { api, file, read, run, url, write } = await workspace(t);

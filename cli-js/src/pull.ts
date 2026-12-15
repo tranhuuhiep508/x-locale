@@ -1,39 +1,19 @@
-import type { Config, CatalogExport, Strings, LocaleMaps, Manifest } from './types.js';
+import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, oldStrings } from './catalog.js';
-import { atomicWrite } from './workspace.js';
+import { atomicWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 
-// Resolve even dangling links, retaining intermediate entries needed by aliases.
-// Walk ".." only after following earlier links, just as the filesystem does.
-function resolveLinks(file: string, retained = new Set<string>()) {
-  let current = path.parse(file).root;
-  const parts = file.split(path.sep);
-  let hops = 0;
-  while (parts.length) {
-    const name = parts.shift();
-    if (!name || name === '.') continue;
-    if (name === '..') {
-      current = path.dirname(current);
-      continue;
-    }
-    const entry = path.join(current, name);
-    const info = inspect(entry);
-    if (info?.isSymbolicLink()) {
-      if (++hops > 40) throw new Error('Too many symbolic links in ' + file);
-      retained.add(entry);
-      const link = fs.readlinkSync(entry);
-      if (path.isAbsolute(link)) current = path.parse(link).root;
-      parts.unshift(...link.split(path.sep));
-    } else {
-      if (parts.length && info && !info.isDirectory())
-        throw new Error('Expected a directory, got file ' + entry);
-      current = entry;
-    }
+// A broken, unselected alias has no final target to protect from pruning.
+// Keep the intermediate links and propagate any other inspection error.
+function inspectAlias(file: string, retained: Set<string>) {
+  try {
+    return resolveLinks(file, retained);
+  } catch (error) {
+    if (!(error instanceof SymlinkLoopError)) throw error;
   }
-  return current;
 }
 
 function inside(root: string, target: string) {
@@ -70,16 +50,23 @@ interface LocaleFile {
 type Write = (LocaleFile & { strings: Strings }) | { file: string; manifest: Manifest };
 type Prune = LocaleFile | { file: string };
 
-export function planPull(config: Config, data: CatalogExport) {
-  const root = resolveLinks(path.resolve(config.output_dir));
+export function planPull(config: Config, { data, state }: Snapshot) {
+  const root = config.output_dir;
   const rootInfo = inspect(root);
   if (rootInfo && !rootInfo.isDirectory())
     throw new Error('Expected an output directory, got file ' + root);
   const modular = data.layout === 'modular';
-  const available = modular ? data.manifest.locales : Object.keys(data.maps);
-  const scope = [...new Set(config.locales.length ? config.locales : available)];
+  const scope = [...new Set(config.locales.length ? config.locales : state.locales)];
   for (const code of scope) {
     if (/[\\/\0]/.test(code)) throw new Error('Unsafe path segment: ' + code);
+  }
+  // A fresh checkout has no inodes to compare. Include unselected project
+  // locales so even a single-locale pull cannot replace a case variant.
+  const selected = new Map(scope.map((code) => [code.toLowerCase(), code]));
+  for (const code of [...scope, ...state.locales]) {
+    const other = selected.get(code.toLowerCase());
+    if (other && other !== code)
+      throw new Error('Locale filenames differ only by case: ' + other + ' and ' + code + '.');
   }
   const retained = new Set<string>();
   const writes: Write[] = [];
@@ -135,8 +122,8 @@ export function planPull(config: Config, data: CatalogExport) {
       const dir = path.join(root, slug);
       if (inspect(dir)?.isDirectory()) own(dir, slug);
       else if (inspect(dir)?.isSymbolicLink() && !path.extname(slug)) {
-        const linked = resolveLinks(dir, retained);
-        if (inspect(linked)?.isDirectory()) directories.add(linked);
+        const linked = inspectAlias(dir, retained);
+        if (linked && inspect(linked)?.isDirectory()) directories.add(linked);
       }
     }
   } else {
@@ -152,7 +139,8 @@ export function planPull(config: Config, data: CatalogExport) {
         if (!/\.json$/i.test(name)) continue;
         const file = path.join(dir, name);
         if (inspect(file)?.isSymbolicLink() && !candidates.has(identity(file))) {
-          retained.add(resolveLinks(file, retained));
+          const target = inspectAlias(file, retained);
+          if (target) retained.add(target);
         }
       }
     }

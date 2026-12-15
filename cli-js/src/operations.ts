@@ -72,7 +72,7 @@ export async function push(config: Config, { full = false, dryRun = false }: Pus
 export async function pull(config: Config) {
   const locale = config.locales.length === 1 ? config.locales[0] : undefined;
   const snapshot = await download(config, 'Pull', locale);
-  const plan = planPull(config, snapshot.data);
+  const plan = planPull(config, snapshot);
   const created = plan.baseTouched && markPending();
   const report = applyPull(plan);
   if (plan.baseTouched) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)), created);

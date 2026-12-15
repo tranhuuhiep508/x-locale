@@ -5,6 +5,38 @@ import { spawnSync } from 'node:child_process';
 
 export const configPath = '.x-locale/config.yaml';
 
+export class SymlinkLoopError extends Error {}
+
+// Resolve even dangling links, retaining intermediate entries needed by aliases.
+// Walk ".." only after following earlier links, just as the filesystem does.
+export function resolveLinks(file: string, retained = new Set<string>()) {
+  let current = path.parse(file).root || process.cwd();
+  const parts = file.split(path.sep);
+  let hops = 0;
+  while (parts.length) {
+    const name = parts.shift();
+    if (!name || name === '.') continue;
+    if (name === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const entry = path.join(current, name);
+    const info = fs.lstatSync(entry, { throwIfNoEntry: false });
+    if (info?.isSymbolicLink()) {
+      if (++hops > 40) throw new SymlinkLoopError('Too many symbolic links in ' + file);
+      retained.add(entry);
+      const link = fs.readlinkSync(entry);
+      if (path.isAbsolute(link)) current = path.parse(link).root;
+      parts.unshift(...link.split(path.sep));
+    } else {
+      if (parts.length && info && !info.isDirectory())
+        throw new Error('Expected a directory, got file ' + entry);
+      current = entry;
+    }
+  }
+  return current;
+}
+
 export function readText(file: string) {
   return new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
 }
