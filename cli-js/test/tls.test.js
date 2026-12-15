@@ -49,7 +49,7 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const env = { X_LOCALE_API_KEY: 'tls-key', NO_PROXY: '*' };
-  const bin = fileURLToPath(new URL('../bin/loc.js', import.meta.url));
+  const bin = process.env.LOC_TEST_BIN || fileURLToPath(new URL('../dist/loc.js', import.meta.url));
   const args = [bin, 'init', '-y', '-u', 'https://127.0.0.1:' + server.address().port];
   const run = () => promisify(execFile)(process.execPath, args, { cwd, env, timeout: 10000 });
   await assert.rejects(run(), (error) => error.code === 1 && /certificate/i.test(error.stderr));

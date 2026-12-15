@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { compare } from './catalog.js';
-import { isObject } from './config.js';
+import { isObject, message, type Config, type Values, type Catalog, type ImportPayload } from './types.js';
 import { readText, atomicWrite } from './workspace.js';
 
 const index = '.x-locale/push-index.json';
 const pending = '.x-locale/push-index.pending';
 const rejected = new Set([400, 401, 403, 404, 409, 413, 415, 422]);
 
-function scope(config) {
+function scope(config: Config) {
   return {
     version: 2,
     project_id: config.project,
@@ -19,7 +19,7 @@ function scope(config) {
   };
 }
 
-function previous(config, full) {
+function previous(config: Config, full: boolean): Values | null {
   if (full) return null;
   if (fs.existsSync(pending)) {
     console.log(
@@ -29,11 +29,15 @@ function previous(config, full) {
   }
   if (!fs.existsSync(index)) return null;
   try {
-    const doc = JSON.parse(readText(index));
+    const doc: unknown = JSON.parse(readText(index));
     if (isObject(doc) && isObject(doc.entries)) {
       if (typeof doc.api_origin === 'string') doc.api_origin = doc.api_origin.trim().replace(/\/+$/, '');
       if (Object.entries(scope(config)).every(([key, value]) => doc[key] === value)) {
-        return new Map(Object.entries(doc.entries).filter(([, digest]) => typeof digest === 'string'));
+        return new Map(
+          Object.entries(doc.entries).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        );
       }
       console.log('Warning: push-index scope does not match this run. Performing a full push.');
       return null;
@@ -45,27 +49,38 @@ function previous(config, full) {
   return null;
 }
 
-function hashes(values) {
-  const entries = new Map();
+function hashes(values: Values): Values {
+  const entries: Values = new Map();
   for (const [key, text] of values) entries.set(key, createHash('sha256').update(text).digest('hex'));
   return entries;
 }
 
-export function preparePush(config, modules, local, full) {
+export interface PushPlan {
+  payload: ImportPayload;
+  entries: Values;
+  partial: boolean;
+  count: number;
+  removed: string[];
+}
+
+export function preparePush(config: Config, modules: Catalog, local: Values, full: boolean): PushPlan {
   const prior = previous(config, full);
   const entries = new Map(prior);
-  const changed = new Set();
+  const changed = new Set<string>();
   for (const [key, digest] of hashes(local)) {
     if (prior?.get(key) !== digest) changed.add(key);
     entries.set(key, digest);
   }
   const removed = prior ? [...prior.keys()].filter((key) => !local.has(key)).sort(compare) : [];
   const base = config.base_language;
-  const payload = { base_language: base };
+  let payload: ImportPayload;
   if (config.layout === 'flat') {
-    payload.strings = Object.fromEntries(Array.from(changed, (key) => [key, local.get(key)]));
+    payload = {
+      base_language: base,
+      strings: Object.fromEntries(Array.from(changed, (key) => [key, local.get(key)!])),
+    };
   } else {
-    payload.modules = Object.create(null);
+    payload = { base_language: base, modules: Object.create(null) };
     for (const [slug, strings] of modules) {
       const delta = prior
         ? Object.fromEntries(Object.entries(strings).filter(([key]) => changed.has(slug + '/' + key)))
@@ -82,17 +97,18 @@ export function markPending() {
     fs.closeSync(fs.openSync(pending, 'wx'));
     return true;
   } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
+    if (!isObject(error) || error.code !== 'EEXIST') throw error;
     if (!fs.lstatSync(pending).isFile()) throw new Error('Invalid push-index.pending file.');
     return false;
   }
 }
 
-export function clearRejected(created, error) {
-  if (created && rejected.has(error.status)) fs.unlinkSync(pending);
+export function clearRejected(created: boolean, error: unknown) {
+  if (created && isObject(error) && typeof error.status === 'number' && rejected.has(error.status))
+    fs.unlinkSync(pending);
 }
 
-function persist(config, entries, clear) {
+function persist(config: Config, entries: Values, clear: boolean) {
   try {
     const sorted = Object.fromEntries([...entries].sort(([a], [b]) => compare(a, b)));
     atomicWrite(index, JSON.stringify({ ...scope(config), entries: sorted }, null, 2) + '\n');
@@ -100,17 +116,17 @@ function persist(config, entries, clear) {
   } catch (error) {
     console.error(
       'Warning: push-index.json could not be saved (' +
-        error.message +
+        message(error) +
         '). The next push may resend the same keys.',
     );
   }
 }
 
-export function afterPush(config, entries) {
+export function afterPush(config: Config, entries: Values) {
   persist(config, entries, true);
 }
 
-export function afterPull(config, values, created) {
+export function afterPull(config: Config, values: Values, created: boolean) {
   if (config.stage === 'draft') return persist(config, hashes(values), created);
   try {
     fs.rmSync(index, { force: true });
@@ -119,6 +135,6 @@ export function afterPull(config, values, created) {
       'Public pull updated base-language files; push-index removed. The next push will be a full push.',
     );
   } catch (error) {
-    console.error('Warning: push-index could not be removed (' + error.message + ').');
+    console.error('Warning: push-index could not be removed (' + message(error) + ').');
   }
 }

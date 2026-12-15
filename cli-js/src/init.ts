@@ -1,3 +1,4 @@
+import { isObject, type Overrides } from './types.js';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
@@ -6,7 +7,15 @@ import { defaults, localeCode, normalizeUrl, validateKey } from './config.js';
 import { atomicWrite, configPath } from './workspace.js';
 import { request } from './client.js';
 
-async function ask(label, fallback = '', secret = false) {
+interface InitOptions extends Omit<Overrides, 'locales'> {
+  apiKey?: string;
+  apiUrl?: string;
+  webUrl?: string;
+  baseLanguage?: string;
+  yes?: boolean;
+}
+
+async function ask(label: string, fallback = '', secret = false) {
   const prompt = label + (fallback ? ' [' + fallback + ']' : '') + ': ';
   const output = secret
     ? new Writable({
@@ -26,7 +35,7 @@ async function ask(label, fallback = '', secret = false) {
   }
 }
 
-export async function init(opts) {
+export async function init(opts: InitOptions) {
   const wizard = process.stdin.isTTY && Object.keys(opts).length === 0;
   if (wizard) console.log('loc init — connect this directory to a project');
   const api = wizard ? await ask('API URL', defaults.api_url) : (opts.apiUrl ?? defaults.api_url);
@@ -47,7 +56,7 @@ export async function init(opts) {
   validateKey(api_key, fromEnv ? 'X_LOCALE_API_KEY' : 'API key');
   console.log('Discovering project…');
   const project = await request({ api_url, api_key }, 'bootstrap', 'Bootstrap');
-  if (!project?.slug || typeof project.slug !== 'string')
+  if (!isObject(project) || !project.slug || typeof project.slug !== 'string')
     throw new Error('Bootstrap failed: server did not return a project.');
   const base_language = project.base_language || 'en';
   const targets = project.target_languages ?? [];
@@ -56,7 +65,7 @@ export async function init(opts) {
     !localeCode(base_language) ||
     !Array.isArray(targets) ||
     !targets.every(localeCode) ||
-    !['flat', 'modular'].includes(layout)
+    (layout !== 'flat' && layout !== 'modular')
   ) {
     throw new Error('Bootstrap failed: invalid project languages or layout.');
   }
@@ -86,7 +95,7 @@ export async function init(opts) {
   const output_dir = wizard
     ? await ask('Output directory', defaults.output_dir)
     : opts.outputDir?.trim() || defaults.output_dir;
-  let stage = opts.stage ?? defaults.stage;
+  let stage: string = opts.stage ?? defaults.stage;
   if (wizard) {
     do {
       stage = (await ask('Pull stage', defaults.stage)).toLowerCase();

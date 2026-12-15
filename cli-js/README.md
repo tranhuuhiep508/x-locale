@@ -1,14 +1,17 @@
 # loc for Node.js
 
-This Commander.js CLI runs on Node.js 18+ on macOS and Linux. It uses the same
-`loc` commands, project files and server API as the [Python CLI](../cli/README.md).
+This TypeScript CLI uses Commander.js and runs on Node.js 18+ on macOS and Linux.
+It uses the same `loc` commands, project files and server API as the
+[Python CLI](../cli/README.md).
 Python, uv, admin access and a build toolchain are unnecessary to run it.
 
 ## Install from an offline package
 
 Ask a teammate with npm registry access to run these commands from the repository
 root and share the resulting `cli-js/x-locale-cli-0.1.0.tgz` through an approved
-channel. One archive works on both platforms and includes its npm dependencies.
+channel. One archive works on both platforms. `npm pack` compiles the TypeScript
+source into separate JavaScript modules and includes all runtime dependencies.
+The destination computer needs only Node.js and npm for installation.
 
 ```sh
 cd cli-js
@@ -22,7 +25,7 @@ Python or standalone `loc` stays available. Adjust the archive path if needed.
 ```sh
 node --version
 npm install --global --prefix "$HOME/.local/loc-node" --offline --ignore-scripts \
-  --no-audit --no-fund "$HOME/Downloads/x-locale-cli-0.1.0.tgz"
+  --no-audit --no-fund --no-update-notifier "$HOME/Downloads/x-locale-cli-0.1.0.tgz"
 "$HOME/.local/loc-node/bin/loc" --help
 ```
 
@@ -72,12 +75,16 @@ review site and `X_LOCALE_JOB_TIMEOUT` to change the 1800-second job wait.
 
 ## Develop and test
 
-From the repository root, run `npm ci --prefix cli-js`, then
-`node cli-js/bin/loc.js --help`. Use an absolute path to that script when
-working in a different project.
+Run these commands from the repository root. The TypeScript compiler emits
+ES modules from `cli-js/src/` into `cli-js/dist/`. Use the absolute path to
+`dist/loc.js` to run a development build in another project.
 
 ```sh
-npm test --prefix cli-js
+npm ci --prefix cli-js
+npm run typecheck --prefix cli-js  # Check types without writing files.
+npm run build --prefix cli-js
+node cli-js/dist/loc.js --help
+npm test --prefix cli-js           # Rebuild and run the command tests.
 cd cli
 CLI_E2E_RUNTIME=node uv run pytest tests/e2e -m e2e
 ```

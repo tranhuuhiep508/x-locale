@@ -1,7 +1,18 @@
-import { isObject, localeCode } from './config.js';
+import {
+  isObject,
+  type Config,
+  type SyncState,
+  type Stage,
+  type Values,
+  type CatalogExport,
+  type LocaleMaps,
+  type Manifest,
+  type ImportResult,
+} from './types.js';
+import { localeCode } from './config.js';
 import { compare } from './catalog.js';
 
-function requireField(valid, field, expected) {
+function requireField(valid: boolean, field: string, expected: string): asserts valid {
   if (!valid)
     throw new Error(
       'Invalid server response at ' +
@@ -12,9 +23,9 @@ function requireField(valid, field, expected) {
     );
 }
 
-const slug = (name) => /^[a-z][a-z0-9_-]*$/.test(name);
+const slug = (name: string) => /^[a-z][a-z0-9_-]*$/.test(name);
 
-export function validateState(config, state, stage) {
+export function validateState(config: Config, state: unknown, stage: Stage): asserts state is SyncState {
   requireField(isObject(state), 'sync-state', 'an object');
   requireField(state.layout === config.layout, 'sync-state.layout', config.layout);
   requireField(state.stage === stage, 'sync-state.stage', stage);
@@ -56,18 +67,17 @@ export function validateState(config, state, stage) {
         "'. Refresh config with loc init.",
     );
   }
-  return state;
 }
 
-export function rejectDeleted(config, state, local) {
-  const identity = (key) =>
+export function rejectDeleted(config: Config, state: SyncState, local: Values) {
+  const identity = (key: string) =>
     config.layout === 'modular' && !state.allow_duplicate_keys ? key.slice(key.indexOf('/') + 1) : key;
   const wanted = new Set(Array.from(local.keys(), identity));
   const lines = [];
   for (const [list, label] of [
     [state.pending_remove, 'Pending remove'],
     [state.tombstones, 'Tombstones'],
-  ]) {
+  ] as const) {
     const blocked = list.filter((key) => wanted.has(identity(key))).sort(compare);
     if (blocked.length) lines.push(label + ': ' + blocked.join(', '));
   }
@@ -78,9 +88,9 @@ export function rejectDeleted(config, state, local) {
     );
 }
 
-export function validateResult(result, dryRun) {
-  const count = (n) => Number.isSafeInteger(n) && n >= 0;
-  const diff = result?.diff;
+export function validateResult(result: unknown, dryRun: boolean): asserts result is ImportResult {
+  const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  const diff = isObject(result) ? result.diff : undefined;
   if (
     !isObject(result) ||
     result.dry_run !== dryRun ||
@@ -99,7 +109,7 @@ export function validateResult(result, dryRun) {
   }
 }
 
-function sameSet(list, expected) {
+function sameSet(list: unknown, expected: Set<string>): list is string[] {
   return (
     Array.isArray(list) &&
     list.length === expected.size &&
@@ -108,10 +118,15 @@ function sameSet(list, expected) {
   );
 }
 
-export function validateExport(config, data, state, locale) {
+export function validateExport(
+  config: Config,
+  data: unknown,
+  state: SyncState,
+  locale?: string,
+): CatalogExport {
   const expected = new Set(locale ? [locale] : state.locales);
   requireField(!locale || state.locales.includes(locale), 'export locales', 'current project locales');
-  function maps(value, field) {
+  function maps(value: unknown, field: string): asserts value is LocaleMaps {
     requireField(
       isObject(value) && sameSet(Object.keys(value), expected),
       field,
@@ -125,29 +140,37 @@ export function validateExport(config, data, state, locale) {
       );
     }
   }
-  if (config.layout === 'flat') return maps(data, 'export');
-  requireField(isObject(data?.modules), 'export.modules', 'an object');
+  if (config.layout === 'flat') {
+    maps(data, 'export');
+    return { layout: 'flat', maps: data };
+  }
+  requireField(isObject(data) && isObject(data.modules), 'export.modules', 'an object');
+  const modules: Record<string, LocaleMaps> = Object.create(null);
   for (const [name, value] of Object.entries(data.modules)) {
     requireField(slug(name), 'export.modules', 'safe module slugs');
     maps(value, 'export.modules.' + name);
+    modules[name] = value;
   }
   maps(data.unassigned, 'export.unassigned');
-  const m = data.manifest;
-  requireField(isObject(m), 'export.manifest', 'an object');
-  requireField(
-    sameSet(m.modules, new Set(Object.keys(data.modules))),
-    'export.manifest.modules',
-    'a list matching the export',
-  );
-  requireField(sameSet(m.locales, expected), 'export.manifest.locales', 'a list matching the export');
-  requireField(
-    m.base_language === state.base_language,
-    'export.manifest.base_language',
-    state.base_language,
-  );
-  requireField(
-    !('content_hash' in m) || typeof m.content_hash === 'string',
-    'export.manifest.content_hash',
-    'a string',
-  );
+  function validateManifest(m: unknown): asserts m is Manifest {
+    requireField(isObject(m), 'export.manifest', 'an object');
+    requireField(
+      sameSet(m.modules, new Set(Object.keys(modules))),
+      'export.manifest.modules',
+      'a list matching the export',
+    );
+    requireField(sameSet(m.locales, expected), 'export.manifest.locales', 'a list matching the export');
+    requireField(
+      m.base_language === state.base_language,
+      'export.manifest.base_language',
+      state.base_language,
+    );
+    requireField(
+      !('content_hash' in m) || typeof m.content_hash === 'string',
+      'export.manifest.content_hash',
+      'a string',
+    );
+  }
+  validateManifest(data.manifest);
+  return { layout: 'modular', modules, unassigned: data.unassigned, manifest: data.manifest };
 }

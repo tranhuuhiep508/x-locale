@@ -32,13 +32,16 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci --ignore-scripts
       - run: npm test
-      - name: Install the bundled package with an empty cache
+      - name: Test the compiled npm package offline with an empty cache
         run: |
           archive=$(npm pack --silent)
           npm install --global --prefix "$RUNNER_TEMP/loc-node" --offline --ignore-scripts \
-            --cache "$RUNNER_TEMP/empty-cache" --no-audit --no-fund "./$archive"
-          cd "$RUNNER_TEMP"
-          ./loc-node/bin/loc --help
+            --cache "$RUNNER_TEMP/empty-cache" --no-audit --no-fund --no-update-notifier "./$archive"
+          package="$RUNNER_TEMP/loc-node/lib/node_modules/x-locale-cli"
+          test -f "$package/dist/operations.js"
+          test ! -e "$package/node_modules/typescript"
+          "$RUNNER_TEMP/loc-node/bin/loc" --help
+          LOC_TEST_BIN="$RUNNER_TEMP/loc-node/bin/loc" node --test
 
   cli-e2e:
     name: cli-e2e
@@ -117,6 +120,7 @@ jobs:
       - name: Run the same scenarios with Commander and test migration
         run: |
           npm ci --prefix cli-js --ignore-scripts
+          npm run build --prefix cli-js
           cd cli && uv run pytest tests/e2e -m e2e -v --tb=short
         env:
           CI: true

@@ -1,8 +1,18 @@
+import {
+  isObject,
+  type Config,
+  type SyncState,
+  type Values,
+  type ImportResult,
+  type Change,
+} from './types.js';
+import type { PushPlan } from './push-index.js';
+import type { PullReport } from './pull.js';
 import path from 'node:path';
 import { compare } from './catalog.js';
 import { reviewBase } from './config.js';
 
-function section(title, items, hint = '', total = items.length, limit = 100) {
+function section(title: string, items: string[], hint = '', total = items.length, limit = 100) {
   if (!total && !items.length) return;
   console.log('\n' + title + ' (' + total + ')');
   if (hint) console.log(hint);
@@ -11,11 +21,24 @@ function section(title, items, hint = '', total = items.length, limit = 100) {
   if (remaining > 0) console.log('    … and ' + remaining + ' more');
 }
 
-function duration(ms) {
+function duration(ms: number) {
   return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s';
 }
 
-export function pushReport(config, plan, result, { full, dryRun, start, ready, modules }) {
+interface PushDetails {
+  full: boolean;
+  dryRun: boolean;
+  start: number;
+  ready: number;
+  modules: number;
+}
+
+export function pushReport(
+  config: Config,
+  plan: PushPlan,
+  result: ImportResult | undefined,
+  { full, dryRun, start, ready, modules }: PushDetails,
+) {
   const end = performance.now();
   const source =
     config.layout === 'flat'
@@ -26,9 +49,9 @@ export function pushReport(config, plan, result, { full, dryRun, start, ready, m
   );
   console.log('  Keys to send (local)  ' + plan.count);
   const diff = result?.diff ?? {};
-  const keys = (field) =>
+  const keys = (field: Change) =>
     (diff[field] ?? [])
-      .map((v) => (typeof v === 'string' ? v : v?.key))
+      .map((v) => (isObject(v) ? v.key : v))
       .filter((key) => typeof key === 'string')
       .sort(compare);
   const created = diff.create_count ?? diff.create?.length ?? result?.created ?? 0;
@@ -77,18 +100,19 @@ export function pushReport(config, plan, result, { full, dryRun, start, ready, m
   }
 }
 
-export function pullReport(config, plan, state) {
-  const writes = plan.writes.filter((item) => item.locale);
-  const deleted = plan.prune.filter((item) => item.locale);
+type Changes = Map<string, string[]>;
+export function pullReport(config: Config, plan: PullReport, state: SyncState) {
+  const { writes, deleted } = plan;
   if (!writes.length && !deleted.length) return console.log('No locale files written.');
-  const created = new Map(),
-    updated = new Map(),
-    removed = new Map();
-  for (const { slug, locale, before, strings = {} } of [...writes, ...deleted]) {
-    function add(group, key) {
+  const created = new Map<string, string[]>(),
+    updated = new Map<string, string[]>(),
+    removed = new Map<string, string[]>();
+  for (const { slug, locale, before, strings } of [...writes, ...deleted]) {
+    function add(group: Changes, key: string) {
       const id = slug ? slug + '/' + key : key;
-      if (!group.has(id)) group.set(id, []);
-      group.get(id).push(locale);
+      const locales = group.get(id) ?? [];
+      locales.push(locale);
+      group.set(id, locales);
     }
     for (const [key, text] of Object.entries(strings)) {
       if (!Object.hasOwn(before, key)) add(created, key);
@@ -98,18 +122,18 @@ export function pullReport(config, plan, state) {
   }
   const pending = new Set(state.pending_remove),
     tombstones = new Set(state.tombstones);
-  function reason(key) {
+  function reason(key: string) {
     if (pending.has(key)) return 'pending remove on x-locale';
     if (tombstones.has(key)) return 'tombstone on x-locale';
     return key.startsWith('_unassigned/')
       ? '_unassigned (CLI will not push)'
       : 'local only — not on x-locale';
   }
-  const lines = (group) =>
+  const lines = (group: Changes) =>
     [...group.keys()]
       .sort(compare)
       .map(
-        (key) => key + '  ' + group.get(key).join(', ') + (group === removed ? ' · ' + reason(key) : ''),
+        (key) => key + '  ' + group.get(key)!.join(', ') + (group === removed ? ' · ' + reason(key) : ''),
       );
   console.log('Pull  ' + config.layout + ' · ' + config.stage + ' · ' + writes.length + ' files');
   console.log(
@@ -141,12 +165,18 @@ export function pullReport(config, plan, state) {
   );
 }
 
-export function statusReport(config, local, remote, state, sync) {
+export function statusReport(
+  config: Config,
+  local: Values,
+  remote: Values,
+  state: SyncState,
+  sync: boolean,
+) {
   const pending = new Set(state.pending_remove),
     tombstones = new Set(state.tombstones);
   const keys = [...local.keys()].sort(compare);
   const extra = keys.filter((k) => !remote.has(k) && !pending.has(k) && !tombstones.has(k));
-  const issues = [
+  const issues: [string, string[], string][] = [
     [
       'Missing locally',
       [...remote.keys()].filter((k) => !local.has(k)).sort(compare),

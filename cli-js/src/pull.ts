@@ -1,13 +1,14 @@
+import type { Config, CatalogExport, Strings, LocaleMaps, Manifest } from './types.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, oldStrings } from './catalog.js';
 import { atomicWrite } from './workspace.js';
 
-const inspect = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
+const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 
 // Resolve even dangling links, retaining intermediate entries needed by aliases.
 // Walk ".." only after following earlier links, just as the filesystem does.
-function resolveLinks(file, retained = new Set()) {
+function resolveLinks(file: string, retained = new Set<string>()) {
   let current = path.parse(file).root;
   const parts = file.split(path.sep);
   let hops = 0;
@@ -35,7 +36,7 @@ function resolveLinks(file, retained = new Set()) {
   return current;
 }
 
-function inside(root, target) {
+function inside(root: string, target: string) {
   const rel = path.relative(root, target);
   if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
     throw new Error('Refusing to write outside ' + root + ': ' + target);
@@ -43,14 +44,14 @@ function inside(root, target) {
   return target;
 }
 
-function checkFile(file) {
+function checkFile(file: string) {
   const stat = inspect(file);
   if (stat && !stat.isFile() && !stat.isSymbolicLink())
     throw new Error('Expected a locale file, got directory ' + file);
 }
 
 // Different spellings may name the same entry on case-insensitive filesystems.
-function identity(file) {
+function identity(file: string) {
   const stat = inspect(file);
   if (!stat) return file;
   const parent = fs.statSync(path.dirname(file));
@@ -61,40 +62,54 @@ function identity(file) {
   return [parent.dev, parent.ino, stat.dev, stat.ino, distinct ? name : folded].join(':');
 }
 
-export function planPull(config, data) {
+interface LocaleFile {
+  file: string;
+  locale: string;
+  slug: string;
+}
+type Write = (LocaleFile & { strings: Strings }) | { file: string; manifest: Manifest };
+type Prune = LocaleFile | { file: string };
+
+export function planPull(config: Config, data: CatalogExport) {
   const root = resolveLinks(path.resolve(config.output_dir));
   const rootInfo = inspect(root);
   if (rootInfo && !rootInfo.isDirectory())
     throw new Error('Expected an output directory, got file ' + root);
-  const modular = config.layout === 'modular';
-  const available = modular ? data.manifest.locales : Object.keys(data);
+  const modular = data.layout === 'modular';
+  const available = modular ? data.manifest.locales : Object.keys(data.maps);
   const scope = [...new Set(config.locales.length ? config.locales : available)];
   for (const code of scope) {
     if (/[\\/\0]/.test(code)) throw new Error('Unsafe path segment: ' + code);
   }
-  const retained = new Set();
-  const writes = [];
-  const targets = new Set();
-  const candidates = new Map();
-  const directories = new Set();
+  const retained = new Set<string>();
+  const writes: Write[] = [];
+  const targets = new Set<string>();
+  const candidates = new Map<string, Prune>();
+  const directories = new Set<string>();
 
-  function write(file, strings, locale, slug) {
+  function writeTarget(file: string) {
     const target = inside(root, resolveLinks(file, retained));
     checkFile(target);
     const id = identity(target);
     if (targets.has(id)) throw new Error('Locale files and manifest must resolve to distinct paths');
     targets.add(id);
     retained.add(target);
-    writes.push({ file: target, strings, locale, slug });
+    return target;
   }
 
-  function planMaps(slug, maps) {
+  function planMaps(slug: string, maps: LocaleMaps) {
     for (const code of scope) {
-      if (Object.hasOwn(maps, code)) write(path.join(root, slug, code + '.json'), maps[code], code, slug);
+      if (!Object.hasOwn(maps, code)) continue;
+      writes.push({
+        file: writeTarget(path.join(root, slug, code + '.json')),
+        strings: maps[code],
+        locale: code,
+        slug,
+      });
     }
   }
 
-  function own(dir, slug) {
+  function own(dir: string, slug: string) {
     directories.add(dir);
     for (const locale of scope) {
       const file = path.join(dir, locale + '.json');
@@ -112,7 +127,7 @@ export function planPull(config, data) {
       planMaps('_unassigned', data.unassigned);
     }
     const manifest = path.join(root, 'manifest.json');
-    if (config.manifest) write(manifest, data.manifest);
+    if (config.manifest) writes.push({ file: writeTarget(manifest), manifest: data.manifest });
     else if (inspect(manifest)) candidates.set(identity(manifest), { file: manifest });
     own(inside(root, resolveLinks(path.join(root, '_unassigned'))), '_unassigned');
     for (const slug of children(root)) {
@@ -125,7 +140,7 @@ export function planPull(config, data) {
       }
     }
   } else {
-    planMaps('', data);
+    planMaps('', data.maps);
     own(root, '');
   }
 
@@ -145,21 +160,38 @@ export function planPull(config, data) {
   }
   const prune = [...candidates.values()];
   for (const { file } of prune) checkFile(file);
-  const baseTouched = [...writes, ...prune].some((item) => item.locale === config.base_language);
+  const baseTouched = [...writes, ...prune].some(
+    (item) => 'locale' in item && item.locale === config.base_language,
+  );
   return { root, modular, writes, prune, baseTouched };
 }
 
-export function applyPull({ root, modular, writes, prune }) {
+interface FileChange extends LocaleFile {
+  before: Strings;
+  strings: Strings;
+}
+
+export interface PullReport {
+  root: string;
+  modular: boolean;
+  writes: FileChange[];
+  deleted: FileChange[];
+}
+
+export function applyPull({ root, modular, writes, prune }: ReturnType<typeof planPull>): PullReport {
   fs.mkdirSync(root, { recursive: true });
+  const written: FileChange[] = [];
+  const deleted: FileChange[] = [];
   for (const item of writes) {
-    if (item.locale) item.before = oldStrings(item.file);
-    atomicWrite(
-      item.file,
-      item.locale ? localeJson(item.strings) : JSON.stringify(item.strings, null, 2) + '\n',
-    );
+    if ('manifest' in item) {
+      atomicWrite(item.file, JSON.stringify(item.manifest, null, 2) + '\n');
+    } else {
+      written.push({ ...item, before: oldStrings(item.file) });
+      atomicWrite(item.file, localeJson(item.strings));
+    }
   }
   for (const item of prune) {
-    if (item.locale) item.before = oldStrings(item.file);
+    if ('locale' in item) deleted.push({ ...item, before: oldStrings(item.file), strings: {} });
     fs.unlinkSync(item.file);
   }
   if (modular) {
@@ -174,4 +206,5 @@ export function applyPull({ root, modular, writes, prune }) {
       }
     }
   }
+  return { root, modular, writes: written, deleted };
 }

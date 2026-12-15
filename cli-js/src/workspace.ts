@@ -5,11 +5,11 @@ import { spawnSync } from 'node:child_process';
 
 export const configPath = '.x-locale/config.yaml';
 
-export function readText(file) {
+export function readText(file: string) {
   return new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
 }
 
-export function atomicWrite(file, text, mode) {
+export function atomicWrite(file: string, text: string, mode?: number) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const temp = path.join(dir, '.' + randomUUID() + '.tmp');
@@ -18,7 +18,8 @@ export function atomicWrite(file, text, mode) {
     try {
       fs.writeFileSync(fd, text);
       const previous = fs.lstatSync(file, { throwIfNoEntry: false });
-      if (mode || previous?.isFile()) fs.fchmodSync(fd, mode ?? previous.mode & 0o777);
+      if (mode !== undefined) fs.fchmodSync(fd, mode);
+      else if (previous?.isFile()) fs.fchmodSync(fd, previous.mode & 0o777);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -31,7 +32,7 @@ export function atomicWrite(file, text, mode) {
 
 // flock belongs to the open file description. A short-lived helper locks
 // our inherited descriptor, and Node retains it through both phases of sync.
-export async function withLock(operation) {
+export async function withLock<T>(operation: () => Promise<T>): Promise<T> {
   const fd = fs.openSync('.x-locale/workspace.lock', 'a+');
   try {
     const [cmd, ...args] =

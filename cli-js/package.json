@@ -7,14 +7,16 @@
     "node": ">=18"
   },
   "bin": {
-    "loc": "bin/loc.js"
+    "loc": "dist/loc.js"
   },
   "files": [
-    "bin",
-    "src"
+    "dist/*.js"
   ],
   "scripts": {
-    "test": "node --test"
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run build --silent",
+    "test": "npm run build && node --test"
   },
   "bundleDependencies": [
     "commander",
@@ -27,5 +29,9 @@
     "http-proxy-agent": "7.0.2",
     "https-proxy-agent": "7.0.6",
     "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "18.19.130",
+    "typescript": "5.9.3"
   }
 }

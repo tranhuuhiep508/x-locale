@@ -481,7 +481,7 @@ def run_locale(
     timeout: float = 120.0,
 ) -> CliResult:
     if os.environ.get("CLI_E2E_RUNTIME") == "node":
-        command = ["node", str(REPO_ROOT / "cli-js/bin/loc.js"), *args]
+        command = ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), *args]
     else:
         command = ["uv", "run", "--project", str(CLI_ROOT), "loc", *args]
     merged = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}

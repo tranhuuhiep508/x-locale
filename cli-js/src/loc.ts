@@ -1,9 +1,10 @@
 #!/usr/bin/env node
+import { message, type Config, type Overrides, type PushOptions } from './types.js';
 import { Command, CommanderError, Option } from 'commander';
-import { loadConfig } from '../src/config.js';
-import { init } from '../src/init.js';
-import { push, pull, status } from '../src/operations.js';
-import { withLock } from '../src/workspace.js';
+import { loadConfig } from './config.js';
+import { init } from './init.js';
+import { push, pull, status } from './operations.js';
+import { withLock } from './workspace.js';
 
 const program = new Command()
   .name('loc')
@@ -11,7 +12,7 @@ const program = new Command()
   .exitOverride()
   .addHelpCommand(false);
 
-function options(cmd) {
+function options(cmd: Command) {
   return cmd
     .allowExcessArguments(false)
     .addOption(new Option('--layout <layout>', 'File layout').choices(['flat', 'modular']))
@@ -31,14 +32,20 @@ options(
   .option('-y, --yes', 'Skip prompts and overwrite existing config')
   .action(init);
 
-function command(name, description, action) {
+type Options = Overrides & PushOptions;
+function command(
+  name: string,
+  description: string,
+  action: (config: Config, opts: Options) => Promise<unknown>,
+) {
   return options(program.command(name).description(description))
     .option('--output-dir <dir>', 'Override output directory')
     .option('--locales <list>', 'Comma-separated locale list')
-    .action((opts) => {
+    .action(async (opts: Options) => {
       const config = loadConfig(opts);
       const run = () => action(config, opts);
-      return name === 'status' || opts.dryRun ? run() : withLock(run);
+      if (name === 'status' || opts.dryRun) await run();
+      else await withLock(run);
     });
 }
 
@@ -59,7 +66,7 @@ try {
 } catch (error) {
   if (error instanceof CommanderError) process.exitCode = error.exitCode ? 2 : 0;
   else {
-    console.error(error.message);
+    console.error(message(error));
     process.exitCode = 1;
   }
 }
