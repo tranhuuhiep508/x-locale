@@ -40,3 +40,8 @@ pythonpath = ["."]
 markers = [
   "e2e: CLI end-to-end tests against a live x-locale API",
 ]
+
+[dependency-groups]
+standalone = [
+    "pyinstaller>=6.16,<7",
+]

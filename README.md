@@ -128,6 +128,9 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 
 ## CLI
 
+On Apple Silicon Macs and x86-64 Linux, you can [install a standalone
+`loc` executable](cli/README.md#standalone-binary) without Python, Git, or uv.
+
 Install the CLI directly from your Git host (Git and Python 3.9+ are required;
 without uv, see [Install with pip](cli/README.md#install-with-pip-python-39-no-uv)):
 
