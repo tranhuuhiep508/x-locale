@@ -10,17 +10,18 @@ Use this option if you cannot install Python or uv. Each executable includes
 Python, its TLS library, and the CLI dependencies. Existing `.x-locale/config.yaml`
 files work unchanged.
 
-In GitHub Actions, open a trusted **Build standalone loc** run and download the
-artifact for your machine. If GitHub is blocked, a teammate can share the
-archive and checksum through an approved internal channel.
+Download the archive and its SHA-256 checksum from the public
+[loc 0.1.0 release](https://github.com/tranhuuhiep508/x-locale/releases/tag/cli-v0.1.0).
+No GitHub account is required. If GitHub is blocked, a teammate can share both
+files through an approved internal channel.
 
-| Machine | Artifact |
-| --- | --- |
-| Apple Silicon Mac | `loc-darwin-arm64` |
-| x86-64 Linux (built on Ubuntu 22.04, requires compatible glibc) | `loc-linux-x86_64` |
+| Machine | Archive | SHA-256 |
+| --- | --- | --- |
+| Apple Silicon Mac | [loc-darwin-arm64.tar.gz](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-darwin-arm64.tar.gz) | [Checksum](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-darwin-arm64.tar.gz.sha256) |
+| x86-64 Linux (Ubuntu 22.04 or compatible glibc) | [loc-linux-x86_64.tar.gz](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-linux-x86_64.tar.gz) | [Checksum](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-linux-x86_64.tar.gz.sha256) |
 
-Unzip the Actions artifact. From the folder containing the archive and checksum,
-run the following commands. On Linux, use `target=linux-x86_64`.
+From the folder containing both files, run the following commands.
+On Linux, use `target=linux-x86_64`.
 
 ```bash
 target=darwin-arm64
@@ -46,8 +47,14 @@ Run `bash cli/build-standalone.sh` from the repository root on the target
 platform with uv and OpenSSL installed. It builds `cli/dist/loc` using Python
 3.14 and tests `loc init` against a local TLS 1.3-only server. The
 [workflow](../.github/workflows/cli-standalone.yml) runs on CLI or workflow
-changes in pull requests and on `master`. You can also select **Run workflow**
-in Actions to build both targets on demand.
+changes in pull requests and on `master`. Pull requests and manual runs produce
+Actions artifacts for testing. Only pushes to `master` publish releases, after
+both platforms pass their smoke tests.
+
+To publish a new CLI version, bump `project.version` in `cli/pyproject.toml`,
+run `uv lock --directory cli`, and update the versioned links above. The workflow
+creates `cli-v<version>` at the tested commit and leaves existing releases
+unchanged. The repository's Latest release is reserved for the application.
 
 ### Install with uv
 

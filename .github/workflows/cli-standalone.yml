@@ -54,3 +54,40 @@ jobs:
             cli/dist/loc-${{ matrix.target }}.tar.gz
             cli/dist/loc-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
+
+  release:
+    name: Publish CLI release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: loc-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish both archives and checksums once per CLI version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("cli/pyproject.toml", "rb"))["project"]["version"])')
+          tag="cli-v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump the CLI version to publish new binaries."
+            exit 0
+          fi
+
+          cd dist
+          sha256sum --check loc-{darwin-arm64,linux-x86_64}.tar.gz.sha256
+          # Keep the application's Latest release separate from CLI releases.
+          gh release create "$tag" loc-{darwin-arm64,linux-x86_64}.tar.gz{,.sha256} \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "loc $version" \
+            --notes "Standalone loc for Apple Silicon and Linux x86-64. [Installation instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag/cli/README.md#standalone-binary)"
