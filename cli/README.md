@@ -6,9 +6,15 @@ Sync locale files with an x-locale server.
 
 ### Standalone binary
 
-Use this option if you cannot install Python or uv. Each executable includes
-Python, its TLS library, and the CLI dependencies. Existing `.x-locale/config.yaml`
-files work unchanged.
+Run `loc` without installing Python, pip, or uv. The executable bundles Python,
+its TLS library, and the CLI dependencies. You can install it in your home
+directory without administrator privileges if your device allows it.
+
+#### Choose the right download
+
+Run `uname -sm` on the destination machine. Use the Mac download for
+`Darwin arm64` and the Linux download for `Linux x86_64`. Intel Macs and
+ARM Linux machines are unsupported.
 
 Download the archive and its SHA-256 checksum from the public
 [loc 0.1.0 release](https://github.com/tranhuuhiep508/x-locale/releases/tag/cli-v0.1.0).
@@ -20,28 +26,78 @@ files through an approved internal channel.
 | Apple Silicon Mac | [loc-darwin-arm64.tar.gz](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-darwin-arm64.tar.gz) | [Checksum](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-darwin-arm64.tar.gz.sha256) |
 | x86-64 Linux (Ubuntu 22.04 or compatible glibc) | [loc-linux-x86_64.tar.gz](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-linux-x86_64.tar.gz) | [Checksum](https://github.com/tranhuuhiep508/x-locale/releases/download/cli-v0.1.0/loc-linux-x86_64.tar.gz.sha256) |
 
-From the folder containing both files, run the following commands.
-On Linux, use `target=linux-x86_64`.
+#### Verify, extract, and run
+
+Save both files in `~/Downloads` or adjust the path below. Run only the block
+for your platform. If verification fails, stop and download both files again.
+
+**macOS (Apple Silicon)**
 
 ```bash
-target=darwin-arm64
-shasum -a 256 -c "loc-$target.tar.gz.sha256" &&
-  mkdir -p "$HOME/.local/bin" &&
-  tar -xzf "loc-$target.tar.gz" -C "$HOME/.local/bin" loc
+cd "$HOME/Downloads" &&
+  shasum -a 256 -c loc-darwin-arm64.tar.gz.sha256 &&
+  tar -xzf loc-darwin-arm64.tar.gz loc &&
+  ./loc --help
+```
+
+The macOS build has an ad hoc signature. If your Mac requires notarization,
+ask IT for an approved build.
+
+**Linux (x86-64)**
+
+```bash
+cd "$HOME/Downloads" &&
+  sha256sum -c loc-linux-x86_64.tar.gz.sha256 &&
+  tar -xzf loc-linux-x86_64.tar.gz loc &&
+  ./loc --help
+```
+
+The archive preserves execute permissions. If copying the extracted file
+removed them, run `chmod +x ./loc` and retry `./loc --help`.
+
+#### Install for your user (optional)
+
+To run `loc` from any project, run these commands from the directory containing
+the extracted executable on either platform. This replaces any previous
+`~/.local/bin/loc`.
+
+```bash
+mkdir -p "$HOME/.local/bin" &&
+  install -m 755 ./loc "$HOME/.local/bin/loc"
 export PATH="$HOME/.local/bin:$PATH"
+command -v loc
 loc --help
 ```
 
-Extraction replaces any existing `~/.local/bin/loc`. Add the `export` line to
-`~/.zshrc` or `~/.bashrc` to keep it on your PATH. The macOS build has an ad hoc
-signature only. If your Mac requires a notarized binary, use your organization's
-approved signing and distribution process.
+To keep `loc` on your PATH in new terminals, add the `export` line above once
+to `~/.zshrc` for zsh (macOS default) or `~/.bashrc` for Bash on Linux.
+
+#### Use loc in a project
+
+Open a terminal in your project directory. If you skipped installation, replace
+`loc` below with the full path to the executable, such as `"$HOME/Downloads/loc"`.
+
+```bash
+loc init    # Enter the server URL and API key. Skip if .x-locale/config.yaml exists.
+loc status  # Compare local and remote strings without changing them.
+```
+
+Choose the [command](#commands) you need. Save local edits before pulling or
+syncing because a pull replaces locale files in scope.
+
+- `loc push` uploads local base-language strings.
+- `loc pull` downloads translations to local files.
+- `loc sync` pushes first, then pulls.
+
+To update, download the new archive and checksum, repeat verification and
+extraction, then repeat the install command if you installed `loc`. Existing
+`.x-locale/config.yaml` files continue to work.
 
 For a proxy that inspects HTTPS, set `SSL_CERT_FILE` to the path of an approved
 PEM CA bundle that includes your organization's CA. Certificate verification
 remains enabled.
 
-**Building locally or in CI**
+#### Building locally or in CI
 
 Run `bash cli/build-standalone.sh` from the repository root on the target
 platform with uv and OpenSSL installed. It builds `cli/dist/loc` using Python
