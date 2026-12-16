@@ -87,8 +87,8 @@ def release_import_session_lock(db: Connection, project_id: uuid.UUID) -> None:
     )
 
 
-def import_lock_waiting(db: Session, project_id: uuid.UUID, backend_pid: int) -> bool:
-    """True when the specified connection is queued for this project's import lock."""
+def import_lock_waiting(db: Session | Connection, project_id: uuid.UUID, backend_pid: int) -> bool:
+    """Check that this session blocks the expected waiter on this project's import lock."""
     waiting = db.scalar(
         text(
             """
@@ -99,6 +99,7 @@ def import_lock_waiting(db: Session, project_id: uuid.UUID, backend_pid: int) ->
                   AND objid = hashtext(:project_uuid)::oid
                   AND pid = :backend_pid
                   AND NOT granted
+                  AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
             )
             """
         ),

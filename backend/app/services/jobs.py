@@ -16,7 +16,8 @@ from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -145,7 +146,7 @@ def owned_job_connection(job_id: uuid.UUID):
 
 def start_job(
     db: Session, project_id: uuid.UUID, kind: str, meta: dict[str, Any], *, job_id: uuid.UUID
-) -> Job:
+) -> JobAcceptedOut:
     """Create the job as ``running`` and commit, so the first poll already sees it.
 
     Committing ends the request's transaction lock. ``launch_job`` holds a
@@ -173,16 +174,16 @@ def start_job(
     )
     db.add(job)
     db.commit()
-    db.refresh(job)
-    return job
+    # The commit releases the request connection and expires ORM attributes.
+    return JobAcceptedOut(job_id=job_id, status=JobStatus.running.value, kind=kind)
 
 
 def _hold_session_lock(
     project_id: uuid.UUID,
-    held: threading.Event,
-    release: threading.Event,
     ready: Future[int],
     abort: threading.Event,
+    confirm_worker: Callable[[Connection], None],
+    queued: Future[None],
 ) -> None:
     """Hold the session lock on a connection this function keeps open.
 
@@ -207,8 +208,9 @@ def _hold_session_lock(
                 ready.set_result(pid)
                 import_lock.acquire_import_session_lock(conn, project_id)
                 conn.commit()  # Keep the session lock while ending the transaction.
-                held.set()
-                release.wait()
+                if not abort.is_set():
+                    confirm_worker(conn)
+                    queued.set_result(None)
                 import_lock.release_import_session_lock(conn, project_id)
             except Exception:
                 conn.invalidate()
@@ -216,18 +218,13 @@ def _hold_session_lock(
     except Exception as exc:
         if not ready.done():
             ready.set_exception(exc)
+        elif not queued.done():
+            queued.set_exception(exc)
         logger.exception("Import lock handoff failed for project %s", project_id)
 
 
-def _wait_for_handoff_connection(ready: Future[int]) -> int:
-    try:
-        return ready.result(timeout=_HANDOFF_TIMEOUT_S)
-    except (TimeoutError, OperationalError) as exc:
-        raise HTTPException(503, _HANDOFF_UNAVAILABLE) from exc
-
-
 def _wait_for_lock_waiter(
-    db: Session, project_id: uuid.UUID, backend_pid: int, thread: threading.Thread
+    db: Session | Connection, project_id: uuid.UUID, backend_pid: int, thread: threading.Thread
 ) -> None:
     deadline = time.monotonic() + _HANDOFF_TIMEOUT_S
     while not import_lock.import_lock_waiting(db, project_id, backend_pid):
@@ -242,7 +239,7 @@ def launch_job(
     kind: str,
     meta: dict[str, Any],
     work: JobWork,
-) -> Job:
+) -> JobAcceptedOut:
     """Commit the job, then keep the project locked until the worker is queued.
 
     The request already holds the transaction lock. A second connection waits
@@ -252,12 +249,13 @@ def launch_job(
     job_id = uuid.uuid4()
     ready: Future[int] = Future()
     execute, abort = threading.Event(), threading.Event()
-    held, release_holder = threading.Event(), threading.Event()
+    dispatched = threading.Event()
+    queued: Future[None] = Future()
     holder_ready: Future[int] = Future()
 
     def run() -> None:
         try:
-            run_job(job_id, project_id, work, ready, execute, abort, release_holder)
+            run_job(job_id, project_id, work, ready, execute, abort, dispatched)
         finally:
             with _job_threads_lock:
                 _job_threads.discard(threading.current_thread())
@@ -267,9 +265,16 @@ def launch_job(
         name=f"job-{job_id}",
         daemon=True,
     )
+
+    def confirm_worker(conn: Connection) -> None:
+        # Poll from the holder itself. A different import blocking the worker
+        # cannot authorize this handoff, even if the session lock was lost.
+        execute.set()
+        _wait_for_lock_waiter(conn, project_id, worker_pid, worker)
+
     holder = threading.Thread(
         target=_hold_session_lock,
-        args=(project_id, held, release_holder, holder_ready, abort),
+        args=(project_id, holder_ready, abort, confirm_worker, queued),
         name="import-lock-handoff",
         daemon=True,
     )
@@ -283,39 +288,46 @@ def launch_job(
             except Exception:
                 _job_threads.discard(worker)
                 raise
-        worker_pid = _wait_for_handoff_connection(ready)
+        worker_pid = ready.result(timeout=_HANDOFF_TIMEOUT_S)
         holder.start()
-        holder_pid = _wait_for_handoff_connection(holder_ready)
+        holder_pid = holder_ready.result(timeout=_HANDOFF_TIMEOUT_S)
         _wait_for_lock_waiter(db, project_id, holder_pid, holder)
         job_write_started = True
         job = start_job(db, project_id, kind, meta, job_id=job_id)
-        if not held.wait(_HANDOFF_TIMEOUT_S):
-            raise HTTPException(503, _HANDOFF_UNAVAILABLE)
-        execute.set()
-        _wait_for_lock_waiter(db, project_id, worker_pid, worker)
+        queued.result(timeout=_HANDOFF_TIMEOUT_S)
         return job
     except Exception as exc:
         abort.set()
-        db.rollback()
+        try:
+            db.rollback()
+        except SQLAlchemyError:
+            # An outage can also disconnect the request during cleanup.
+            logger.exception("Could not roll back request for job %s", job_id)
+        failure = exc
+        if isinstance(exc, (TimeoutError, OperationalError, PoolTimeout)):
+            failure = HTTPException(503, _HANDOFF_UNAVAILABLE)
         if job_write_started:
             try:
-                _record_failure(job_id, exc)
+                # The request pool may be exhausted even after a successful commit.
+                with job_lock_engine.connect() as conn:
+                    _record_failure(job_id, failure, conn=conn)
             except Exception:
                 logger.exception("Could not record job %s launch failure", job_id)
+        if failure is not exc:
+            raise failure from exc
         raise
     finally:
         execute.set()
-        release_holder.set()
+        dispatched.set()
         if holder.ident is not None:
             holder.join(_HANDOFF_TIMEOUT_S)
 
 
-def accepted_response(job: Job) -> JSONResponse:
-    body = JobAcceptedOut(job_id=job.id, status=job.status.value, kind=job.kind)
+def accepted_response(body: JobAcceptedOut) -> JSONResponse:
     return JSONResponse(
         status_code=202,
         content=body.model_dump(mode="json"),
-        headers={"Location": f"/api/jobs/{job.id}"},
+        headers={"Location": f"/api/jobs/{body.job_id}"},
     )
 
 
@@ -368,7 +380,7 @@ def run_job(
     ready: Future[int],
     execute: threading.Event,
     abort: threading.Event,
-    release_holder: threading.Event,
+    dispatched: threading.Event,
 ) -> None:
     """Run ``work`` in its own session while holding the project's import lock.
 
@@ -391,7 +403,7 @@ def run_job(
                     ):
                         return
                     # A lost handoff connection can grant this lock before dispatch is confirmed.
-                    release_holder.wait()
+                    dispatched.wait()
                     if abort.is_set():
                         return
                     job = db.get(Job, job_id)
