@@ -48,7 +48,7 @@ test('confirm publish sends server fingerprint and publishes draft', async ({ pa
 
   await expect(page.getByRole('heading', { name: 'Publish preview' })).toBeHidden()
   await expect(
-    page.getByRole('row').filter({ hasText: draftKey }).getByRole('switch', { name: 'Public' }),
+    page.getByRole('row').filter({ hasText: draftKey }).getByRole('switch', { name: 'Published' }),
   ).toBeVisible()
 
   const projectId = projectIdFromUrl(page)
@@ -101,7 +101,7 @@ test('stale fingerprint: 409 re-previews; confirm after refresh publishes latest
   await confirmPublish(page)
   await expect(page.getByRole('heading', { name: 'Publish preview' })).toBeHidden()
   await expect(
-    page.getByRole('row').filter({ hasText: staleKey }).getByRole('switch', { name: 'Public' }),
+    page.getByRole('row').filter({ hasText: staleKey }).getByRole('switch', { name: 'Published' }),
   ).toBeVisible()
   await expect(page.getByRole('row').filter({ hasText: 'After stale mutation' })).toBeVisible()
 
@@ -148,7 +148,7 @@ test('needs publish review confirms with fingerprint and clears filter', async (
   await saveStringForm(page, 'edit')
   await expect(page.getByRole('heading', { name: 'Edit string' })).toBeHidden()
 
-  await setStatusFilter(page, 'Needs publish')
+  await page.getByRole('button', { name: /^Needs publish/ }).click()
   await expect(page.getByRole('button', { name: 'Review publish changes' })).toBeVisible()
   await page.getByRole('button', { name: 'Review publish changes' }).click()
   await expectPublishDialog(page)
@@ -159,7 +159,8 @@ test('needs publish review confirms with fingerprint and clears filter', async (
   )
   await confirmPublish(page)
   const request = await batchRequest
-  const body = request.postDataJSON() as { fingerprint?: string }
+  const body = request.postDataJSON()
+  expect(body.filter).toMatchObject({ state: 'draft,changed,deleting', q: needsPublishKey })
   expect(body.fingerprint).toMatch(/^[a-f0-9]{64}$/)
 
   await expect(page.getByRole('heading', { name: 'Publish preview' })).toBeHidden()
@@ -169,7 +170,7 @@ test('needs publish review confirms with fingerprint and clears filter', async (
   await setStatusFilter(page, 'All')
   await searchStrings(page, needsPublishKey)
   await expect(
-    page.getByRole('row').filter({ hasText: needsPublishKey }).getByRole('switch', { name: 'Public' }),
+    page.getByRole('row').filter({ hasText: needsPublishKey }).getByRole('switch', { name: 'Published' }),
   ).toBeVisible()
   await expect(page.getByRole('row').filter({ hasText: 'Edited working copy' })).toBeVisible()
 })

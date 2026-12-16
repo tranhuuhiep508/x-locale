@@ -52,6 +52,7 @@ def _review_state(entry: StringOut | None) -> dict | None:
             "updated_by_type",
             "updated_by_label",
             "has_unpublished_changes",
+            "state",
         },
     )
     data["translations"] = [

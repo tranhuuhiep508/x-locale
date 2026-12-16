@@ -33,7 +33,7 @@ import { ConfidenceBadge, dropScore, mergeScores } from '@/features/strings/conf
 import type { QaBaseline } from '@/features/strings/qa-issues'
 import { describedByFor, QA_SAVE_FOOTER, QaLocaleBadge } from '@/features/strings/qa-issue-view'
 import { useQaWatch, type QaWatchRow } from '@/features/strings/use-qa-watch'
-import { PublishedChangeHint, canDiscardWorkingCopy, isReleased } from '@/features/strings/working-copy'
+import { PublishedChangeHint, ReleaseBadge, canDiscardWorkingCopy, isReleased, translationValue } from '@/features/strings/working-copy'
 import { StringHistoryPanel } from '@/features/strings/StringHistoryPanel'
 import { TranslateStepper } from '@/features/strings/TranslateReviewDialog'
 import { EditorPublicationReview } from './EditorPublicationReview'
@@ -138,7 +138,7 @@ function isFormDirty(
   const saved = translationsFromEntry(entry, targetLocales)
   const savedScores = scoresFromEntry(entry, targetLocales)
   for (const locale of targetLocales) {
-    if ((values.translations[locale] ?? '') !== (saved[locale] ?? '')) return true
+    if (translationValue(values.translations[locale]) !== translationValue(saved[locale])) return true
     if ((values.scores[locale] ?? null) !== (savedScores[locale] ?? null)) return true
   }
   return false
@@ -352,7 +352,7 @@ export default function StringFormDialog({
       const value = translations[locale] ?? ''
       const saved = original.translations[locale] ?? ''
       const scoreChanged = (scores[locale] ?? null) !== (original.translation_scores[locale] ?? null)
-      if (value === saved && !scoreChanged) continue
+      if (translationValue(value) === translationValue(saved) && !scoreChanged) continue
       changes.translations = { ...changes.translations, [locale]: value }
       expected.translations = { ...expected.translations, [locale]: saved }
       if (scores[locale] !== undefined || scoreChanged) {
@@ -418,6 +418,7 @@ export default function StringFormDialog({
             if (useLatest) setTagIds(fresh.tags.map((tag) => tag.id))
             break
           case 'status':
+            next.state = fresh.state
             next.status = fresh.status
             if (useLatest) setStatus(fresh.status)
             break
@@ -516,7 +517,7 @@ export default function StringFormDialog({
     onSuccess: (fresh) => {
       if (!fresh) return
       // Keep form inputs and their expected-value baselines; only lifecycle state changed.
-      setBaseline((previous) => previous ? { ...previous, status: fresh.status } : fresh)
+      setBaseline((previous) => previous ? { ...previous, status: fresh.status, state: fresh.state, pending_delete: fresh.pending_delete } : fresh)
       setStatus(fresh.status)
       setConfirmUnpublish(false)
       setReview(null)
@@ -666,14 +667,7 @@ export default function StringFormDialog({
           <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <div className="flex min-w-0 items-center gap-2">
               <DialogTitle className="truncate">{isEdit ? 'Edit string' : 'Add string'}</DialogTitle>
-              {isEdit && !reviewOpen ? (
-                <Badge
-                  variant={status === 'public' ? 'soft' : 'secondary'}
-                  className="eyebrow min-w-14 shrink-0 justify-center text-3xs"
-                >
-                  {status}
-                </Badge>
-              ) : null}
+              {baseline && !reviewOpen ? <ReleaseBadge state={baseline.state} /> : null}
               {reviewOpen ? (
                 <Badge variant="soft" className="eyebrow shrink-0 text-3xs">
                   Publication Review
@@ -823,7 +817,9 @@ export default function StringFormDialog({
             ) : isEdit && baseline?.pending_delete ? (
               <Alert role="status" variant="destructive" className="mx-6 mt-5 w-auto">
                 <AlertDescription className="text-xs">
-                  Deletion is pending. Production still has the last published snapshot until you publish the removal.
+                  Deletion is pending. {baseline.status === 'public'
+                    ? 'Production still has the last published snapshot until you publish the removal.'
+                    : 'Publish the removal or cancel it to keep this draft.'}
                 </AlertDescription>
               </Alert>
             ) : isEdit && baseline?.status === 'public' ? (
@@ -834,7 +830,7 @@ export default function StringFormDialog({
                     Public snapshot is live.
                   </AlertTitle>
                   <AlertDescription className="text-xs">
-                    {baseline.has_unpublished_changes
+                    {baseline.state === 'changed'
                       ? 'Production still has the last published snapshot until you publish.'
                       : 'Saving as draft leaves it unchanged.'}
                   </AlertDescription>
@@ -1065,11 +1061,10 @@ export default function StringFormDialog({
                           <ConfidenceBadge score={scores[locale]} />
                           {released && baseline ? (
                             <PublishedChangeHint
-                              published={
-                                baseline.translations.find((item) => item.locale === locale)
-                                  ?.published_value
-                              }
-                              working={translations[locale] ?? ''}
+                              published={translationValue(
+                                baseline.translations.find((item) => item.locale === locale)?.published_value
+                              )}
+                              working={translationValue(translations[locale])}
                               released={released}
                             />
                           ) : null}

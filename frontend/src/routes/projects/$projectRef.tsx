@@ -1,3 +1,4 @@
+import { NEEDS_PUBLISH_COUNT } from '@/features/strings/lifecycle'
 import { useEffect } from 'react'
 import { createFileRoute, Outlet, notFound, redirect, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -54,7 +55,7 @@ function ProjectLayout() {
   const { data: project } = useQuery(projectQuery(projectRef))
   const { data: projects } = useQuery(projectsQuery())
   const { data: pendingStrings } = useQuery({
-    ...stringsQuery(projectRef, { has_unpublished_changes: true, page: 1, page_size: 1 }),
+    ...stringsQuery(projectRef, NEEDS_PUBLISH_COUNT),
     enabled: Boolean(project),
   })
 

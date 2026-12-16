@@ -14,7 +14,7 @@ vi.mock('@/lib/api/strings', () => ({
 function entry(id: string, overrides: Partial<StringEntry> = {}): StringEntry {
   return {
     id, key: id, source_text: 'Source', description: null,
-    status: 'public', pending_delete: false, deleted_at: null,
+    status: 'public', state: 'published', pending_delete: false, deleted_at: null,
     has_unpublished_changes: false, published_at: '2026-01-01T00:00:00Z',
     published_key: id, published_source_text: 'Source',
     published_module_id: null, published_module_slug: null,
@@ -39,7 +39,7 @@ describe('useBatchSelection', () => {
   it('uses current-page rows without an extra request', () => {
     const { wrapper } = setup()
     const { result } = renderHook(() => useBatchSelection('p1', { pending: true }, [
-      entry('pending', { pending_delete: true }),
+      entry('pending', { state: 'deleting', pending_delete: true }),
     ]), { wrapper })
     expect(result.current.ready).toBe(true)
     expect(result.current.actions.discard_delete).toEqual(['pending'])
@@ -48,8 +48,8 @@ describe('useBatchSelection', () => {
 
   it('loads the full selection after pagination, keeps actions blocked while loading, and updates after invalidation', async () => {
     const { client, wrapper } = setup()
-    const pending = entry('pending', { pending_delete: true })
-    const deleted = entry('deleted', { deleted_at: '2026-02-01T00:00:00Z' })
+    const pending = entry('pending', { state: 'deleting', pending_delete: true })
+    const deleted = entry('deleted', { state: 'deleted', deleted_at: '2026-02-01T00:00:00Z' })
     let resolve!: (value: { items: StringEntry[]; fingerprint: string }) => void
     vi.mocked(stringsApi.publishPreview).mockImplementationOnce(() =>
       new Promise((done) => { resolve = done }),
@@ -75,7 +75,7 @@ describe('useBatchSelection', () => {
     expect(result.current.actions.restore).toEqual(['deleted'])
 
     vi.mocked(stringsApi.publishPreview).mockResolvedValue({
-      items: [deleted, { ...pending, pending_delete: false }], fingerprint: 'fp2',
+      items: [deleted, { ...pending, state: 'published', pending_delete: false }], fingerprint: 'fp2',
     })
     await client.invalidateQueries({ queryKey: queryKeys.projects.strings.all('p1') })
     await waitFor(() => expect(result.current.actions.discard_delete).toEqual([]))
@@ -84,7 +84,7 @@ describe('useBatchSelection', () => {
   it('does not use the previous selection while a new set is loading', async () => {
     const { wrapper } = setup()
     vi.mocked(stringsApi.publishPreview).mockResolvedValueOnce({
-      items: [entry('pending', { pending_delete: true })], fingerprint: 'fp',
+      items: [entry('pending', { state: 'deleting', pending_delete: true })], fingerprint: 'fp',
     }).mockImplementationOnce(() => new Promise(() => {}))
     const { result, rerender } = renderHook(({ selected }) =>
       useBatchSelection('p1', selected, []),
@@ -120,14 +120,14 @@ describe('useBatchSelection', () => {
     }
     vi.mocked(stringsApi.publishPreview)
       .mockResolvedValueOnce({
-        items: allIds.slice(0, 200).map((id, idx) => entry(id, idx === 0 ? { pending_delete: true } : {})),
+        items: allIds.slice(0, 200).map((id, idx) => entry(id, idx === 0 ? { state: 'deleting', pending_delete: true } : {})),
         fingerprint: 'fp1',
         total: 200,
         page: 1,
         page_size: 200,
       })
       .mockResolvedValueOnce({
-        items: [entry(allIds[200], { deleted_at: '2026-02-01T00:00:00Z' })],
+        items: [entry(allIds[200], { state: 'deleted', deleted_at: '2026-02-01T00:00:00Z' })],
         fingerprint: 'fp2',
         total: 1,
         page: 1,

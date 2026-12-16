@@ -653,3 +653,13 @@ def test_single_string_publish_and_undo_newly_added_target_language(client, sess
     assert exported_after.status_code == 200
     assert exported_after.json()["ko"]["save"] == ""
     assert exported_after.json()["en"]["save"] == "Save"
+
+
+def test_undo_creation_after_unpublish_deletes_immediately(client):
+    pid, sid, root, original = setup_string(client)
+    publish_strings(client, pid, [sid])
+    client.patch(f"{root}/strings/{sid}", json={"status": "draft"})
+    response = client.post(f"{root}/activities/{original}/revert", params={"force": True})
+    assert response.status_code == 200, response.text
+    row = client.get(f"{root}/strings/{sid}").json()
+    assert row["deleted_at"] and not row["pending_delete"]

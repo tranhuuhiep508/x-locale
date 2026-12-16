@@ -1,3 +1,4 @@
+import { NEEDS_PUBLISH_COUNT, NEEDS_PUBLISH_STATE } from '@/features/strings/lifecycle'
 import { useMemo, useState } from 'react'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -109,11 +110,11 @@ function deriveDispatchState({
     return {
       tone: 'amber',
       badge: 'Publish queue active',
-      summary: `${pendingCount} string${pendingCount === 1 ? '' : 's'} queued with unpublished edits${missingClause}.`,
+      summary: `${pendingCount} string${pendingCount === 1 ? '' : 's'} awaiting publication${missingClause}.`,
       ctaLabel: `Review publish queue (${pendingCount})`,
       ctaIcon: GitCompareArrows,
       ctaTo: '/projects/$projectRef/strings',
-      ctaSearch: { has_unpublished_changes: true },
+      ctaSearch: { state: NEEDS_PUBLISH_STATE },
     }
   }
 
@@ -618,7 +619,7 @@ export function ProjectOverviewPage() {
     enabled: Boolean(project),
   })
   const publish = useQuery({
-    ...stringsQuery(projectRef, { has_unpublished_changes: true, page: 1, page_size: 1 }),
+    ...stringsQuery(projectRef, NEEDS_PUBLISH_COUNT),
     enabled: Boolean(project),
   })
   const activity = useQuery(activityFeedQuery(projectRef, { page: 1, page_size: 5 }))
@@ -820,12 +821,12 @@ export function ProjectOverviewPage() {
             />
             <TelemetryCell
               icon={GitCompareArrows}
-              label="Pending edits"
+              label="Needs publish"
               value={publish.data?.total ?? (publish.isError ? '—' : undefined)}
-              description="Changes to published strings"
+              description="Drafts, edits, and removals"
               projectRef={projectRef}
               to="/projects/$projectRef/strings"
-              search={{ has_unpublished_changes: true }}
+              search={{ state: NEEDS_PUBLISH_STATE }}
               accent={Boolean(publish.data?.total && publish.data.total > 0)}
             />
           </div>

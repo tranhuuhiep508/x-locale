@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import type { ComponentProps } from 'react'
+import { useState, type ComponentProps } from 'react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { StringsSearch } from '@/lib/schemas'
 import { StringsFilters } from './StringsFilters'
@@ -28,11 +29,56 @@ function renderFilters(
   return { onFilter, onSearchInputChange, onClear }
 }
 
+function Catalog() {
+  const [search, setSearch] = useState<StringsSearch>({})
+  return (
+    <StringsFilters
+      search={search} searchInput="" modules={[]} tags={[]} locales={[]}
+      onFilter={setSearch} onSearchInputChange={() => {}} onClear={() => {}}
+    />
+  )
+}
+
 describe('active string filter chips', () => {
+  it('keeps the status menu open while combining states and clears the selection with All', async () => {
+    const user = userEvent.setup()
+    render(<Catalog />)
+    const trigger = screen.getByRole('button', { name: 'Status' })
+    await user.click(trigger)
+    const menu = within(await screen.findByRole('menu'))
+    expect(menu.getAllByRole('menuitemcheckbox').map((item) => item.textContent))
+      .toEqual(['Draft', 'Published', 'Changed', 'Deleting', 'Deleted'])
+    await user.click(menu.getByRole('menuitemcheckbox', { name: 'Deleted' }))
+    await user.click(menu.getByRole('menuitemcheckbox', { name: 'Draft' }))
+    expect(menu.getByRole('menuitemcheckbox', { name: 'Deleted', checked: true })).toBeTruthy()
+    expect(trigger.textContent).toContain('2')
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Remove status filter' }).textContent).toContain('Draft, Deleted')
+    await user.click(trigger)
+    await user.click(screen.getByRole('menuitem', { name: 'All' }))
+    expect(screen.queryByRole('button', { name: 'Remove status filter' })).toBeNull()
+  })
+
+  it('supports keyboard selection and returns to All when the last state is unchecked', async () => {
+    const user = userEvent.setup()
+    render(<Catalog />)
+    const trigger = screen.getByRole('button', { name: 'Status' })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    const menu = within(await screen.findByRole('menu'))
+    await user.keyboard('{ArrowDown}[Space]')
+    expect(menu.getByRole('menuitemcheckbox', { name: 'Draft', checked: true })).toBeTruthy()
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(menu.getByRole('menuitemcheckbox', { name: 'Published', checked: true })).toBeTruthy()
+    await user.keyboard('{Enter}{ArrowUp}{Enter}{Escape}')
+    expect(screen.queryByRole('button', { name: 'Remove status filter' })).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('removes one filter group while keeping the other criteria', () => {
     const { onFilter, onClear } = renderFilters({
       q: 'account',
-      pending_delete: true,
+      state: 'deleting',
       unassigned_module: true,
       complete_locale: 'en',
     })
@@ -40,11 +86,7 @@ describe('active string filter chips', () => {
     expect(chips.getAllByRole('button')).toHaveLength(4)
     fireEvent.click(chips.getByRole('button', { name: 'Remove status filter' }))
     expect(onFilter).toHaveBeenCalledWith({
-      status: undefined,
-      has_unpublished_changes: undefined,
-      pending_delete: undefined,
-      never_published: undefined,
-      deleted: undefined,
+      state: undefined,
     })
     expect(onClear).not.toHaveBeenCalled()
     fireEvent.click(chips.getByRole('button', { name: 'Remove module filter' }))
@@ -62,7 +104,7 @@ describe('active string filter chips', () => {
     const { onFilter } = renderFilters({
       since: '2026-01-01',
       until: '2026-01-02',
-      status: 'draft',
+      state: 'draft',
     })
     fireEvent.click(screen.getByRole('button', { name: 'Remove time filter' }))
     expect(onFilter).toHaveBeenCalledWith({
@@ -88,15 +130,15 @@ describe('active string filter chips', () => {
 
   it('renders all filters in a single compact row directly accessible without extra clicks', () => {
     renderFilters({})
-    expect(screen.getByRole('combobox', { name: 'Status' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'Status' })).toBeDefined()
     expect(screen.getByRole('combobox', { name: 'Translation' })).toBeDefined()
     expect(screen.getByRole('combobox', { name: 'AI' })).toBeDefined()
     expect(screen.getByRole('textbox', { name: 'Search strings' })).toBeDefined()
   })
 
   it('displays active filter criteria directly in the compact triggers and active list', () => {
-    renderFilters({ status: 'draft', max_confidence: 60 })
-    expect(screen.getByRole('combobox', { name: 'Status' }).textContent).toContain('Draft')
+    renderFilters({ state: 'draft', max_confidence: 60 })
+    expect(screen.getByRole('button', { name: 'Status' }).textContent).toContain('Draft')
     expect(screen.getByRole('combobox', { name: 'AI' }).textContent).toContain('≤ 60')
     const chips = within(screen.getByRole('list', { name: 'Active filters' }))
     expect(chips.getByRole('button', { name: 'Remove status filter' })).toBeDefined()

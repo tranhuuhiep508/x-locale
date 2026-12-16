@@ -76,6 +76,7 @@ const rows: StringEntry[] = [
     source_text: 'Đăng nhập',
     description: 'Modal heading',
     status: 'public',
+    state: 'changed',
     pending_delete: false,
     deleted_at: null,
     has_unpublished_changes: true,
@@ -110,6 +111,7 @@ const rows: StringEntry[] = [
     source_text: 'Tiếp tục',
     description: null,
     status: 'draft',
+    state: 'draft',
     pending_delete: false,
     deleted_at: null,
     has_unpublished_changes: false,
@@ -197,17 +199,17 @@ describe('StringsPage revamp', () => {
     const pendingSearch = navigate.mock.lastCall?.[0].search as (previous: StringsSearch) => StringsSearch
     expect(pendingSearch({ missing_any: true, page: 4 })).toMatchObject({
       missing_any: undefined,
-      has_unpublished_changes: true,
+      state: 'draft,changed,deleting',
       page: 1,
     })
 
     cleanup()
-    useSearch.mockReturnValue({ has_unpublished_changes: true })
+    useSearch.mockReturnValue({ state: 'draft,changed,deleting' })
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Missing translations' }))
     const missingSearch = navigate.mock.lastCall?.[0].search as (previous: StringsSearch) => StringsSearch
-    expect(missingSearch({ has_unpublished_changes: true, page: 4 })).toMatchObject({
-      has_unpublished_changes: undefined,
+    expect(missingSearch({ state: 'draft,changed,deleting', page: 4 })).toMatchObject({
+      state: undefined,
       missing_any: true,
       page: 1,
     })
@@ -231,19 +233,49 @@ describe('StringsPage revamp', () => {
   )
 
   it('does not mark a quick view active while another view filter narrows it', async () => {
-    useSearch.mockReturnValue({ missing_any: true, status: 'public' })
+    useSearch.mockReturnValue({ missing_any: true, state: 'published' })
     renderPage()
     expect((await screen.findByRole('button', { name: 'Missing translations' })).getAttribute('aria-pressed')).toBe('false')
 
     cleanup()
-    useSearch.mockReturnValue({ has_unpublished_changes: true, missing_any: true })
+    useSearch.mockReturnValue({ state: 'draft,changed,deleting', missing_any: true })
     renderPage()
     expect((await screen.findByRole('button', { name: /Needs publish/ })).getAttribute('aria-pressed')).toBe('false')
 
     cleanup()
-    useSearch.mockReturnValue({ deleted: true, missing_locale: 'en' })
+    useSearch.mockReturnValue({ state: 'deleted', missing_locale: 'en' })
     renderPage()
     expect((await screen.findByRole('button', { name: 'Deleted' })).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it.each([
+    ['draft', true], ['changed', true], ['deleting', true],
+    ['draft,deleting', true], ['changed,deleting', true], ['draft,changed', true],
+    ['draft,changed,deleting', true], [undefined, false], ['published,changed', false],
+    ['draft,deleted', false],
+  ] as const)('offers review only for a publishable filter (%s)', async (state, eligible) => {
+    useSearch.mockReturnValue({ state })
+    renderPage()
+    await screen.findByText('2 strings · 1 target language')
+    expect(Boolean(screen.queryByRole('button', { name: 'Review publish changes' }))).toBe(eligible)
+  })
+
+  it.each(['quick view', 'search'])('drops hidden criteria when leaving a saved string via %s', async (via) => {
+    const saved = { saved_string: 's1', q: 'old', module: 'hidden', state: 'deleted', page_size: 50 }
+    useSearch.mockReturnValue(saved)
+    vi.mocked(stringsApi.get).mockResolvedValue(rows[0])
+    renderPage()
+    if (via === 'quick view') {
+      fireEvent.click(await screen.findByRole('button', { name: 'Missing translations' }))
+    } else {
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Search strings' }), { target: { value: 'new' } })
+    }
+    await waitFor(() => expect(navigate).toHaveBeenCalled())
+    const next = navigate.mock.lastCall![0].search(saved)
+    expect(next).toMatchObject({ page: 1, page_size: 50, q: via === 'search' ? 'new' : 'old' })
+    expect(next.saved_string).toBeUndefined()
+    expect(next.module).toBeUndefined()
+    expect(next.state).toBeUndefined()
   })
 
   it('supports arrow-key navigation in the Add string menu', async () => {
@@ -352,7 +384,7 @@ describe('save and publish feedback', () => {
   })
 
   it.each(['save_draft', 'publish'] as const)('closes the editor and preserves filters until the toast action (%s)', async (action) => {
-    const search: StringsSearch = { q: 'auth', status: 'draft', module: 'm1', page: 3, page_size: 20, sort: 'key', order: 'desc' }
+    const search: StringsSearch = { q: 'auth', state: 'draft', module: 'm1', page: 3, page_size: 20, sort: 'key', order: 'desc' }
     useSearch.mockReturnValue(search)
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 42, page: 3, page_size: 20 })
     vi.mocked(stringsApi.editorSave).mockResolvedValue(rows[0])
@@ -384,7 +416,7 @@ describe('save and publish feedback', () => {
   })
 
   it('adds a toast action for the published batch without changing filters', async () => {
-    useSearch.mockReturnValue({ status: 'draft', page: 2, page_size: 20 })
+    useSearch.mockReturnValue({ state: 'draft', page: 2, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 22, page: 2, page_size: 20 })
     vi.mocked(stringsApi.publishPreview).mockResolvedValue({ items: [rows[0]], fingerprint: 'review' })
     vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 1, batch_id: 'published-batch' })
@@ -400,12 +432,12 @@ describe('save and publish feedback', () => {
     act(() => toastSuccess.mock.calls[0][1].action.onClick())
     const navigation = navigate.mock.calls[0][0]
     expect(navigation.params).toEqual({ projectRef: 'demo-app' })
-    expect(navigation.search({ status: 'draft', page: 2, page_size: 20 }))
+    expect(navigation.search({ state: 'draft', page: 2, page_size: 20 }))
       .toEqual({ page: 1, page_size: 20, batch_id: 'published-batch' })
   })
 
   it('paginates server publish preview and confirms using the filter scope', async () => {
-    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    useSearch.mockReturnValue({ state: 'draft,changed,deleting', page: 1, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
     vi.mocked(stringsApi.publishPreview)
       .mockResolvedValueOnce({
@@ -431,7 +463,7 @@ describe('save and publish feedback', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Publish preview' })
     await waitFor(() => expect(within(dialog).getByText('1–50 of 60')).toBeDefined())
     expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(1, 'demo-app', {
-      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      filter: expect.objectContaining({ state: 'draft,changed,deleting' }),
       page: 1,
       page_size: 50,
       order: 'kind',
@@ -440,7 +472,7 @@ describe('save and publish feedback', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Next page' }))
     await waitFor(() => expect(within(dialog).getByText('51–60 of 60')).toBeDefined())
     expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(2, 'demo-app', {
-      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      filter: expect.objectContaining({ state: 'draft,changed,deleting' }),
       page: 2,
       page_size: 50,
       order: 'kind',
@@ -450,13 +482,13 @@ describe('save and publish feedback', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(stringsApi.batch).toHaveBeenCalledWith('demo-app', {
       action: 'publish',
-      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      filter: expect.objectContaining({ state: 'draft,changed,deleting' }),
       fingerprint: 'fp-paged',
     })
   })
 
   it('reloads page 1 and notifies when fingerprint changes during publish preview paging', async () => {
-    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    useSearch.mockReturnValue({ state: 'draft,changed,deleting', page: 1, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
     vi.mocked(stringsApi.publishPreview)
       .mockResolvedValueOnce({
@@ -492,7 +524,7 @@ describe('save and publish feedback', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Next page' }))
     await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(3))
     expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(3, 'demo-app', {
-      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      filter: expect.objectContaining({ state: 'draft,changed,deleting' }),
       page: 1,
       page_size: 50,
       order: 'kind',
@@ -501,7 +533,7 @@ describe('save and publish feedback', () => {
   })
 
   it('keeps dialog open on page error, allows Cancel while paging, and uses full scope count for toast', async () => {
-    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    useSearch.mockReturnValue({ state: 'draft,changed,deleting', page: 1, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
     vi.mocked(stringsApi.publishPreview)
       .mockResolvedValueOnce({
@@ -564,7 +596,7 @@ describe('save and publish feedback', () => {
   })
 
   it('resets publish preview back to All when an active kind filter empties without a fingerprint change', async () => {
-    useSearch.mockReturnValue({ has_unpublished_changes: true, page: 1, page_size: 20 })
+    useSearch.mockReturnValue({ state: 'draft,changed,deleting', page: 1, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
     vi.mocked(stringsApi.publishPreview)
       .mockResolvedValueOnce({
@@ -600,7 +632,7 @@ describe('save and publish feedback', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /No-op \(60\)/ }))
     await waitFor(() => expect(stringsApi.publishPreview).toHaveBeenCalledTimes(3))
     expect(stringsApi.publishPreview).toHaveBeenNthCalledWith(3, 'demo-app', {
-      filter: expect.objectContaining({ has_unpublished_changes: true }),
+      filter: expect.objectContaining({ state: 'draft,changed,deleting' }),
       page: 1,
       page_size: 50,
       order: 'kind',
@@ -609,7 +641,7 @@ describe('save and publish feedback', () => {
   })
 
   it('restores keyboard focus when closing or confirming PublishPreviewDialog', async () => {
-    useSearch.mockReturnValue({ status: 'draft', page: 1, page_size: 20 })
+    useSearch.mockReturnValue({ state: 'draft', page: 1, page_size: 20 })
     vi.mocked(stringsApi.list).mockResolvedValue({ items: rows, total: 2, page: 1, page_size: 20 })
     vi.mocked(stringsApi.publishPreview).mockResolvedValue({ items: [rows[1]], fingerprint: 'review' })
     vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 1, batch_id: 'published-batch' })
@@ -665,17 +697,17 @@ describe('save and publish feedback', () => {
 
 describe('catalog pagination recovery', () => {
   it.each([false, true])('only moves after publishing if the page runs out of drafts (another draft: %s)', async (hasAnotherDraft) => {
-    const search: StringsSearch = { q: 'auth', status: 'draft', page: 2, page_size: 20, sort: 'key', order: 'asc' }
+    const search: StringsSearch = { q: 'auth', state: 'draft', page: 2, page_size: 20, sort: 'key', order: 'asc' }
     useSearch.mockReturnValue(search)
     const draft = rows[1]
-    const anotherDraft: StringEntry = { ...rows[0], status: 'draft' }
+    const anotherDraft: StringEntry = { ...rows[0], status: 'draft', state: 'draft' }
     const firstPage = Array.from({ length: 20 }, (_, index) => ({
       ...draft, id: `draft-${index}`, key: `auth.draft.${index}`, source_text: `Draft ${index + 1}`,
     }))
     let published = false
     vi.mocked(stringsApi.list).mockImplementation(async (_projectId, params) => {
       const page = params.page ?? 1
-      if (params.status !== 'draft') return { items: [], total: 0, page, page_size: 20 }
+      if (params.state !== 'draft') return { items: [], total: 0, page, page_size: 20 }
       const secondPage = hasAnotherDraft ? [anotherDraft] : []
       if (!published) secondPage.push(draft)
       return { items: page === 1 ? firstPage : secondPage, total: firstPage.length + secondPage.length, page, page_size: 20 }
@@ -683,7 +715,7 @@ describe('catalog pagination recovery', () => {
     vi.mocked(stringsApi.editorPreview).mockResolvedValue({ entry: draft, fingerprint: 'review' })
     vi.mocked(stringsApi.editorSave).mockImplementation(async () => {
       published = true
-      return { ...draft, status: 'public' }
+      return { ...draft, status: 'public', state: 'published' }
     })
 
     const view = renderPage()

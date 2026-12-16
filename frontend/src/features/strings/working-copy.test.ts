@@ -4,9 +4,7 @@ import {
   canDiscardWorkingCopy,
   fieldChanged,
   isReleased,
-  liveTranslation,
   releaseRowClassName,
-  releaseState,
 } from './working-copy'
 
 function entry(overrides: Partial<StringEntry> = {}): StringEntry {
@@ -15,6 +13,7 @@ function entry(overrides: Partial<StringEntry> = {}): StringEntry {
     key: 'save',
     source_text: 'Lưu',
     description: null,
+    state: 'published',
     status: 'public',
     pending_delete: false,
     deleted_at: null,
@@ -47,26 +46,6 @@ function entry(overrides: Partial<StringEntry> = {}): StringEntry {
   }
 }
 
-describe('releaseState', () => {
-  it('marks unpublished edits as editing', () => {
-    expect(
-      releaseState(entry({ has_unpublished_changes: true, source_text: 'Lưu ngay' })),
-    ).toBe('edited')
-  })
-
-  it('marks pending delete as removing before edited', () => {
-    expect(
-      releaseState(
-        entry({ pending_delete: true, has_unpublished_changes: true }),
-      ),
-    ).toBe('removing')
-  })
-
-  it('marks tombstones as deleted', () => {
-    expect(releaseState(entry({ deleted_at: '2026-02-01T00:00:00Z' }))).toBe('deleted')
-  })
-})
-
 describe('fieldChanged', () => {
   it('ignores drafts that were never published', () => {
     expect(fieldChanged('Hello', null, false)).toBe(false)
@@ -75,25 +54,7 @@ describe('fieldChanged', () => {
   it('detects working copy drift after publish', () => {
     expect(fieldChanged('Save now', 'Save', true)).toBe(true)
     expect(fieldChanged('Save', 'Save', true)).toBe(false)
-  })
-})
-
-describe('liveTranslation', () => {
-  it('returns the published snapshot, not the working value', () => {
-    const edited = entry({
-      has_unpublished_changes: true,
-      translations: [
-        {
-          id: 't1',
-          locale: 'en',
-          value: 'Save now',
-          published_value: 'Save',
-          confidence: null,
-          updated_at: '2026-01-01T00:00:00Z',
-        },
-      ],
-    })
-    expect(liveTranslation(edited, 'en')).toBe('Save')
+    expect(fieldChanged('  ', '', true)).toBe(true)
   })
 })
 
@@ -103,7 +64,7 @@ describe('isReleased', () => {
     expect(
       isReleased(
         entry({
-          status: 'draft',
+          state: 'draft', status: 'draft',
           published_at: null,
           published_key: null,
           published_source_text: null,
@@ -116,22 +77,22 @@ describe('isReleased', () => {
 describe('canDiscardWorkingCopy', () => {
   it('allows discard for published strings with unpublished edits', () => {
     expect(
-      canDiscardWorkingCopy(entry({ has_unpublished_changes: true, source_text: 'Lưu 2' })),
+      canDiscardWorkingCopy(entry({ state: 'changed', has_unpublished_changes: true, source_text: 'Lưu 2' })),
     ).toBe(true)
   })
 
   it('allows discard for pending delete', () => {
     expect(
-      canDiscardWorkingCopy(entry({ pending_delete: true, has_unpublished_changes: true })),
+      canDiscardWorkingCopy(entry({ state: 'deleting', pending_delete: true, has_unpublished_changes: true })),
     ).toBe(true)
   })
 
   it('blocks discard for tombstones and never-published drafts', () => {
-    expect(canDiscardWorkingCopy(entry({ deleted_at: '2026-02-01T00:00:00Z' }))).toBe(false)
+    expect(canDiscardWorkingCopy(entry({ state: 'deleted', deleted_at: '2026-02-01T00:00:00Z' }))).toBe(false)
     expect(
       canDiscardWorkingCopy(
         entry({
-          status: 'draft',
+          state: 'draft', status: 'draft',
           published_at: null,
           published_key: null,
           has_unpublished_changes: false,
@@ -142,9 +103,9 @@ describe('canDiscardWorkingCopy', () => {
 })
 
 describe('releaseRowClassName', () => {
-  it('highlights editing and removing rows', () => {
-    expect(releaseRowClassName('edited')).toContain('public-foreground')
-    expect(releaseRowClassName('removing')).toContain('destructive')
+  it('highlights changed and deleting rows', () => {
+    expect(releaseRowClassName('changed')).toContain('public-foreground')
+    expect(releaseRowClassName('deleting')).toContain('destructive')
     expect(releaseRowClassName('draft')).toBeUndefined()
   })
 })

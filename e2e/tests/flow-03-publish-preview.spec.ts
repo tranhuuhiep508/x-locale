@@ -43,7 +43,7 @@ test('never-published draft: cancel keeps draft, confirm publishes', async ({ pa
   await togglePublishSwitch(page, draftKey, true)
   await confirmPublish(page)
   await expect(
-    page.getByRole('row').filter({ hasText: draftKey }).getByRole('switch', { name: 'Public' }),
+    page.getByRole('row').filter({ hasText: draftKey }).getByRole('switch', { name: 'Published' }),
   ).toBeVisible()
 })
 
@@ -76,14 +76,13 @@ test('in-sync public selection disables Publish with zero eligible strings', asy
   await expect(publish).toBeDisabled()
   await expect(publish).toHaveAttribute('aria-description', /0 of 1 selected strings/)
   await expect(page.getByRole('heading', { name: 'Publish preview' })).toBeHidden()
-  await expect(row.getByRole('switch', { name: 'Public' })).toBeVisible()
+  await expect(row.getByRole('switch', { name: 'Published' })).toBeVisible()
   await toolbar.getByRole('button', { name: 'Clear selection' }).click()
 })
 
-test('needs publish filter opens review publish changes', async ({ page }) => {
+test('Needs publish quick view opens review publish changes', async ({ page }) => {
   await openDemoStrings(page)
-  await page.getByRole('combobox', { name: 'Status' }).click()
-  await page.getByRole('option', { name: 'Needs publish' }).click()
+  await page.getByRole('button', { name: /^Needs publish/ }).click()
   await expect(page.getByRole('button', { name: 'Review publish changes' })).toBeVisible()
   await page.getByRole('button', { name: 'Review publish changes' }).click()
   await expectPublishDialog(page)

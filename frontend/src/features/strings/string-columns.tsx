@@ -35,6 +35,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { batchSuccessMessage, unpublishConfirmCopy } from '@/features/strings/batch-feedback'
 import { tagSwatchColor } from '@/features/strings/catalog-create'
+import { STATE_LABEL, isPublishableState } from './lifecycle'
 import { ConfidenceBadge } from '@/features/strings/confidence'
 import {
   ChangedValueHint,
@@ -42,8 +43,7 @@ import {
   canDiscardWorkingCopy,
   fieldChanged,
   isReleased,
-  liveTranslation,
-  releaseState,
+  translationValue,
   ReleaseBadge,
 } from '@/features/strings/working-copy'
 import { stringsApi } from '@/lib/api/strings'
@@ -166,16 +166,10 @@ export function PublishSwitch({
   const toast = useToast()
   const switchRef = useRef<HTMLButtonElement>(null)
   const [confirmUnpublish, setConfirmUnpublish] = useState(false)
-  const locked = entry.pending_delete || Boolean(entry.deleted_at)
-  const isPublic = entry.status === 'public' && !entry.deleted_at
+  const locked = entry.state === 'deleting' || entry.state === 'deleted'
+  const isPublic = entry.status === 'public' && entry.state !== 'deleted'
   const unpublishCopy = unpublishConfirmCopy(1)
-  const statusLabel = entry.deleted_at
-    ? 'Deleted'
-    : entry.pending_delete
-      ? 'Queued'
-      : isPublic
-        ? 'Live'
-        : 'Draft'
+  const statusLabel = STATE_LABEL[entry.state]
 
   const unpublishMut = useMutation({
     mutationFn: () =>
@@ -206,15 +200,15 @@ export function PublishSwitch({
           if (checked) onPublishPreview(entry, switchRef.current)
           else setConfirmUnpublish(true)
         }}
-        aria-label={isPublic ? 'Public' : 'Draft'}
+        aria-label={statusLabel}
       />
       <span
         aria-hidden="true"
         className={cn(
           'font-mono text-3xs font-medium tracking-wide',
-          entry.pending_delete
+          entry.state === 'deleting'
             ? 'text-destructive'
-            : isPublic && !entry.deleted_at
+            : isPublic
               ? 'text-foreground'
               : 'text-muted-foreground',
         )}
@@ -254,10 +248,11 @@ function StringActionsCell({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
-  const released = isReleased(entry)
-  const dirty = entry.has_unpublished_changes && !entry.pending_delete && !entry.deleted_at
+  const deleting = entry.state === 'deleting'
+  const deleted = entry.state === 'deleted'
+  const publishable = isPublishableState(entry.state)
   const discardable = canDiscardWorkingCopy(entry)
-  const deleted = Boolean(entry.deleted_at)
+  const queueDeletion = entry.status === 'public'
 
   const lifecycleMut = useMutation({
     mutationFn: (action: 'restore' | 'discard_changes') =>
@@ -283,17 +278,17 @@ function StringActionsCell({
       setConfirmDelete(false)
       onRefresh()
       toast.success(
-        released ? 'Deletion queued — prod keeps the current text until you publish this removal' : 'String deleted',
+        queueDeletion ? 'Deletion queued — production keeps the current text until you publish the removal' : 'String deleted',
       )
     },
     onError: () => toast.error('Failed to delete string'),
   })
 
   const pending = lifecycleMut.isPending || deleteMut.isPending
-  const deleteDisabled = entry.pending_delete || deleted
+  const deleteDisabled = deleting || deleted
   const deleteLabel = deleted
     ? 'Already deleted'
-    : entry.pending_delete
+    : deleting
       ? 'Deletion already pending'
       : 'Delete'
 
@@ -324,16 +319,16 @@ function StringActionsCell({
               History
             </DropdownMenuItem>
           </DropdownMenuGroup>
-          {dirty || discardable || entry.pending_delete || deleted || !released ? (
+          {publishable || discardable || deleted ? (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                {dirty || (!released && !deleted) ? (
+                {publishable && !deleting ? (
                   <DropdownMenuItem
                     onSelect={() => onPublishPreview(entry, triggerRef.current)}
                   >
                     <CheckCircle />
-                    {dirty ? 'Publish working copy' : 'Publish'}
+                    {entry.state === 'changed' ? 'Publish working copy' : 'Publish'}
                   </DropdownMenuItem>
                 ) : null}
                 {discardable ? (
@@ -345,7 +340,7 @@ function StringActionsCell({
                     Discard changes
                   </DropdownMenuItem>
                 ) : null}
-                {entry.pending_delete ? (
+                {deleting ? (
                   <DropdownMenuItem
                     variant="destructive"
                     onSelect={() => onPublishPreview(entry, triggerRef.current)}
@@ -385,7 +380,7 @@ function StringActionsCell({
         onConfirm={() => lifecycleMut.mutate('discard_changes')}
         title="Discard working copy?"
         description={
-          entry.pending_delete
+          deleting
             ? 'Cancels the pending removal and restores the last published text in staging.'
             : 'Reverts staging to the last published snapshot. Production is unchanged.'
         }
@@ -396,13 +391,13 @@ function StringActionsCell({
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => deleteMut.mutate()}
-        title={released ? 'Remove this published string?' : 'Delete this string?'}
+        title={queueDeletion ? 'Remove this published string?' : 'Delete this string?'}
         description={
-          released
+          queueDeletion
             ? 'Prod keeps the current text until you publish this removal. Staging draft pull will hide the key.'
             : 'The string is hidden from the grid. Restore it from the Deleted filter, or revert the activity.'
         }
-        confirmLabel={released ? 'Queue deletion' : 'Delete'}
+        confirmLabel={queueDeletion ? 'Queue deletion' : 'Delete'}
         isLoading={deleteMut.isPending}
       />
     </div>
@@ -438,8 +433,8 @@ export function getStringColumns(targetLocales: string[]): ColumnDef<StringEntry
         return (
           <div className="flex flex-col gap-1">
             <WorkingCopyCell
-              working={translation?.value ?? ''}
-              published={liveTranslation(entry, locale)}
+              working={translationValue(translation?.value)}
+              published={translationValue(translation?.published_value)}
               released={isReleased(entry)}
             />
             <ConfidenceBadge
@@ -495,7 +490,7 @@ export function getStringColumns(targetLocales: string[]): ColumnDef<StringEntry
       },
       cell: ({ row }) => {
         const entry = row.original
-        const state = releaseState(entry)
+        const state = entry.state
         const released = isReleased(entry)
         const keyChanged = fieldChanged(entry.key, entry.published_key, released)
         const moduleChanged = fieldChanged(
@@ -510,7 +505,7 @@ export function getStringColumns(targetLocales: string[]): ColumnDef<StringEntry
                 <span
                   className={cn(
                     'min-w-0 font-mono text-xs font-medium text-foreground wrap-anywhere leading-snug',
-                    state === 'removing' && 'line-through text-muted-foreground',
+                    state === 'deleting' && 'line-through text-muted-foreground',
                   )}
                 >
                   {entry.key.split('.').map((part, index, parts) => (
@@ -523,7 +518,7 @@ export function getStringColumns(targetLocales: string[]): ColumnDef<StringEntry
                 {keyChanged ? (
                   <ChangedValueHint published={entry.published_key} working={entry.key} mono />
                 ) : null}
-                <ReleaseBadge state={state} />
+                {state !== 'draft' && state !== 'published' ? <ReleaseBadge state={state} /> : null}
               </div>
               <CopyKeyButton value={entry.key} />
             </div>

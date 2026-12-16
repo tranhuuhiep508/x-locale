@@ -1,6 +1,6 @@
 import { test, expect } from "../fixtures";
 
-test("overview coverage and pending edits open the matching catalog results", async ({
+test("overview coverage and Needs publish open the matching catalog results", async ({
   page,
 }) => {
   await page.goto("/");
@@ -56,7 +56,11 @@ test("overview coverage and pending edits open the matching catalog results", as
       page.getByRole("progressbar", { name: "Japanese translation coverage" }),
     ).toHaveAttribute("aria-valuenow", "100");
     await expect(
-      page.getByRole("link", { name: /Pending edits 1/ }),
+      page.getByRole("link", { name: /Needs publish 2/ }),
+    ).toBeVisible();
+
+    await expect(
+      page.getByRole("link", { name: "Strings, 2 need publishing" }),
     ).toBeVisible();
 
     expect(
@@ -76,14 +80,16 @@ test("overview coverage and pending edits open the matching catalog results", as
     ).toHaveCount(0);
 
     await page.getByRole("link", { name: "Overview", exact: true }).click();
-    await page.getByRole("link", { name: /Pending edits 1/ }).click();
-    await expect(page).toHaveURL(/has_unpublished_changes=true/);
+    await page.getByRole("link", { name: /Needs publish 2/ }).click();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get("state") === "draft,changed,deleting",
+    );
     await expect(
       page.getByRole("row").filter({ hasText: "hello" }),
     ).toBeVisible();
     await expect(
       page.getByRole("row").filter({ hasText: "goodbye" }),
-    ).toHaveCount(0);
+    ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Review publish changes" }),
     ).toBeVisible();

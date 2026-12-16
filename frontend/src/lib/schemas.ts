@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { NEEDS_PUBLISH_STATE, STRING_STATES } from '@/features/strings/lifecycle'
 import { normalizeTimeSearch } from '@/lib/time-range'
 import {
   CATALOG_SORT_FIELDS,
@@ -21,6 +22,12 @@ export const stringsSearchSchema = z.object({
   missing_locale: z.string().optional(),
   missing_any: booleanSearchParam,
   complete_locale: z.string().optional(),
+  state: z.string()
+    .transform((value) => value.split(','))
+    .pipe(z.array(z.enum(STRING_STATES)))
+    .transform((states) => STRING_STATES.filter((state) => states.includes(state)).join(','))
+    .optional(),
+  // Older catalog bookmarks used overlapping flags. Strip them after conversion.
   status: z.enum(['draft', 'public']).optional(),
   has_unpublished_changes: booleanSearchParam,
   pending_delete: booleanSearchParam,
@@ -40,7 +47,16 @@ export const stringsSearchSchema = z.object({
   page_size: z.coerce.number().int().min(1).max(100).optional(),
   sort: z.preprocess(parseCatalogSortField, z.enum(CATALOG_SORT_FIELDS).optional()),
   order: z.preprocess(parseCatalogSortOrder, z.enum(['asc', 'desc']).optional()),
-}).transform(normalizeTimeSearch)
+}).transform(({ status, deleted, pending_delete, never_published, has_unpublished_changes, ...search }) => {
+  if (search.state === undefined) {
+    if (deleted) search.state = 'deleted'
+    else if (pending_delete) search.state = 'deleting'
+    else if (never_published || status === 'draft') search.state = 'draft'
+    else if (has_unpublished_changes) search.state = NEEDS_PUBLISH_STATE
+    else if (status === 'public') search.state = 'published,changed,deleting'
+  }
+  return normalizeTimeSearch(search)
+})
 
 export type StringsSearch = z.infer<typeof stringsSearchSchema>
 

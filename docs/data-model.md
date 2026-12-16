@@ -96,8 +96,8 @@ Project setting chooses the default; export query param overrides.
 1. New strings default to `draft`. Edits, AI translate, JSON import, and CLI push write the **working copy** only and never copy it to the published snapshot (and never auto-publish).
 2. **Publish** (per string or selected batch) copies working → published (`published_key`, `published_module_id`, `published_source_text`, `published_value`) and sets `status=public`. `POST /strings/publish-preview` returns a page (`page=1`, `page_size=50` by default, up to `200`) with optional `kind` filtering and `order`. The `total` counts rows matching the requested kind, or all selected rows when no kind is set. The `counts` cover the full selection, and the fingerprint covers all publishable rows in that selection. Confirm must send that fingerprint on `POST /strings/batch` with `action=publish`. A mismatch returns HTTP 409 `publish_fingerprint_mismatch` and writes nothing. Omitting the fingerprint returns HTTP 400.
 3. CLI/CI `loc pull --stage public` (or export `stage=public`) uses that snapshot. Target locales export the published value, or empty if none. No source-text fallback. `stage=draft` / `all` uses the working copy and omits `pending_delete` strings so staging can test a removal.
-4. Editing a public string leaves prod on the last snapshot until you publish again. **Unpublish** sets `status=draft` and drops the key from public export immediately (published columns are kept).
-5. Deleting a string that has a published snapshot sets `pending_delete` instead of removing the row. Public export still ships the snapshot until you publish that delete. Publishing the delete sets `deleted_at` (soft tombstone) rather than hard-deleting. Never-published strings set `deleted_at` immediately. **Restore** revives a tombstone as a draft, preserving working content and the historical published snapshot; it stays out of public export until explicitly published. Canceling a pending deletion preserves publication status and the current public snapshot. **Discard delete** only cancels pending removals. The same key can be created again while a tombstone exists. Default JSON and Excel file imports also revive tombstones as drafts; an explicit `status=public` import publishes the imported working copy with the usual published-key collision checks.
+4. Editing a public string leaves prod on the last snapshot until you publish again. **Unpublish** sets `status=draft` and drops the key from public export immediately. It keeps the published snapshot and cancels any pending removal.
+5. Deleting a currently public string sets `pending_delete`. Public export still ships the snapshot until you publish that delete. Publishing the delete sets `deleted_at` (soft tombstone) rather than hard-deleting. Deleting any draft sets `deleted_at` immediately, including drafts with a historical snapshot. **Restore** revives a tombstone as a draft, preserving working content and the historical published snapshot; it stays out of public export until explicitly published. Canceling a pending deletion preserves publication status and the current public snapshot. **Discard delete** only cancels pending removals. The same key can be created again while a tombstone exists. Default JSON and Excel file imports also revive tombstones as drafts; an explicit `status=public` import publishes the imported working copy with the usual published-key collision checks.
 6. Default imports update working content without publishing live strings. JSON / Excel `status=public` explicitly publishes the final imported working copy, including newly created or revived strings, with the usual published-key collision checks.
 
 CLI `POST /strings/import` rejects an entire request containing a pending-delete
@@ -108,6 +108,26 @@ a mismatch returns HTTP 409, `base_language_mismatch`, before content writes.
 `GET /sync-state` includes all project `locales` and omits tombstones shadowed by
 live replacement keys. Explicitly empty source values in JSON imports remain
 empty; a newly imported target-only key still uses the key as its initial source.
+
+### Strings lifecycle filter
+
+`StringOut.state` is derived from the stored publication status, tombstone, pending removal, and published snapshot. The first matching row in this table wins.
+
+| State | Condition | Needs publish |
+| --- | --- | --- |
+| `deleted` | A soft tombstone exists | No |
+| `deleting` | A removal is queued, including older drafts with a pending removal | Yes |
+| `draft` | The string is unpublished or has never been published | Yes |
+| `changed` | A public string differs from its snapshot | Yes |
+| `published` | A public string matches its snapshot | No |
+
+Compare keys, module IDs, source text, and translation values. For translations, missing, empty and whitespace-only values compare equal. Keep all whitespace in non-blank values. Clearing a previously non-blank translation is still a publishable change. Drafts may retain snapshot differences for comparison and discard.
+
+`GET /strings` accepts a comma-separated union such as `state=draft,changed,deleting` for **Needs publish**. Send the same string in `filter.state` for publish preview and batch actions, or in `state` for translation requests. Translation still applies its usual eligibility and locale filters. Omit `state` for the live catalog or all members of an activity batch. Include `deleted` explicitly to see tombstones alongside other states outside a batch.
+
+Legacy API filters remain supported during deprecation with their existing meanings. Mixing `state` with `status`, `deleted`, `pending_delete`, `never_published`, or `has_unpublished_changes` returns HTTP 400, including explicit false flags. Empty or unknown state names also return HTTP 400. A legacy `has_unpublished_changes=true` API request selects snapshot edits and pending removals. Use the new queue filter to include every draft.
+
+The UI converts old bookmarks to the new filter. `status=public` selects Published, Changed and Deleting. `status=draft` and `never_published=true` both select Draft, which includes unpublished strings. `pending_delete=true` selects Deleting, `deleted=true` selects Deleted and `has_unpublished_changes=true` opens Needs publish.
 
 ## Version control
 
@@ -147,7 +167,7 @@ Feed and History summaries show working-copy changes. Activity details and Undo 
 
 ### Review a push from Activity
 
-`GET /strings` accepts optional `batch_id`. Membership is the distinct `activities.string_id` values for that `(project_id, batch_id)` (`ix_activities_project_batch_id`). An unknown or other-project id returns an empty list (200). When `batch_id` is set and `deleted` is omitted, the list includes soft-deleted and `pending_delete` members; an explicit `deleted` or `pending_delete` value still applies. `batch_id` AND-composes with the other catalog filters (module, tag, `q`, and any later advanced filters). None of those filters are ignored. The same `BatchFilter.batch_id` is used by publish-preview and batch actions. The Activity card opens the catalog with `?batch_id=` — not a long `string_ids=` list.
+`GET /strings` accepts optional `batch_id`. Membership is the distinct `activities.string_id` values for that `(project_id, batch_id)` (`ix_activities_project_batch_id`). An unknown or other-project id returns an empty list (200). With `batch_id` and no lifecycle filter, the list includes all five states so removal and undo batches remain visible. An explicit `state` restricts the results within that batch. `batch_id` AND-composes with the other catalog filters (module, tag, `q`, and any later advanced filters). None of those filters are ignored. The same `BatchFilter.batch_id` is used by publish-preview and batch actions. The Activity card opens the catalog with `?batch_id=` — not a long `string_ids=` list.
 
 ### Restore and undo validation
 

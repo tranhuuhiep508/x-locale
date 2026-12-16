@@ -18,7 +18,6 @@ from sqlalchemy import (
     bindparam,
     desc,
     distinct,
-    exists,
     false,
     func,
     nulls_first,
@@ -48,6 +47,14 @@ from app.schemas import (
 )
 from app.services.catalog import owned_module, require_module_in_project
 from app.services.key_policy import key_owner
+from app.string_lifecycle import (
+    StringState,
+    lifecycle_expression,
+    lifecycle_state,
+    parse_states,
+    snapshot_diff_clause,
+    translation_for_diff,
+)
 
 PUBLISH_FINGERPRINT_MISMATCH = "publish_fingerprint_mismatch"
 PUBLISH_FINGERPRINT_REQUIRED = "publish_fingerprint_required"
@@ -128,12 +135,10 @@ def restore_string(entry: StringEntry) -> bool:
 
 
 def queue_or_soft_delete(entry: StringEntry) -> bool:
-    """Hide a never-published string, or queue removal of a published one."""
-    if entry.deleted_at is not None:
+    """Only strings currently in public export need a queued removal."""
+    if entry.deleted_at is not None or entry.pending_delete:
         return False
-    if entry.published_key is not None:
-        if entry.pending_delete:
-            return False
+    if entry.status == TranslationStatus.public:
         entry.pending_delete = True
         return True
     mark_deleted(entry)
@@ -154,25 +159,24 @@ def classify_publish_kind(
     translations: Sequence[tuple[str, str | None, str | None]],
 ) -> str:
     """Single source of truth for publish preview buckets and publishability."""
-    if deleted_at is not None:
-        return "noop"
-    if pending_delete:
-        return "removal"
-    if published_key is None:
-        return "new"
-    if (
+    changed = (
         key != published_key
         or module_id != published_module_id
         or source_text != published_source_text
         or any(
-            (value or "") != (published_value if published_value is not None else "")
+            translation_for_diff(value) != translation_for_diff(published_value)
             for _, value, published_value in translations
         )
-    ):
-        return "update"
-    if _status_value(status) != TranslationStatus.public.value:
-        return "new"
-    return "noop"
+    )
+    state = lifecycle_state(
+        deleted=deleted_at is not None, pending=pending_delete, status=status, changed=changed
+    )
+    if state in (StringState.deleted, StringState.published):
+        return "noop"
+    if state == StringState.deleting:
+        return "removal"
+    # An edited, unpublished draft still has a snapshot to compare in preview.
+    return "update" if published_key is not None and changed else "new"
 
 
 def _entry_publish_kind(
@@ -319,23 +323,12 @@ def fingerprints_match(expected: str, provided: str) -> bool:
 
 
 def unpublished_changes_clause():
-    translation_diff = exists(
-        select(Translation.id).where(
-            Translation.string_id == StringEntry.id,
-            func.coalesce(Translation.value, "")
-            != func.coalesce(Translation.published_value, ""),
-        )
-    )
+    """Legacy filter keeps historical snapshot edits separate from the publish queue."""
     return or_(
         StringEntry.pending_delete.is_(True),
-        (StringEntry.published_key.isnot(None))
+        StringEntry.published_key.is_not(None)
         & StringEntry.deleted_at.is_(None)
-        & or_(
-            StringEntry.key != StringEntry.published_key,
-            StringEntry.source_text != StringEntry.published_source_text,
-            StringEntry.module_id.is_distinct_from(StringEntry.published_module_id),
-            translation_diff,
-        ),
+        & snapshot_diff_clause(),
     )
 
 
@@ -487,6 +480,8 @@ def guard_published_keys(
 
 
 def unpublish_string(entry: StringEntry) -> None:
+    if entry.status == TranslationStatus.public:
+        entry.pending_delete = False
     entry.status = TranslationStatus.draft
 
 
@@ -740,6 +735,7 @@ def string_query(
     missing_locales: Sequence[str] | None = None,
     missing_any_locales: Sequence[str] | None = None,
     complete_locale: str | None = None,
+    state: str | None = None,
     status: TranslationStatus | None = None,
     pending_delete: bool | None = None,
     never_published: bool | None = None,
@@ -776,9 +772,13 @@ def string_query(
             joinedload(StringEntry.module),
             joinedload(StringEntry.published_module),
         )
-    # Default catalog is live-only. A batch review includes tombstones unless
-    # the caller explicitly sets deleted.
-    if deleted is True:
+    # An explicit state set replaces the default visibility, including within batches.
+    states = parse_states(
+        state, status, pending_delete, never_published, has_unpublished_changes, deleted
+    )
+    if states is not None:
+        query = query.filter(lifecycle_expression().in_(states))
+    elif deleted is True:
         query = query.filter(StringEntry.deleted_at.isnot(None))
     elif deleted is False or batch_id is None:
         query = query.filter(StringEntry.deleted_at.is_(None))
@@ -857,6 +857,7 @@ def filtered_string_query(db: Session, project: Project, filt, *, eager: bool = 
             else None
         ),
         complete_locale=getattr(filt, "complete_locale", None),
+        state=getattr(filt, "state", None),
         status=getattr(filt, "status", None),
         pending_delete=getattr(filt, "pending_delete", None),
         never_published=getattr(filt, "never_published", None),
@@ -954,6 +955,7 @@ def list_strings(
     missing_locale: str | None = None,
     missing_any: bool | None = None,
     complete_locale: str | None = None,
+    state: str | None = None,
     status: TranslationStatus | None = None,
     pending_delete: bool | None = None,
     never_published: bool | None = None,
@@ -986,6 +988,7 @@ def list_strings(
             else None
         ),
         complete_locale=complete_locale,
+        state=state,
         status=status,
         pending_delete=pending_delete,
         never_published=never_published,

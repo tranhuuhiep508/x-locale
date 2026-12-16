@@ -699,6 +699,8 @@ def test_apply_batch_retries_on_deadlock(client, session_factory, monkeypatch):
         == 1
     )
 
+    # Only currently public rows can queue a removal for discard_delete.
+    publish_strings(client, pid, [str(sid)])
     assert client.delete(f"{root}/strings/{sid}").status_code == 204
     assert (
         run_with_once_deadlock(

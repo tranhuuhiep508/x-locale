@@ -390,7 +390,7 @@ describe('source conflict recovery', suiteTimeout, () => {
 
 describe('save as draft or publish in place', suiteTimeout, () => {
   const reviewed = {
-    id: 'a', key: 'greeting', source_text: 'Xin chào', description: 'Original', status: 'public' as const,
+    id: 'a', key: 'greeting', source_text: 'Xin chào', description: 'Original', status: 'public' as const, state: 'changed' as const,
     pending_delete: false, deleted_at: null, has_unpublished_changes: true, published_at: null,
     published_key: 'greeting', published_source_text: 'Xin chào', published_module_id: null,
     published_module_slug: null, module_id: null, module_slug: null, tags: [],

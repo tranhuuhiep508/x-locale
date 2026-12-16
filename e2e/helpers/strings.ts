@@ -55,9 +55,24 @@ export async function openRowActions(page: Page, key: string) {
   await row.getByRole('button', { name: 'Row actions' }).click()
 }
 
-export async function setStatusFilter(page: Page, status: 'All' | 'Draft' | 'Public' | 'Needs publish' | 'Deleted') {
-  await page.getByRole('combobox', { name: 'Status' }).click()
-  await page.getByRole('option', { name: status }).click()
+type StringStatus = 'Draft' | 'Published' | 'Changed' | 'Deleting' | 'Deleted'
+
+export async function setStatusFilter(page: Page, ...statuses: ['All'] | [StringStatus, ...StringStatus[]]) {
+  const trigger = page.getByRole('button', { name: 'Status', exact: true })
+  await trigger.click()
+  if (statuses[0] === 'All') {
+    await page.getByRole('menuitem', { name: 'All', exact: true }).click()
+  } else {
+    for (const status of statuses) {
+      const item = page.getByRole('menuitemcheckbox', { name: status, exact: true })
+      await item.click()
+      await expect(item).toBeChecked()
+    }
+    await page.keyboard.press('Escape')
+  }
+  // Wait for the modal menu to release the catalog before another helper checks it.
+  await expect(trigger).toBeVisible()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
 }
 
 export async function dismissBlockingDialogs(page: Page) {
@@ -157,7 +172,7 @@ export async function saveStringForm(page: Page, _mode: 'create' | 'edit' = 'cre
 
 export async function togglePublishSwitch(page: Page, key: string, on: boolean) {
   const row = page.getByRole('row').filter({ hasText: key }).first()
-  const switchEl = row.getByRole('switch', { name: on ? 'Draft' : 'Public' })
+  const switchEl = row.getByRole('switch', { name: on ? 'Draft' : 'Published' })
   await switchEl.click()
 }
 

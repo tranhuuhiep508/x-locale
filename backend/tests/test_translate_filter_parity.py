@@ -82,6 +82,8 @@ def test_translation_endpoints_match_grid_with_since_until(
         {"unassigned_module": True},
         {"untagged": True},
         {"status": "public"},
+        {"state": "changed,deleted"},
+        {"state": "draft"},
         {"never_published": True},
         {"has_unpublished_changes": True},
         {"complete_locale": "en"},

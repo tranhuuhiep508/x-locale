@@ -51,6 +51,7 @@ from app.services.strings import (
 )
 from app.services.translation_memory import memory_examples, optional_memory
 from app.services.translation_qa import check_translation
+from app.string_lifecycle import translation_for_diff
 
 SYNC_THRESHOLD = 20
 
@@ -524,7 +525,7 @@ def _proposal_fields(
         "published_translation_differences": {
             t.locale: t.published_value or ""
             for t in (entry.translations or [])
-            if (t.value or "") != (t.published_value or "")
+            if translation_for_diff(t.value) != translation_for_diff(t.published_value)
         },
         "publishable_without_translation_changes": is_publishable_entry(
             entry, include_translations=False

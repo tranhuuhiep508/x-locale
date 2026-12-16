@@ -99,6 +99,7 @@ function draftEntry(): StringEntry {
     source_text: 'Ghi chú',
     description: null,
     status: 'draft',
+    state: 'draft',
     pending_delete: false,
     deleted_at: null,
     has_unpublished_changes: false,
@@ -829,7 +830,7 @@ describe('compact editor save and review', () => {
       .mockResolvedValueOnce({ entry: { ...draftEntry(), source_text: 'Latest source' }, fingerprint: 'second' })
     vi.mocked(stringsApi.editorSave).mockRejectedValueOnce(new ApiError(409, 'Changed', {
       detail: { code: 'publish_fingerprint_mismatch' },
-    })).mockResolvedValueOnce({ ...draftEntry(), status: 'public', published_key: 'note' })
+    })).mockResolvedValueOnce({ ...draftEntry(), status: 'public', state: 'published', published_key: 'note' })
     const { onSaved } = renderDialog({ entry: draftEntry() })
     fireEvent.click(screen.getByRole('button', { name: 'Publish changes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Publish' }))
@@ -844,7 +845,7 @@ describe('compact editor save and review', () => {
   })
 
   it('disables publication and reports an unchanged draft save for an in-sync public string', async () => {
-    const entry = { ...draftEntry(), status: 'public' as const, published_key: 'note', published_source_text: 'Ghi chú' }
+    const entry = { ...draftEntry(), status: 'public' as const, state: 'published' as const, published_key: 'note', published_source_text: 'Ghi chú' }
     vi.mocked(stringsApi.editorPreview).mockResolvedValue({ entry, fingerprint: 'sync' })
     const { onClose, onSaved } = renderDialog({ entry })
     fireEvent.click(screen.getByRole('button', { name: 'Publish changes' }))
@@ -859,17 +860,43 @@ describe('compact editor save and review', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
+  it('does not create an edit when a missing translation is replaced with whitespace', () => {
+    const { onClose } = renderDialog({ entry: draftEntry() })
+    fireEvent.change(screen.getByLabelText('en'), { target: { value: '  ' } })
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    expect(onClose).toHaveBeenCalled()
+    expect(stringsApi.editorSave).not.toHaveBeenCalled()
+  })
+
+  it('keeps a changed historical snapshot in Draft and compares only meaningful translation changes', () => {
+    renderDialog({ entry: {
+      ...draftEntry(), published_key: 'note', published_source_text: 'Ghi chú',
+      has_unpublished_changes: true,
+      translations: [
+        { id: 't', locale: 'en', value: '  ', published_value: null, confidence: null, updated_at: null },
+        { id: 'f', locale: 'fr', value: 'Note ', published_value: 'Note', confidence: null, updated_at: null },
+      ],
+    }, targetLocales: ['en', 'fr'] })
+    expect(screen.getByText('Draft')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'View published value' })).toHaveLength(1)
+  })
+
   it('unpublishes separately without saving or discarding local edits', async () => {
-    const entry = { ...draftEntry(), status: 'public' as const, published_key: 'note' }
+    const entry = { ...draftEntry(), status: 'public' as const, state: 'published' as const, published_key: 'note' }
     vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 1, batch_id: 'batch' })
-    vi.mocked(stringsApi.get).mockResolvedValue({ ...entry, status: 'draft' })
+    vi.mocked(stringsApi.get).mockResolvedValue({ ...entry, status: 'draft', state: 'draft' })
     renderDialog({ entry })
+    expect(screen.getByText('Published')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Unsaved context' } })
     fireEvent.click(screen.getByRole('button', { name: 'Unpublish' }))
     const confirm = await screen.findByRole('alertdialog')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Unpublish' }))
     await waitFor(() => expect(stringsApi.batch).toHaveBeenCalledWith('proj-1', { action: 'unpublish', string_ids: ['str-1'] }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(screen.getByText('Draft')).toBeTruthy()
     expect((screen.getByLabelText('Description') as HTMLInputElement).value).toBe('Unsaved context')
     expect(stringsApi.editorSave).not.toHaveBeenCalled()
   })

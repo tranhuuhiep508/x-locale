@@ -53,7 +53,7 @@ test('dropping JSON previews it and applies the retained file after confirmation
   await expect(preview.getByText(key, { exact: false })).toBeVisible()
   await preview.getByRole('button', { name: 'Apply import' }).click()
   await expect(page.getByText(/Import complete:/)).toBeVisible()
-  await page.getByRole('link', { name: 'Strings', exact: true }).click()
+  await page.getByRole('link', { name: /^Strings(, \d+ need publishing)?$/ }).click()
   await searchStrings(page, key)
   await expect(page.getByText(key, { exact: true })).toBeVisible()
 })

@@ -7,7 +7,7 @@ import type { StringEntry } from '@/lib/api/types'
 function entry(id: string, overrides: Partial<StringEntry> = {}): StringEntry {
   return {
     id, key: id, source_text: 'Source', description: null,
-    status: 'public', pending_delete: false, deleted_at: null,
+    status: 'public', state: 'published', pending_delete: false, deleted_at: null,
     has_unpublished_changes: false, published_at: '2026-01-01T00:00:00Z',
     published_key: id, published_source_text: 'Source',
     published_module_id: null, published_module_slug: null,
@@ -23,8 +23,8 @@ function props() {
     selectedCount: 3, visible: true, modules: [], tags: [],
     actions: batchActionSelection([
       entry('live'),
-      entry('pending', { pending_delete: true, has_unpublished_changes: true }),
-      entry('deleted', { deleted_at: '2026-02-01T00:00:00Z' }),
+      entry('pending', { state: 'deleting', pending_delete: true, has_unpublished_changes: true }),
+      entry('deleted', { state: 'deleted', deleted_at: '2026-02-01T00:00:00Z' }),
     ]),
     onPublish: vi.fn(), onUnpublish: vi.fn(), onMove: vi.fn(), onAddTags: vi.fn(),
     onDelete: vi.fn(), onDiscardChanges: vi.fn(), onDiscardDelete: vi.fn(),
@@ -53,7 +53,7 @@ describe('BatchActionBar', () => {
   it('disables actions with no eligible strings', () => {
     const callbacks = props()
     render(<BatchActionBar {...callbacks} actions={batchActionSelection([
-      entry('deleted', { deleted_at: '2026-02-01T00:00:00Z' }),
+      entry('deleted', { state: 'deleted', deleted_at: '2026-02-01T00:00:00Z' }),
     ])} selectedCount={1} />)
     for (const name of ['Publish', 'Unpublish', 'Delete']) {
       const button = screen.getByRole('button', { name })

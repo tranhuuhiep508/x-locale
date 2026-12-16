@@ -1,5 +1,12 @@
 import { test, expect, type Page } from '../fixtures'
+import {
+  createStringViaApi,
+  deleteStringViaApi,
+  publishStringsViaApi,
+  seedPublicWithUnpublishedSource,
+} from '../helpers/api'
 import { resetDemoDatabase } from '../helpers/database'
+import { cancelPublish, searchStrings, setStatusFilter } from '../helpers/strings'
 
 test.beforeAll(() => {
   resetDemoDatabase()
@@ -77,7 +84,7 @@ async function expectParam(page: Page, name: string, value: string | null) {
 
 test('combined advanced filters survive reload and Clear retains page size', async ({ page }) => {
   await seedFilterProject(page)
-  await chooseSelect(page, 'Status', 'Never published')
+  await setStatusFilter(page, 'Draft')
   await chooseOrganization(page, 'Module', 'Unassigned')
   await chooseOrganization(page, 'Tag', 'Untagged')
   await chooseSelect(page, 'Translation', 'Complete en')
@@ -85,7 +92,7 @@ test('combined advanced filters survive reload and Clear retains page size', asy
   await page.getByRole('button', { name: 'Last 7 days', exact: true }).click()
 
   for (const [name, value] of Object.entries({
-    never_published: 'true',
+    state: 'draft',
     unassigned_module: 'true',
     untagged: 'true',
     complete_locale: 'en',
@@ -102,7 +109,7 @@ test('combined advanced filters survive reload and Clear retains page size', asy
   const filteredUrl = page.url()
   await page.reload()
   await expect(page).toHaveURL(filteredUrl)
-  await expect(page.getByRole('combobox', { name: 'Status', exact: true })).toContainText('Never published')
+  await expect(page.getByRole('button', { name: 'Status', exact: true })).toContainText('Draft')
   await expect(page.getByRole('button', { name: 'Module', exact: true })).toContainText('Unassigned')
   await expect(page.getByRole('button', { name: 'Tag', exact: true })).toContainText('Untagged')
   await expect(page.getByRole('combobox', { name: 'Translation', exact: true })).toContainText('Complete en')
@@ -111,7 +118,7 @@ test('combined advanced filters survive reload and Clear retains page size', asy
 
   await page.getByRole('button', { name: 'Clear', exact: true }).click()
   for (const name of [
-    'never_published', 'unassigned_module', 'untagged', 'complete_locale', 'period',
+    'state', 'unassigned_module', 'untagged', 'complete_locale', 'period',
   ]) {
     await expectParam(page, name, null)
   }
@@ -156,14 +163,8 @@ test('switching exclusive filter choices removes their previous URL fields', asy
   await expectParam(page, 'missing_locale', null)
   await expectParam(page, 'missing_any', null)
 
-  await chooseSelect(page, 'Status', 'Never published')
-  await expectParam(page, 'never_published', 'true')
-  await chooseSelect(page, 'Status', 'Pending deletion')
-  await expectParam(page, 'pending_delete', 'true')
-  await expectParam(page, 'never_published', null)
-  await chooseSelect(page, 'Status', 'Public')
-  await expectParam(page, 'status', 'public')
-  await expectParam(page, 'pending_delete', null)
+  await setStatusFilter(page, 'Published')
+  await expectParam(page, 'state', 'published')
 
   await page.getByRole('button', { name: 'Time', exact: true }).click()
   await page.getByRole('button', { name: 'Last 30 days', exact: true }).click()
@@ -191,7 +192,7 @@ test('filtered publish preview contains the same strings as the grid', async ({ 
   )
   expect(response.ok()).toBeTruthy()
   await page.goto(stringsUrl)
-  await chooseSelect(page, 'Status', 'Needs publish')
+  await setStatusFilter(page, 'Changed')
   await chooseOrganization(page, 'Module', 'Common')
   await chooseOrganization(page, 'Tag', 'Featured')
   await chooseSelect(page, 'Translation', 'Complete en')
@@ -208,7 +209,7 @@ test('filtered publish preview contains the same strings as the grid', async ({ 
   expect(preview.ok()).toBeTruthy()
   const previewFilter = preview.request().postDataJSON().filter
   expect(previewFilter).toMatchObject({
-    has_unpublished_changes: true,
+    state: 'changed',
     complete_locale: 'en',
   })
   expect(previewFilter.since).toBeTruthy()
@@ -220,7 +221,7 @@ test('filtered publish preview contains the same strings as the grid', async ({ 
 
 test('Translate missing honors combined grid filters through generation and Apply', async ({ page }) => {
   const { project, entries } = await seedFilterProject(page)
-  await chooseSelect(page, 'Status', 'Never published')
+  await setStatusFilter(page, 'Changed', 'Draft')
   await chooseOrganization(page, 'Module', 'Unassigned')
   await chooseOrganization(page, 'Tag', 'Untagged')
   await chooseSelect(page, 'Translation', 'Complete en')
@@ -237,7 +238,7 @@ test('Translate missing honors combined grid filters through generation and Appl
   expect(missing.ok()).toBeTruthy()
   const missingBody = missing.request().postDataJSON()
   expect(missingBody).toMatchObject({
-    never_published: true,
+    state: 'draft,changed',
     unassigned_module: true,
     untagged: true,
     complete_locale: 'en',
@@ -279,4 +280,162 @@ test('Translate missing honors combined grid filters through generation and Appl
     const outside = items.find((item: { id: string }) => item.id === entries[key].id)
     expect(outside.translations.find((t: { locale: string }) => t.locale === 'fr').value).toBe('')
   }
+})
+
+async function seedLifecycleProject(page: Page) {
+  const { project, entries, stringsUrl } = await seedFilterProject(page)
+  // Keep both never-published drafts and a draft with a matching old snapshot.
+  await publishStringsViaApi(page, project.id, [entries.tagged.id])
+  const unpublish = await page.request.post(`/api/projects/${project.id}/strings/batch`, {
+    data: { action: 'unpublish', string_ids: [entries.tagged.id] },
+  })
+  expect(unpublish.ok()).toBeTruthy()
+  entries.revised = await seedPublicWithUnpublishedSource(page, project.id, 'revised', 'Old', 'New')
+  entries.retiring = await createStringViaApi(page, project.id, {
+    key: 'retiring', source_text: 'Remove on publish', status: 'public',
+  })
+  entries.archived = await createStringViaApi(page, project.id, {
+    key: 'archived', source_text: 'Already gone',
+  })
+  await deleteStringViaApi(page, project.id, entries.retiring.id)
+  await deleteStringViaApi(page, project.id, entries.archived.id)
+  await page.goto(stringsUrl)
+  await expect(stringRow(page, 'revised')).toBeVisible()
+  return { entries, stringsUrl }
+}
+
+async function expectGridKeys(page: Page, keys: string[]) {
+  await expect(page.getByRole('button', { name: /^Copy key / })).toHaveCount(keys.length)
+  for (const key of keys) await expect(stringRow(page, key)).toBeVisible()
+}
+
+const drafts = ['empty', 'tagged', 'unassigned']
+const needsPublish = [...drafts, 'revised', 'retiring']
+const allVisible = [...needsPublish, 'assigned']
+
+test('Status combines lifecycle states, including Deleted only when selected', async ({ page }) => {
+  await seedLifecycleProject(page)
+  await expectGridKeys(page, allVisible)
+  const review = page.getByRole('button', { name: 'Review publish changes' })
+  await expect(review).toBeHidden()
+  for (const [key, label] of [
+    ['empty', 'Draft'], ['tagged', 'Draft'], ['assigned', 'Published'],
+    ['revised', 'Changed'], ['retiring', 'Deleting'],
+  ]) {
+    await expect(stringRow(page, key).getByRole('switch', { name: label, exact: true })).toBeVisible()
+  }
+  await expect(stringRow(page, 'retiring').getByRole('switch')).toBeDisabled()
+
+  const status = page.getByRole('button', { name: 'Status', exact: true })
+  await status.click()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('menuitemcheckbox')).toHaveCount(5)
+  await expect(menu.getByText('Needs publish')).toHaveCount(0)
+  const option = (name: string) => menu.getByRole('menuitemcheckbox', { name, exact: true })
+  for (const name of ['Deleting', 'Changed']) {
+    await option(name).click()
+    await expect(option(name)).toBeChecked()
+  }
+  await page.keyboard.press('Escape')
+  await expectParam(page, 'state', 'changed,deleting')
+  await expectGridKeys(page, ['revised', 'retiring'])
+  await expect(review).toBeVisible()
+  await page.reload()
+  await status.click()
+  await expect(option('Changed')).toBeChecked()
+  await expect(option('Deleting')).toBeChecked()
+  await option('Deleting').click()
+  await expect(option('Deleting')).not.toBeChecked()
+  await option('Deleted').click()
+  await expect(option('Deleted')).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expectParam(page, 'state', 'changed,deleted')
+  await expectGridKeys(page, ['revised', 'archived'])
+  await expect(review).toBeHidden()
+  await expect(stringRow(page, 'archived').getByRole('switch', { name: 'Deleted' })).toBeDisabled()
+  for (const [key, label] of [['revised', 'Changed'], ['archived', 'Deleted']]) {
+    const cell = page.getByRole('cell').filter({ has: page.getByRole('button', { name: `Copy key ${key}` }) })
+    await expect(cell.getByText(label, { exact: true })).toBeVisible()
+  }
+  await setStatusFilter(page, 'All')
+  await expectParam(page, 'state', null)
+  await expectGridKeys(page, allVisible)
+})
+
+test('Needs publish shows every draft, edit and queued removal in the grid and preview', async ({ page }) => {
+  const { entries } = await seedLifecycleProject(page)
+  const views = page.getByRole('group', { name: 'Quick views' })
+  const pending = views.getByRole('button', { name: 'Needs publish 5', exact: true })
+  await pending.click()
+  await expect(pending).toHaveAttribute('aria-pressed', 'true')
+  await expectParam(page, 'state', 'draft,changed,deleting')
+  await expectGridKeys(page, needsPublish)
+
+  const response = page.waitForResponse((res) => res.url().endsWith('/strings/publish-preview'))
+  await page.getByRole('button', { name: 'Review publish changes' }).click()
+  const preview = await response
+  expect(preview.ok()).toBeTruthy()
+  expect(preview.request().postDataJSON().filter.state).toBe('draft,changed,deleting')
+  expect((await preview.json()).items.map((item: { id: string }) => item.id).sort())
+    .toEqual(needsPublish.map((key) => entries[key].id).sort())
+  await expect(page.getByRole('region', { name: 'New to public' }).locator('code')).toHaveText(drafts)
+  await expect(page.getByRole('region', { name: 'Content updates' }).locator('code')).toHaveText(['revised'])
+  await expect(page.getByRole('region', { name: 'Removals' }).locator('code')).toHaveText(['retiring'])
+  await cancelPublish(page)
+
+  const deleted = views.getByRole('button', { name: 'Deleted', exact: true })
+  await deleted.click()
+  await expect(deleted).toHaveAttribute('aria-pressed', 'true')
+  await expectParam(page, 'state', 'deleted')
+  await expectGridKeys(page, ['archived'])
+  await views.getByRole('button', { name: 'All strings' }).click()
+  await expectParam(page, 'state', null)
+  await expectGridKeys(page, allVisible)
+})
+
+test('legacy bookmarks issue one canonical state filter and retain it when sorting', async ({ page }) => {
+  const { stringsUrl } = await seedLifecycleProject(page)
+  const cases: [string, string, string[]][] = [
+    ['deleted=true', 'deleted', ['archived']],
+    ['pending_delete=true', 'deleting', ['retiring']],
+    ['never_published=true', 'draft', drafts],
+    ['status=draft', 'draft', drafts],
+    ['has_unpublished_changes=true', 'draft,changed,deleting', needsPublish],
+    ['status=public', 'published,changed,deleting', ['assigned', 'revised', 'retiring']],
+  ]
+  for (const [legacy, state, keys] of cases) {
+    const gridRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url())
+      return url.pathname.startsWith('/api/') && url.pathname.endsWith('/strings')
+        && url.searchParams.get('page_size') === '50' && !url.searchParams.has('order')
+    })
+    await page.goto(`${stringsUrl}&${legacy}`)
+    const params = new URL((await gridRequest).url()).searchParams
+    expect(params.getAll('state')).toEqual([state])
+    expect(params.has(legacy.split('=')[0])).toBe(false)
+    await expectGridKeys(page, keys)
+    await page.getByRole('button', { name: 'Key', exact: true }).click()
+    await expectParam(page, 'order', 'desc')
+    await expectParam(page, 'state', state)
+    await expectParam(page, legacy.split('=')[0], null)
+    await setStatusFilter(page, 'All')
+    await expectParam(page, 'state', null)
+    await expectGridKeys(page, allVisible)
+  }
+})
+
+test('leaving a saved string by search or filter drops stale lifecycle filters', async ({ page }) => {
+  const { entries, stringsUrl } = await seedFilterProject(page)
+  const url = `${stringsUrl}&saved_string=${entries.tagged.id}&state=deleted&pending_delete=true&status=public`
+  await page.goto(url)
+  await expectGridKeys(page, ['tagged'])
+  await searchStrings(page, 'assigned')
+  await expectGridKeys(page, ['assigned', 'unassigned'])
+  for (const name of ['saved_string', 'state', 'pending_delete', 'status']) await expectParam(page, name, null)
+
+  await page.goto(url)
+  await expectGridKeys(page, ['tagged'])
+  await chooseSelect(page, 'Translation', 'Complete en')
+  await expectGridKeys(page, ['assigned', 'unassigned', 'tagged'])
+  for (const name of ['saved_string', 'state', 'pending_delete', 'status']) await expectParam(page, name, null)
 })
