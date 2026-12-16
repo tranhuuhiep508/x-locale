@@ -57,6 +57,10 @@ removes stale ones. A push never deletes remote keys or publishes drafts.
 On both macOS and Linux, pull stops if a selected locale differs from another
 project locale only by case (for example, `en` and `EN`). Use a single spelling
 in the project settings and config to avoid overwriting a file on macOS.
+A partial pull also stops if a locale or manifest would overwrite an unselected
+project locale through a symlink. Give each locale its own file before retrying.
+Locale filters accept codes such as `en` and `pt-BR`, including retired codes
+whose stale files should be removed.
 
 Use `loc <command> --help` for flags. See the shared [config](../cli/README.md#config--x-localeconfigyaml)
 and [command reference](../cli/README.md#commands) for flat and modular layouts,
@@ -68,12 +72,19 @@ Keys read from the environment stay out of the config. A saved key takes
 precedence on later commands. Keep `.x-locale/` out of source control.
 
 The client supports `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`.
+Proxy addresses can include a scheme or use `host:port` (HTTP by default).
+The two-minute request timeout also covers establishing a proxy tunnel.
 For TLS inspection, set `SSL_CERT_FILE` to an approved PEM CA bundle or
 `NODE_EXTRA_CA_CERTS` to additional trusted roots before starting Node.
 Certificate verification stays enabled. Use `XLOCALE_WEB_URL` for a separate
 review site and `X_LOCALE_JOB_TIMEOUT` to change the 1800-second job wait.
 
 ### Migrating an existing Python config
+
+Use one plain YAML merge key (`<<: *defaults`) per mapping. To combine defaults,
+use a sequence such as `<<: [*project, *shared]`. Explicit settings override
+merged defaults. Duplicate keys and unsupported tags such as `!!merge [<<]`
+stop the command before it contacts the server.
 
 If `loc status` reports `Invalid project_slug. Expected text.` or a similar
 error, check the named field in `.x-locale/config.yaml`. The Node CLI reads

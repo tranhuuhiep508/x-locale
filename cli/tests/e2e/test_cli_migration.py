@@ -13,7 +13,10 @@ pytestmark = [
 
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
-def test_cross_runtime_push_index(workspace, api_base_url, admin_client, monkeypatch, layout):
+@pytest.mark.parametrize("initializer", ["python", "node"])
+def test_cross_runtime_push_index(
+    workspace, api_base_url, admin_client, monkeypatch, layout, initializer
+):
     project = create_test_project(admin_client, layout=layout)
 
     def run(runtime, *args):
@@ -22,7 +25,7 @@ def test_cross_runtime_push_index(workspace, api_base_url, admin_client, monkeyp
         assert result.returncode == 0, combined_output(result)
         return result.stdout
 
-    run("node", "init", "-u", api_base_url, "-k", project.api_key, "-y")
+    run(initializer, "init", "-u", api_base_url, "-k", project.api_key, "-y")
     config = workspace / ".x-locale/config.yaml"
     original = config.read_bytes()
     source = workspace / "locales" / ("auth/vi.json" if layout == "modular" else "vi.json")

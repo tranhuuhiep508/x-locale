@@ -75,4 +75,7 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
   delete env.NO_PROXY;
   assert.match((await run()).stdout, /Initialized/);
   assert.equal(tunnels, 1);
+  env.HTTPS_PROXY = '127.0.0.1:' + proxy.address().port;
+  assert.match((await run()).stdout, /Initialized/);
+  assert.equal(tunnels, 2);
 });

@@ -411,3 +411,124 @@ test('an invalid manifest or directory at a later path prevents every write', as
   assert.ok(!existsSync(file(pending)));
   assert.ok(!existsSync(file('locales/manifest.json')));
 });
+
+test('a target-only pull refuses a symlink to the unselected base', async (t) => {
+  const { run, read, file } = await workspace(t);
+  await run(0, 'pull');
+  const source = read('locales/en.json');
+  const previous = read(index);
+  rmSync(file('locales/ja.json'));
+  symlinkSync('en.json', file('locales/ja.json'));
+  await run(1, 'pull', '--locales', 'ja');
+  assert.equal(read('locales/en.json'), source);
+  assert.equal(read(index), previous);
+  assert.ok(!existsSync(file(pending)));
+});
+
+test('invalid locale selectors cannot prune unrelated JSON', async (t) => {
+  const { api, run, read, write, file } = await workspace(t);
+  write('locales/package.json', '{"name":"translations"}');
+  write('locales/en.json', '{"title":"Keep"}');
+  assert.match(await run(1, 'pull', '--locales', 'en,package'), /Invalid locale/);
+  assert.match(await run(1, 'sync', '--locales', 'en,package'), /Invalid locale/);
+  assert.equal(api.calls.length, 1);
+  assert.equal(read('locales/package.json'), '{"name":"translations"}');
+  assert.equal(read('locales/en.json'), '{"title":"Keep"}');
+  assert.ok(!existsSync(file(index)));
+});
+
+test('duplicate YAML merges fail before choosing a stage', async (t) => {
+  const { api, run, write, read } = await workspace(t);
+  write(config, read(config).replace('stage: draft', '<<: {stage: draft}\n<<: {stage: public}'));
+  assert.match(await run(1, 'pull'), /Duplicate YAML key/);
+  assert.equal(api.calls.length, 1);
+});
+
+test('one YAML merge supplies a public stage without an explicit override', async (t) => {
+  const { api, run, write, read } = await workspace(t);
+  write(
+    config,
+    read(config).replace('stage: draft', 'defaults: &defaults {stage: public}\n<<: *defaults'),
+  );
+  await run(0, 'pull');
+  assert.equal(api.calls[1].query.stage, 'public');
+});
+
+test('unsupported YAML tags fail before HTTP and never print the tag contents', async (t) => {
+  const { api, run, write, read } = await workspace(t);
+  const original = read(config);
+  for (const item of [
+    'defaults: &defaults {stage: public}\n? !!merge [<<]\n: *defaults',
+    'api_key: !private-tag',
+    '? [private-tag]\n: unexpected',
+  ]) {
+    write(config, original.replace('stage: draft', item));
+    const output = await run(1, 'pull');
+    assert.match(output, /Invalid YAML.*line/);
+    assert.doesNotMatch(output, /private-tag|YAMLWarning/);
+    assert.equal(api.calls.length, 1);
+  }
+});
+
+test('a modular manifest and target files cannot replace an unselected base', async (t) => {
+  const { api, file, read, run, write } = await workspace(t, 'modular');
+  api.data = {
+    modules: { auth: { ja: { title: 'Translation' } } },
+    unassigned: { ja: {} },
+    manifest: { modules: ['auth'], locales: ['ja'], base_language: 'en' },
+  };
+  mkdirSync(file('locales/auth'));
+  write('locales/auth/en.json', '{"title":"Source"}');
+  symlinkSync('auth/en.json', file('locales/manifest.json'));
+  assert.match(await run(1, 'pull', '--locales', 'ja'), /unselected locale/);
+  assert.ok(!existsSync(file('locales/auth/ja.json')));
+  rmSync(file('locales/manifest.json'));
+  rmSync(file('locales/auth/en.json'));
+  write('locales/auth/stored.json', '{"title":"Source"}');
+  for (const code of ['en', 'ja']) symlinkSync('stored.json', file('locales/auth/' + code + '.json'));
+  assert.match(await run(1, 'pull', '--locales', 'ja'), /unselected locale/);
+  assert.equal(read('locales/auth/en.json'), '{"title":"Source"}');
+  assert.ok(!existsSync(file('locales/manifest.json')));
+});
+
+test('HTTP_PROXY accepts host and port without a scheme like Python', async (t) => {
+  const { api, run, env, url } = await workspace(t);
+  env.http_proxy = env.HTTP_PROXY = new URL(url).host;
+  env.no_proxy = env.NO_PROXY = '';
+  await run(0, 'init', '-y', '-u', 'http://127.0.0.1:1');
+  assert.equal(api.calls.length, 2);
+});
+
+test('a stalled proxy CONNECT is cancelled by the request deadline', async (t) => {
+  const { run, env, write } = await workspace(t);
+  const proxy = createServer();
+  let connects = 0;
+  let watchdogFired = false;
+  proxy.on('connect', (_req, socket) => {
+    connects++;
+    const watchdog = setTimeout(() => {
+      watchdogFired = true;
+      socket.destroy();
+    }, 2000);
+    socket.on('error', () => {});
+    socket.on('end', () => socket.destroy());
+    socket.on('close', () => clearTimeout(watchdog));
+    socket.resume();
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => proxy.close());
+  env.https_proxy = env.HTTPS_PROXY = 'http://127.0.0.1:' + proxy.address().port;
+  env.no_proxy = env.NO_PROXY = '';
+  // Shorten the two-minute request deadline in this child only.
+  write(
+    'deadline.cjs',
+    [
+      'const timeout = AbortSignal.timeout.bind(AbortSignal);',
+      'AbortSignal.timeout = ms => timeout(ms === 120000 ? 250 : ms);',
+    ].join('\n'),
+  );
+  env.NODE_OPTIONS = '--require ./deadline.cjs';
+  await run(1, 'init', '-y', '-u', 'https://127.0.0.1:1');
+  assert.equal(connects, 1);
+  assert.equal(watchdogFired, false, 'the CLI waited until the proxy closed the connection');
+});

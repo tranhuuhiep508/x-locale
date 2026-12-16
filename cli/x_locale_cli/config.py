@@ -13,6 +13,7 @@ from x_locale_cli.client import normalize_http_url
 from x_locale_cli.errors import XLocaleError
 from x_locale_cli.io import _atomic_write_text
 from x_locale_cli.models import Config, Layout, Stage, parse_locales
+from x_locale_cli.validation import validate_locale_selection
 
 CONFIG_DIR = Path(".x-locale")
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
@@ -106,9 +107,11 @@ def runtime_config(
     locales: str | None = None,
 ) -> Config:
     """Config file plus the shared per-command override flags."""
-    return load_config().with_overrides(
+    config = load_config().with_overrides(
         output_dir=output_dir,
         layout=layout,
         stage=stage,
         locales=parse_locales(locales),
     )
+    validate_locale_selection(config.locales)
+    return config

@@ -581,3 +581,39 @@ def test_full_empty_catalog_reports_remote_only_keys_without_deleting_them(works
     api.calls.clear()
     push_strings(config, client=api.client)
     assert [request.method for request in api.calls] == ["GET"]
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+@pytest.mark.parametrize("alias", ["selected", "base", "shared"])
+def test_partial_pull_rejects_alias_to_unselected_base(workspace, layout, alias):
+    config = replace(config_for(workspace, layout), locales=["en"], manifest=True)
+    directory = config.output_path / "auth" if layout == "modular" else config.output_path
+    base = directory / "vi.json"
+    target = directory / "en.json"
+    if alias == "selected":
+        target.symlink_to(base.name)
+    elif alias == "base":
+        base.rename(target)
+        base.symlink_to(target.name)
+    else:
+        base.rename(directory / "stored.json")
+        base.symlink_to("stored.json")
+        target.symlink_to("stored.json")
+    api = Api(config, modular_export() if layout == "modular" else None)
+    atomic_write_push_index(scope_from_config(config), {"k": "old"})
+    before = snapshot(workspace)
+    with pytest.raises(XLocaleError, match="unselected locale"):
+        pull_translations(config, client=api.client)
+    assert snapshot(workspace) == before
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_invalid_locale_cannot_prune_unrelated_json(workspace, layout):
+    config = replace(config_for(workspace, layout), locales=["vi", "package"])
+    directory = config.output_path / "auth" if layout == "modular" else config.output_path
+    (directory / "package.json").write_text('{"name":"translations"}')
+    api = Api(config, modular_export() if layout == "modular" else None)
+    before = snapshot(workspace)
+    with pytest.raises(XLocaleError, match="Invalid locale"):
+        pull_translations(config, client=api.client)
+    assert snapshot(workspace) == before

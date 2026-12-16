@@ -1,5 +1,5 @@
 import { isObject, message, type Config, type Overrides } from './types.js';
-import { LineCounter, parse, YAMLParseError } from 'yaml';
+import { LineCounter, parseDocument, YAMLError } from 'yaml';
 import { configPath, readText, resolveLinks } from './workspace.js';
 
 export const defaults = {
@@ -54,21 +54,37 @@ function locales(value: unknown): string[] {
   if (!Array.isArray(items) || items.some((v) => typeof v !== 'string')) {
     throw new Error('Invalid locales. Expected a list of strings.');
   }
-  return items.map((v) => v.trim()).filter(Boolean);
+  const codes = items.map((v) => v.trim()).filter(Boolean);
+  for (const code of codes) {
+    if (!localeCode(code)) throw new Error('Invalid locale code: ' + code);
+  }
+  return codes;
 }
 
 export function loadConfig(options: Overrides): Config {
   const lineCounter = new LineCounter();
   let data: unknown;
   try {
-    data = parse(readText(configPath), { version: '1.1', merge: true, prettyErrors: false, lineCounter });
+    const doc = parseDocument(readText(configPath), {
+      version: '1.1',
+      merge: true,
+      prettyErrors: false,
+      lineCounter,
+      // Compare << as a string so duplicate merge keys fail like other keys.
+      // Collection keys could otherwise be stringified and printed in warnings.
+      stringKeys: true,
+    });
+    // Unknown tags may change the selected stage or contain secret text.
+    const problem = doc.errors[0] ?? doc.warnings[0];
+    if (problem) throw problem;
+    data = doc.toJS();
   } catch (error) {
     if (isObject(error) && error.code === 'ENOENT')
       throw new Error('No config found. Run `loc init` first.');
     if (isObject(error) && (error.syscall || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA')) {
       throw new Error('Could not read config ' + configPath + ': ' + message(error));
     }
-    const problem = error instanceof YAMLParseError ? error : undefined;
+    const problem = error instanceof YAMLError ? error : undefined;
     const reason = problem?.code === 'DUPLICATE_KEY' ? 'Duplicate YAML key' : 'Invalid YAML';
     const pos = problem && lineCounter.linePos(problem.pos[0]);
     const location = pos ? ' (line ' + pos.line + ', column ' + pos.col + ')' : '';
@@ -92,7 +108,7 @@ export function loadConfig(options: Overrides): Config {
   if (layout !== 'flat' && layout !== 'modular')
     throw new Error('Invalid layout. Expected flat or modular.');
   if (stage !== 'draft' && stage !== 'public') throw new Error('Invalid stage. Expected draft or public.');
-  const configured = locales(data.locales);
+  const configured = locales(options.locales ?? data.locales);
   const output = text('output_dir', defaults.output_dir);
   const api_url = normalizeUrl(text('api_url', defaults.api_url), 'api_url');
   if (!project) throw new Error('project_slug missing from config. Run `loc init` first.');
@@ -104,7 +120,7 @@ export function loadConfig(options: Overrides): Config {
     base_language,
     web_url: text('web_url').trim(),
     output_dir: resolveLinks(options.outputDir ?? output),
-    locales: options.locales === undefined ? configured : locales(options.locales),
+    locales: configured,
     stage: options.stage ?? stage,
     layout: options.layout ?? layout,
     manifest,

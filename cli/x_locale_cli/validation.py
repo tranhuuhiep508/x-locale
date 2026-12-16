@@ -13,6 +13,13 @@ _LOCALE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
 _MODULE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
+def validate_locale_selection(codes: list[str]) -> None:
+    """Allow retired locales, but never use arbitrary filenames as prune candidates."""
+    for code in codes:
+        if not _LOCALE.fullmatch(code):
+            raise XLocaleError(f"Invalid locale code: {code}")
+
+
 def _invalid(location: str, expected: str) -> XLocaleError:
     return XLocaleError(
         f"Invalid server response at {location}: expected {expected}. Update the backend before using this CLI."
@@ -120,6 +127,7 @@ def reject_deleted_local_keys(config: Config, local_keys: set[str], state: dict[
 @dataclass(frozen=True)
 class ValidatedExport:
     data: dict[str, Any]
+    project_locales: frozenset[str]
 
 
 def validate_export(
@@ -146,7 +154,7 @@ def validate_export(
 
     if config.layout is Layout.flat:
         locale_maps(data, "export")
-        return ValidatedExport(data)
+        return ValidatedExport(data, frozenset(state["locales"]))
 
     modules = data.get("modules")
     if not isinstance(modules, dict):
@@ -172,4 +180,4 @@ def validate_export(
         raise _invalid("export.manifest.base_language", repr(state["base_language"]))
     if "content_hash" in manifest and not isinstance(manifest["content_hash"], str):
         raise _invalid("export.manifest.content_hash", "a string")
-    return ValidatedExport(data)
+    return ValidatedExport(data, frozenset(state["locales"]))

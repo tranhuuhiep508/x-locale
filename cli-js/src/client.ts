@@ -7,7 +7,20 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
-function agentFor(url: URL, ca?: Buffer) {
+function proxyUrl(input: string) {
+  const value = input.trim();
+  try {
+    const url = new URL(value.includes('://') ? value : 'http://' + value);
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.port === '0')
+      throw new Error();
+    return url;
+  } catch {
+    // Proxy URLs may include credentials.
+    throw new Error('Invalid proxy URL. Expected an HTTP or HTTPS proxy with a host.');
+  }
+}
+
+function agentFor(url: URL, signal: AbortSignal, ca?: Buffer) {
   const env = (name: string) => process.env[name.toLowerCase()] || process.env[name];
   const secure = url.protocol === 'https:';
   const proxy = env(secure ? 'HTTPS_PROXY' : 'HTTP_PROXY') || env('ALL_PROXY');
@@ -28,7 +41,8 @@ function agentFor(url: URL, ca?: Buffer) {
     if (host && (url.hostname === host || url.hostname.endsWith('.' + host))) return;
   }
   const Agent = secure ? HttpsProxyAgent : HttpProxyAgent;
-  return new Agent(proxy, { ca });
+  // CONNECT happens on the agent's own socket before ClientRequest owns it.
+  return new Agent(proxyUrl(proxy), { ca, signal });
 }
 
 function detail(value: unknown, fallback: string) {
@@ -71,14 +85,15 @@ export async function request(
   let status, text;
   try {
     const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const signal = AbortSignal.timeout(120000);
       const req = transport.request(
         url,
         {
           method: body ? 'POST' : 'GET',
           headers,
           ca,
-          agent: agentFor(url, ca),
-          signal: AbortSignal.timeout(120000),
+          agent: agentFor(url, signal, ca),
+          signal,
         },
         resolve,
       );

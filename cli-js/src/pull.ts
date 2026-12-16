@@ -2,6 +2,7 @@ import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, oldStrings } from './catalog.js';
+import { localeCode } from './config.js';
 import { atomicWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
@@ -58,7 +59,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   const modular = data.layout === 'modular';
   const scope = [...new Set(config.locales.length ? config.locales : state.locales)];
   for (const code of scope) {
-    if (/[\\/\0]/.test(code)) throw new Error('Unsafe path segment: ' + code);
+    if (!localeCode(code)) throw new Error('Invalid locale code: ' + code);
   }
   // A fresh checkout has no inodes to compare. Include unselected project
   // locales so even a single-locale pull cannot replace a case variant.
@@ -129,6 +130,18 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   } else {
     planMaps('', data.maps);
     own(root, '');
+  }
+
+  // A single-locale export omits the other project locales. Check both
+  // directions of an alias, including two links to the same backing file.
+  const unselected = state.locales.filter((code) => !selected.has(code.toLowerCase()));
+  for (const dir of directories) {
+    for (const code of unselected) {
+      const file = path.join(dir, code + '.json');
+      const target = inspect(file)?.isSymbolicLink() ? inspectAlias(file, retained) : file;
+      if (target && targets.has(identity(target)))
+        throw new Error('Refusing to overwrite unselected locale ' + file);
+    }
   }
 
   // Unselected locales may rely on an in-scope file, even via multiple links.
