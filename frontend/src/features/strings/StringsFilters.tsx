@@ -1,5 +1,14 @@
 import { useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { Check, ChevronDown, GitCompareArrows, Search, X } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { selectedStates, STATE_LABEL, STRING_STATES } from './lifecycle'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,27 +37,11 @@ import type { StringsSearch } from '@/lib/schemas'
 import { clearTimeSearch, hasActiveTimeFilter, timeRangeLabel } from '@/lib/time-range'
 import { cn } from '@/lib/utils'
 
-const STATUS_ALL = 'all'
 const CONFIDENCE_ALL = 'all'
 const UNASSIGNED_MODULE = 'unassigned'
 const UNTAGGED = 'untagged'
 const TRANSLATION_ALL = 'all'
 const MISSING_ANY = 'missing:any'
-const STATUS_LABELS: Record<string, string> = {
-  draft: 'Draft',
-  public: 'Public',
-  never_published: 'Never published',
-  needs_publish: 'Needs publish',
-  pending_delete: 'Pending deletion',
-  deleted: 'Deleted',
-}
-function statusValue(search: StringsSearch) {
-  if (search.deleted) return 'deleted'
-  if (search.pending_delete) return 'pending_delete'
-  if (search.never_published) return 'never_published'
-  if (search.has_unpublished_changes) return 'needs_publish'
-  return search.status ?? STATUS_ALL
-}
 
 function translationValue(search: StringsSearch) {
   if (search.missing_any) return MISSING_ANY
@@ -72,34 +65,14 @@ export function hasActiveStringFilters(search: StringsSearch) {
     search.unassigned_module ||
     search.tag ||
     search.untagged ||
-    search.status ||
+    search.state ||
     search.missing_locale ||
     search.missing_any ||
     search.complete_locale ||
-    search.has_unpublished_changes ||
-    search.pending_delete ||
-    search.never_published ||
-    search.deleted ||
     search.max_confidence != null ||
     hasActiveTimeFilter(search) ||
     search.batch_id
   )
-}
-
-export function statusFilterUpdates(value: string): Partial<StringsSearch> {
-  const cleared = {
-    status: undefined,
-    has_unpublished_changes: undefined,
-    pending_delete: undefined,
-    never_published: undefined,
-    deleted: undefined,
-  }
-  if (!value || value === STATUS_ALL) return cleared
-  if (value === 'needs_publish') return { ...cleared, has_unpublished_changes: true }
-  if (value === 'pending_delete') return { ...cleared, pending_delete: true }
-  if (value === 'never_published') return { ...cleared, never_published: true }
-  if (value === 'deleted') return { ...cleared, deleted: true }
-  return { ...cleared, status: value as StringsSearch['status'] }
 }
 
 export function moduleFilterUpdates(value: string): Partial<StringsSearch> {
@@ -354,11 +327,12 @@ export function StringsFilters({
   onReviewPublish,
 }: StringsFiltersProps) {
   const hasFilters = hasActiveStringFilters(search)
-  const status = statusValue(search)
+  const states = selectedStates(search.state)
+  const statusLabels = states.map((state) => STATE_LABEL[state]).join(', ')
   const translation = translationValue(search)
   const confidence = confidenceValue(search)
 
-  const isStatusActive = status !== STATUS_ALL
+  const isStatusActive = states.length > 0
   const isModuleActive = Boolean(search.module || search.unassigned_module)
   const isTagActive = Boolean(search.tag || search.untagged)
   const isTranslationActive = translation !== TRANSLATION_ALL
@@ -389,10 +363,6 @@ export function StringsFilters({
     ],
     [tags]
   )
-
-  function applyStatus(value: string) {
-    onFilter(statusFilterUpdates(value))
-  }
 
   function applyModule(value: string) {
     onFilter(moduleFilterUpdates(value))
@@ -433,8 +403,8 @@ export function StringsFilters({
   if (isStatusActive)
     activeChips.push({
       id: 'status',
-      label: STATUS_LABELS[status] ?? status,
-      updates: statusFilterUpdates(STATUS_ALL),
+      label: statusLabels,
+      updates: { state: undefined },
     })
 
   if (isModuleActive) {
@@ -539,19 +509,47 @@ export function StringsFilters({
         <Separator orientation="vertical" className="hidden h-5 sm:block mx-0.5 text-border/60" />
 
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
-          <FilterSelect
-            label="Status"
-            value={status}
-            isActive={isStatusActive}
-            onValueChange={applyStatus}
-          >
-            <SelectItem value={STATUS_ALL}>All</SelectItem>
-            {Object.entries(STATUS_LABELS).map(([value, label]) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </FilterSelect>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Status"
+                aria-description={statusLabels || 'All'}
+                className={cn(
+                  'h-8 shrink-0 gap-1 rounded-lg border-input bg-background/85 px-2.5 text-xs font-normal text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                  isStatusActive && 'border-primary bg-accent text-accent-foreground hover:bg-accent'
+                )}
+              >
+                Status{isStatusActive && ':'}
+                {isStatusActive && (
+                  <span className="font-medium">{states.length === 1 ? statusLabels : states.length}</span>
+                )}
+                <ChevronDown data-icon="inline-end" className="ml-0.5 size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-40">
+              <DropdownMenuItem onSelect={() => onFilter({ state: undefined })}>
+                All
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {STRING_STATES.map((state) => (
+                <DropdownMenuCheckboxItem
+                  key={state}
+                  checked={states.includes(state)}
+                  onSelect={(event) => event.preventDefault()}
+                  onCheckedChange={(checked) => {
+                    const next = STRING_STATES.filter((item) =>
+                      item === state ? checked : states.includes(item)
+                    )
+                    onFilter({ state: next.join(',') || undefined })
+                  }}
+                >
+                  {STATE_LABEL[state]}
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           {modules.length > 0 || search.module || search.unassigned_module ? (
             <span data-tour="modules" className="inline-flex shrink-0">

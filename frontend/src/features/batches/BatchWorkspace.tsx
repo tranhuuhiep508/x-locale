@@ -1,3 +1,4 @@
+import { translationValue } from '@/features/strings/working-copy'
 import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowLeft, Check, Globe2, RotateCcw, Save, Upload, Wand2 } from 'lucide-react'
@@ -435,7 +436,7 @@ export function BatchWorkspace({ projectRef, batchId }: { projectRef: string; ba
                           const translation = trMap?.get(locale)
                           const id = `${entry.id}:${locale}`
                           const changed =
-                            (translation?.value ?? '') !== (translation?.published_value ?? '')
+                            translationValue(translation?.value) !== translationValue(translation?.published_value)
                           const isReadOnly = !localeSet.has(locale)
                           const hasPublished = translation?.published_value != null
 

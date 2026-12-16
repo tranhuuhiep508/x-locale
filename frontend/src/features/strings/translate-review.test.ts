@@ -48,7 +48,7 @@ describe('createMissingReviewRequest', () => {
       module: 'auth',
       tag: 'urgent',
       missing_locale: 'en',
-      status: 'draft' as const,
+      state: 'draft,changed',
     }
     const locales = ['en', 'fr']
     const request = createMissingReviewRequest(search, locales)
@@ -62,7 +62,7 @@ describe('createMissingReviewRequest', () => {
       module_id: 'auth',
       tag_id: 'urgent',
       missing_locale: 'en',
-      status: 'draft',
+      state: 'draft,changed',
       locales: ['en', 'fr'],
     })
   })

@@ -16,6 +16,7 @@ from app.schemas import ImportResult, SyncStateOut
 from app.services.catalog import owned_module, require_module_in_project
 from app.services.import_bulk import ImportRow, import_rows
 from app.services.key_policy import ambiguous_key
+from app.translation_text import has_translation_value
 
 CLI_UNASSIGNED = "_unassigned"
 
@@ -165,7 +166,7 @@ def translation_value(
         return ""
 
     translation = translations.get(locale)
-    if translation and translation.value.strip():
+    if translation and has_translation_value(translation.value):
         return translation.value
     return None
 

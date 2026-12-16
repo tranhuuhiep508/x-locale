@@ -3,7 +3,15 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from app.helpers import require_max_length
 from app.limits import (
@@ -16,6 +24,7 @@ from app.limits import (
     TEXT_MAX_LENGTH,
 )
 from app.models import ProjectLayout, TranslationStatus
+from app.string_lifecycle import StringState, lifecycle_state, parse_states
 from app.timefmt import UtcDateTime
 
 
@@ -277,6 +286,16 @@ class StringOut(BaseModel):
     updated_by_label: str | None = None
     translations: list[TranslationOut] = Field(default_factory=list)
 
+    @computed_field
+    @property
+    def state(self) -> StringState:
+        return lifecycle_state(
+            deleted=self.deleted_at is not None,
+            pending=self.pending_delete,
+            status=self.status,
+            changed=self.published_key is None or self.has_unpublished_changes,
+        )
+
     model_config = {"from_attributes": True}
 
 
@@ -453,6 +472,7 @@ class StringListOut(BaseModel):
 
 
 class BatchFilter(BaseModel):
+    state: str | None = Field(default=None, description="Comma-separated string lifecycle states")
     module_id: UUID | None = None
     unassigned_module: bool | None = None
     tag_id: UUID | None = None
@@ -471,6 +491,19 @@ class BatchFilter(BaseModel):
     updated_within_days: UpdatedWithinDays | None = None
     since: UtcDateTime | None = None
     until: UtcDateTime | None = None
+
+    @model_validator(mode="after")
+    def validate_state(self):
+        # Validate even when explicit IDs take precedence over filter selection.
+        parse_states(
+            self.state,
+            self.status,
+            self.pending_delete,
+            self.never_published,
+            self.has_unpublished_changes,
+            self.deleted,
+        )
+        return self
 
 
 class BatchRequest(BaseModel):

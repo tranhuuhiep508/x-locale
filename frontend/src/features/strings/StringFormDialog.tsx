@@ -12,7 +12,7 @@ import type {
   StringEntry,
   StringUpdate,
   Tag,
-  TranslationStatus,
+  Translation,
   TranslationMemoryMatch,
 } from '@/lib/api/types'
 import { Button } from '@/components/ui/button'
@@ -33,7 +33,14 @@ import { ConfidenceBadge, dropScore, mergeScores } from '@/features/strings/conf
 import type { QaBaseline } from '@/features/strings/qa-issues'
 import { describedByFor, QA_SAVE_FOOTER, QaLocaleBadge } from '@/features/strings/qa-issue-view'
 import { useQaWatch, type QaWatchRow } from '@/features/strings/use-qa-watch'
-import { PublishedChangeHint, canDiscardWorkingCopy, isReleased } from '@/features/strings/working-copy'
+import {
+  PublishedChangeHint,
+  ReleaseBadge,
+  canDiscardWorkingCopy,
+  hasTranslationEdit,
+  isReleased,
+  translationValue,
+} from '@/features/strings/working-copy'
 import { StringHistoryPanel } from '@/features/strings/StringHistoryPanel'
 import { TranslateStepper } from '@/features/strings/TranslateReviewDialog'
 import { EditorPublicationReview } from './EditorPublicationReview'
@@ -72,6 +79,34 @@ function isFocusOutsideEvent(event: { detail?: { originalEvent?: Event } }) {
 
 type FormErrors = Partial<Record<'key' | 'source_text', string>>
 type SaveConflict = { fields: string[]; current: StringEntry }
+
+// Publication is read-only in the form. Refresh it without changing the original
+// working values that protect unrelated fields from concurrent overwrites.
+function withLatestPublication(baseline: StringEntry, fresh: StringEntry): StringEntry {
+  // Locales first published while the form was open originally had empty cells.
+  const translations = new Map<string, Translation>()
+  for (const t of fresh.translations) {
+    translations.set(t.locale, { ...t, value: '', confidence: null })
+  }
+  for (const t of baseline.translations) {
+    const published_value = translations.get(t.locale)?.published_value ?? null
+    translations.set(t.locale, { ...t, published_value })
+  }
+  return {
+    ...baseline,
+    state: fresh.state,
+    status: fresh.status,
+    pending_delete: fresh.pending_delete,
+    deleted_at: fresh.deleted_at,
+    has_unpublished_changes: fresh.has_unpublished_changes,
+    published_at: fresh.published_at,
+    published_key: fresh.published_key,
+    published_source_text: fresh.published_source_text,
+    published_module_id: fresh.published_module_id,
+    published_module_slug: fresh.published_module_slug,
+    translations: [...translations.values()],
+  }
+}
 
 function editorValues(entry: StringEntry) {
   return {
@@ -138,7 +173,7 @@ function isFormDirty(
   const saved = translationsFromEntry(entry, targetLocales)
   const savedScores = scoresFromEntry(entry, targetLocales)
   for (const locale of targetLocales) {
-    if ((values.translations[locale] ?? '') !== (saved[locale] ?? '')) return true
+    if (hasTranslationEdit(values.translations[locale] ?? '', saved[locale])) return true
     if ((values.scores[locale] ?? null) !== (savedScores[locale] ?? null)) return true
   }
   return false
@@ -153,7 +188,6 @@ function applyEntryToForm(
     setDescription: (value: string) => void
     setModuleId: (value: string) => void
     setTagIds: (value: string[]) => void
-    setStatus: (value: TranslationStatus) => void
     setTranslations: (value: Record<string, string>) => void
     setScores: (value: Record<string, number>) => void
   },
@@ -163,7 +197,6 @@ function applyEntryToForm(
   setters.setDescription(entry.description ?? '')
   setters.setModuleId(entry.module_id ?? '')
   setters.setTagIds(entry.tags.map((tag) => tag.id))
-  setters.setStatus(entry.status)
   setters.setTranslations(translationsFromEntry(entry, targetLocales))
   setters.setScores(scoresFromEntry(entry, targetLocales))
 }
@@ -201,7 +234,6 @@ export default function StringFormDialog({
   const [description, setDescription] = useState(entry?.description ?? '')
   const [moduleId, setModuleId] = useState(entry?.module_id ?? '')
   const [tagIds, setTagIds] = useState(() => entry?.tags.map((tag) => tag.id) ?? [])
-  const [status, setStatus] = useState<TranslationStatus>(() => entry?.status ?? 'draft')
   const [translations, setTranslations] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {}
     for (const locale of targetLocales) {
@@ -352,7 +384,7 @@ export default function StringFormDialog({
       const value = translations[locale] ?? ''
       const saved = original.translations[locale] ?? ''
       const scoreChanged = (scores[locale] ?? null) !== (original.translation_scores[locale] ?? null)
-      if (value === saved && !scoreChanged) continue
+      if (!hasTranslationEdit(value, saved) && !scoreChanged) continue
       changes.translations = { ...changes.translations, [locale]: value }
       expected.translations = { ...expected.translations, [locale]: saved }
       if (scores[locale] !== undefined || scoreChanged) {
@@ -372,7 +404,7 @@ export default function StringFormDialog({
     // Only rebase reviewed fields. Rebasing the whole form would make untouched,
     // stale inputs look like new edits on the next Save.
     const fresh = conflict.current
-    const next = { ...baseline }
+    const next = withLatestPublication(baseline, fresh)
     for (const field of conflict.fields) {
       if (field.startsWith('translations.') || field.startsWith('translation_scores.')) {
         const locale = field.split('.')[1]
@@ -417,10 +449,6 @@ export default function StringFormDialog({
             next.tags = fresh.tags
             if (useLatest) setTagIds(fresh.tags.map((tag) => tag.id))
             break
-          case 'status':
-            next.status = fresh.status
-            if (useLatest) setStatus(fresh.status)
-            break
         }
       }
     }
@@ -430,7 +458,7 @@ export default function StringFormDialog({
   }
 
   function conflictText(saved: boolean, field: string) {
-    const values = saved ? editorValues(conflict!.current) : { ...payload(), status }
+    const values = saved ? editorValues(conflict!.current) : { ...payload(), status: baseline?.status }
     const [name, locale] = field.split('.')
     const value = locale
       ? (values[name as 'translations' | 'translation_scores'] ?? {})[locale]
@@ -515,9 +543,7 @@ export default function StringFormDialog({
     },
     onSuccess: (fresh) => {
       if (!fresh) return
-      // Keep form inputs and their expected-value baselines; only lifecycle state changed.
-      setBaseline((previous) => previous ? { ...previous, status: fresh.status } : fresh)
-      setStatus(fresh.status)
+      setBaseline((previous) => previous ? withLatestPublication(previous, fresh) : fresh)
       setConfirmUnpublish(false)
       setReview(null)
       refreshQueries()
@@ -577,7 +603,6 @@ export default function StringFormDialog({
         setDescription,
         setModuleId,
         setTagIds,
-        setStatus,
         setTranslations,
         setScores,
       })
@@ -666,14 +691,7 @@ export default function StringFormDialog({
           <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <div className="flex min-w-0 items-center gap-2">
               <DialogTitle className="truncate">{isEdit ? 'Edit string' : 'Add string'}</DialogTitle>
-              {isEdit && !reviewOpen ? (
-                <Badge
-                  variant={status === 'public' ? 'soft' : 'secondary'}
-                  className="eyebrow min-w-14 shrink-0 justify-center text-3xs"
-                >
-                  {status}
-                </Badge>
-              ) : null}
+              {baseline && !reviewOpen ? <ReleaseBadge state={baseline.state} /> : null}
               {reviewOpen ? (
                 <Badge variant="soft" className="eyebrow shrink-0 text-3xs">
                   Publication Review
@@ -770,7 +788,6 @@ export default function StringFormDialog({
                   setDescription,
                   setModuleId,
                   setTagIds,
-                  setStatus,
                   setTranslations,
                   setScores,
                 })
@@ -823,7 +840,9 @@ export default function StringFormDialog({
             ) : isEdit && baseline?.pending_delete ? (
               <Alert role="status" variant="destructive" className="mx-6 mt-5 w-auto">
                 <AlertDescription className="text-xs">
-                  Deletion is pending. Production still has the last published snapshot until you publish the removal.
+                  Deletion is pending. {baseline.status === 'public'
+                    ? 'Production still has the last published snapshot until you publish the removal.'
+                    : 'Publish the removal or cancel it to keep this draft.'}
                 </AlertDescription>
               </Alert>
             ) : isEdit && baseline?.status === 'public' ? (
@@ -834,7 +853,7 @@ export default function StringFormDialog({
                     Public snapshot is live.
                   </AlertTitle>
                   <AlertDescription className="text-xs">
-                    {baseline.has_unpublished_changes
+                    {baseline.state === 'changed'
                       ? 'Production still has the last published snapshot until you publish.'
                       : 'Saving as draft leaves it unchanged.'}
                   </AlertDescription>
@@ -1065,11 +1084,10 @@ export default function StringFormDialog({
                           <ConfidenceBadge score={scores[locale]} />
                           {released && baseline ? (
                             <PublishedChangeHint
-                              published={
-                                baseline.translations.find((item) => item.locale === locale)
-                                  ?.published_value
-                              }
-                              working={translations[locale] ?? ''}
+                              published={translationValue(
+                                baseline.translations.find((item) => item.locale === locale)?.published_value
+                              )}
+                              working={translationValue(translations[locale])}
                               released={released}
                             />
                           ) : null}

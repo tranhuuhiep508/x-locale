@@ -68,7 +68,7 @@ describe('useClearStringSelection', () => {
     { untagged: true },
     { missing_any: true },
     { complete_locale: 'en' },
-    { never_published: true },
+    { state: 'draft,deleted' },
     { updated_within_days: 30 },
   ])('clears selection when an advanced filter changes: %j', (filter) => {
     const { rerender } = render(<Probe search={{ batch_id: BATCH }} />)

@@ -39,7 +39,8 @@ import {
 } from '@/features/strings/catalog-sort'
 import type { CatalogSortField } from '@/features/strings/catalog-sort'
 import { getStringColumns } from '@/features/strings/string-columns'
-import { releaseRowClassName, releaseState } from '@/features/strings/working-copy'
+import { isPublishableState, NEEDS_PUBLISH_COUNT, NEEDS_PUBLISH_STATE, selectedStates } from './lifecycle'
+import { releaseRowClassName } from '@/features/strings/working-copy'
 import {
   TranslateReviewDialog,
   jobStillRunning,
@@ -316,7 +317,7 @@ export function StringsPage() {
     startTransition(() => {
       navigate({
         search: (prev) => ({
-          ...prev,
+          ...resolveStringsSearch(prev),
           q: value || undefined,
           saved_string: undefined,
           page: 1,
@@ -340,10 +341,11 @@ export function StringsPage() {
   const catalogLoading = stringsResult.isLoading ||
     Boolean((search.saved_string || search.batch_id) && stringsResult.isPending)
   const pendingStringsResult = useQuery(
-    stringsQueryOptions(projectId, { has_unpublished_changes: true, page: 1, page_size: 1 }),
+    stringsQueryOptions(projectId, NEEDS_PUBLISH_COUNT),
   )
   const pendingCount = pendingStringsResult.data?.total ?? 0
-  const hasOtherStatusFilter = Boolean(search.status || search.pending_delete || search.never_published)
+  const states = selectedStates(search.state)
+  const canReview = states.length > 0 && states.every(isPublishableState)
   const hasOtherTranslationFilter = Boolean(search.missing_locale || search.complete_locale)
   useEffect(() => {
     const row = savedRow.current
@@ -811,7 +813,7 @@ export function StringsPage() {
 
   function setFilter(updates: Partial<StringsSearch>) {
     startTransition(() => {
-      navigate({ search: (prev) => ({ ...prev, ...updates, saved_string: undefined, page: 1 }) })
+      navigate({ search: (prev) => ({ ...resolveStringsSearch(prev), ...updates, saved_string: undefined, page: 1 }) })
     })
   }
 
@@ -982,7 +984,7 @@ export function StringsPage() {
 
   const unpublishCopy = unpublishConfirmCopy(actionIds.unpublish.length, selectedCount)
   const selectedReleased = selectedEntries.some(
-    (entry) => actionIds.delete.includes(entry.id) && (entry.status === 'public' || entry.published_at),
+    (entry) => actionIds.delete.includes(entry.id) && entry.status === 'public',
   )
   const publishPreview = useMemo(
     () => (publishEntries ? buildPublishPreview(publishEntries) : null),
@@ -1158,99 +1160,47 @@ export function StringsPage() {
             className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-xl border border-border/80 bg-muted/55 p-1 shadow-2xs"
           >
             {[
-              {
-                id: 'all',
-                label: 'All strings',
-                active: !search.deleted && !search.missing_any && !search.missing_locale && !search.complete_locale && !search.has_unpublished_changes && !search.status && !search.pending_delete && !search.never_published,
-                onSelect: () =>
-                  setFilter({
-                    status: undefined,
-                    has_unpublished_changes: undefined,
-                    pending_delete: undefined,
-                    never_published: undefined,
-                    deleted: undefined,
-                    missing_any: undefined,
+              { id: 'all', label: 'All strings', state: undefined, missing: false },
+              { id: 'missing', label: 'Missing translations', state: undefined, missing: true },
+              { id: 'pending', label: 'Needs publish', state: NEEDS_PUBLISH_STATE, missing: false, count: pendingCount },
+              { id: 'deleted', label: 'Deleted', state: 'deleted', missing: false },
+            ].map((lens) => {
+              const active = !hasOtherTranslationFilter && search.state === lens.state &&
+                Boolean(search.missing_any) === lens.missing
+              return (
+                <button
+                  key={lens.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter({
+                    state: lens.state,
+                    missing_any: lens.missing || undefined,
                     missing_locale: undefined,
                     complete_locale: undefined,
-                  }),
-              },
-              {
-                id: 'missing',
-                label: 'Missing translations',
-                active: Boolean(search.missing_any) && !hasOtherTranslationFilter && !hasOtherStatusFilter && !search.has_unpublished_changes && !search.deleted,
-                onSelect: () =>
-                  setFilter({
-                    missing_any: true,
-                    missing_locale: undefined,
-                    complete_locale: undefined,
-                    has_unpublished_changes: undefined,
-                    status: undefined,
-                    pending_delete: undefined,
-                    never_published: undefined,
-                    deleted: undefined,
-                  }),
-              },
-              {
-                id: 'pending',
-                label: 'Needs publish',
-                count: pendingCount,
-                active: Boolean(search.has_unpublished_changes) && !hasOtherStatusFilter && !search.missing_any && !hasOtherTranslationFilter && !search.deleted,
-                onSelect: () =>
-                  setFilter({
-                    has_unpublished_changes: true,
-                    status: undefined,
-                    pending_delete: undefined,
-                    never_published: undefined,
-                    missing_any: undefined,
-                    missing_locale: undefined,
-                    complete_locale: undefined,
-                    deleted: undefined,
-                  }),
-              },
-              {
-                id: 'deleted',
-                label: 'Deleted',
-                active: Boolean(search.deleted) && !hasOtherStatusFilter && !search.has_unpublished_changes && !search.missing_any && !hasOtherTranslationFilter,
-                onSelect: () =>
-                  setFilter({
-                    deleted: true,
-                    status: undefined,
-                    has_unpublished_changes: undefined,
-                    pending_delete: undefined,
-                    never_published: undefined,
-                    missing_any: undefined,
-                    missing_locale: undefined,
-                    complete_locale: undefined,
-                  }),
-              },
-            ].map((lens) => (
-              <button
-                key={lens.id}
-                type="button"
-                aria-pressed={lens.active}
-                onClick={lens.onSelect}
-                className={cn(
-                  'focus-ring inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-all duration-200 ease-drift',
-                  lens.active
-                    ? 'bg-card text-foreground shadow-xs ring-1 ring-border/80'
-                    : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
-                )}
-              >
-                <span>{lens.label}</span>
-                {typeof lens.count === 'number' && lens.count > 0 ? (
-                  <span
-                    className={cn(
-                      'rounded-full px-1.5 py-0 font-mono text-3xs font-semibold tabular-nums',
-                      lens.active
-                        ? 'bg-accent text-accent-foreground'
-                        : 'bg-muted text-muted-foreground',
-                    )}
-                  >
-                    {lens.count}
-                  </span>
-                ) : null}
-              </button>
-            ))}
+                  })}
+                  className={cn(
+                    'focus-ring inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-all duration-200 ease-drift',
+                    active
+                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border/80'
+                      : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                  )}
+                >
+                  <span>{lens.label}</span>
+                  {typeof lens.count === 'number' && lens.count > 0 ? (
+                    <span
+                      className={cn(
+                        'rounded-full px-1.5 py-0 font-mono text-3xs font-semibold tabular-nums',
+                        active
+                          ? 'bg-accent text-accent-foreground'
+                          : 'bg-muted text-muted-foreground',
+                      )}
+                    >
+                      {lens.count}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
           </div>
           <StringsFilters
             search={search}
@@ -1262,7 +1212,7 @@ export function StringsPage() {
             onSearchInputChange={setSearchInput}
             onFilter={setFilter}
             onReviewPublish={
-              search.has_unpublished_changes ? openReviewPublishPreview : undefined
+              canReview ? openReviewPublishPreview : undefined
             }
             onClear={clearAllFilters}
           />
@@ -1317,7 +1267,7 @@ export function StringsPage() {
             bottomSpacer={selectedCount > 0}
             focusRowId={stringsResult.isPlaceholderData ? undefined : search.saved_string}
             focusRowRef={savedRow}
-            getRowClassName={(row) => releaseRowClassName(releaseState(row.original))}
+            getRowClassName={(row) => releaseRowClassName(row.original.state)}
             onRowClick={(row, event) => {
               const target = event.target as HTMLElement
               if (target.closest('button, input, [role="checkbox"], [role="switch"], [role="radio"], [role="menuitem"], a')) return
@@ -1533,7 +1483,7 @@ export function StringsPage() {
         title={`Delete ${actionIds.delete.length} string${actionIds.delete.length === 1 ? '' : 's'}?`}
         description={
           (selectedReleased
-            ? 'Published strings stay on prod until you publish the removal. Staging draft pull hides pending deletes. Never-published strings are hidden and can be restored from Deleted.'
+            ? 'Published strings stay on prod until you publish the removal. Staging draft pull hides pending deletes. Drafts move to Deleted immediately and can be restored.'
             : 'Strings are hidden from the grid. Restore them from the Deleted filter.') +
           ' ' + batchSkippedMessage(selectedCount, actionIds.delete.length, true)
         }

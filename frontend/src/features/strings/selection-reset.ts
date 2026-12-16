@@ -5,15 +5,11 @@ import type { StringsSearch } from '@/lib/schemas'
 /** Catalog filters that replace the visible row set. Page size and page do not. */
 export type SelectionResetSearch = Pick<
   StringsSearch,
-  | 'has_unpublished_changes'
-  | 'status'
+  | 'state'
   | 'module'
   | 'unassigned_module'
   | 'tag'
   | 'untagged'
-  | 'deleted'
-  | 'pending_delete'
-  | 'never_published'
   | 'q'
   | 'saved_string'
   | 'missing_locale'
@@ -40,15 +36,11 @@ export function useClearStringSelection(
   useEffect(() => {
     setRowSelection({})
   }, [
-    search.has_unpublished_changes,
-    search.status,
+    search.state,
     search.module,
     search.unassigned_module,
     search.tag,
     search.untagged,
-    search.deleted,
-    search.pending_delete,
-    search.never_published,
     search.q,
     search.saved_string,
     search.missing_locale,

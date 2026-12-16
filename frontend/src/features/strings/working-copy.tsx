@@ -3,34 +3,31 @@ import { GitCompareArrows } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
-import type { StringEntry } from '@/lib/api/types'
+import type { StringEntry, StringState } from '@/lib/api/types'
 import { cn } from '@/lib/utils'
+import { STATE_LABEL } from './lifecycle'
 
-export type ReleaseState = 'draft' | 'live' | 'edited' | 'removing' | 'deleted'
-
-export function releaseState(entry: StringEntry): ReleaseState {
-  if (entry.deleted_at) return 'deleted'
-  if (entry.pending_delete) return 'removing'
-  if (entry.has_unpublished_changes) return 'edited'
-  if (entry.status === 'public') return 'live'
-  return 'draft'
-}
-
+/** A retained snapshot is still available for comparison after unpublishing. */
 export function isReleased(entry: StringEntry): boolean {
   return entry.published_key != null || Boolean(entry.published_at)
 }
 
 export function canDiscardWorkingCopy(entry: StringEntry): boolean {
   return (
-    !entry.deleted_at &&
+    entry.state !== 'deleted' &&
     entry.has_unpublished_changes &&
     isReleased(entry)
   )
 }
 
-export function liveTranslation(entry: StringEntry, locale: string): string | null {
-  const translation = entry.translations.find((item) => item.locale === locale)
-  return translation?.published_value ?? null
+// Only blank translations are equivalent to missing values. Other whitespace is significant.
+export function translationValue(value: string | null | undefined): string {
+  return value && /[^\s\u0085]/u.test(value) ? value : ''
+}
+
+// Clearing stored whitespace is a working-copy edit even when it has no publication diff.
+export function hasTranslationEdit(working: string, saved: string): boolean {
+  return working === '' ? saved !== '' : translationValue(working) !== translationValue(saved)
 }
 
 export function differs(working: string, live: string | null | undefined): boolean {
@@ -45,56 +42,41 @@ export function fieldChanged(
   return released && differs(working, live)
 }
 
-const STATE_LABEL: Record<ReleaseState, string> = {
-  draft: 'Draft',
-  live: 'Live',
-  edited: 'Editing',
-  removing: 'Removing',
-  deleted: 'Deleted',
-}
-
-const STATE_VARIANT: Record<ReleaseState, 'outline' | 'default' | 'secondary' | 'destructive'> = {
-  draft: 'outline',
-  live: 'default',
-  edited: 'default',
-  removing: 'destructive',
-  deleted: 'destructive',
-}
-
-const STATE_BADGE_STYLE: Record<ReleaseState, string> = {
-  draft: '',
-  live: '',
-  edited:
-    'eyebrow border-public-foreground/25 bg-public text-public-foreground text-3xs px-1.5 py-0',
-  removing:
-    'eyebrow border-transparent bg-destructive text-destructive-foreground text-3xs px-1.5 py-0',
-  deleted:
-    'eyebrow border-border bg-muted text-muted-foreground text-3xs px-1.5 py-0',
-}
+const STATE_VARIANT = {
+  draft: 'secondary',
+  published: 'soft',
+  changed: 'public',
+  deleting: 'destructive',
+  deleted: 'outline',
+} as const
 
 export function ReleaseBadge({
   state,
   className,
 }: {
-  state: ReleaseState
+  state: StringState
   className?: string
 }) {
-  if (state === 'draft' || state === 'live') return null
   return (
     <Badge
       variant={STATE_VARIANT[state]}
-      className={cn('inline-flex items-center rounded-md', STATE_BADGE_STYLE[state], className)}
+      className={cn(
+        'eyebrow rounded-md px-1.5 py-0 text-3xs',
+        state === 'changed' && 'border-public-foreground/25',
+        state === 'deleted' && 'bg-muted text-muted-foreground',
+        className,
+      )}
     >
       {STATE_LABEL[state]}
     </Badge>
   )
 }
 
-export function releaseRowClassName(state: ReleaseState): string | undefined {
-  if (state === 'edited') {
+export function releaseRowClassName(state: StringState): string | undefined {
+  if (state === 'changed') {
     return 'string-row-edited [&>td:first-child]:shadow-[inset_3px_0_0_0_var(--color-public-foreground)]'
   }
-  if (state === 'removing') {
+  if (state === 'deleting') {
     return 'string-row-removing [&>td:first-child]:shadow-[inset_3px_0_0_0_var(--color-destructive)]'
   }
   if (state === 'deleted') {
@@ -103,9 +85,8 @@ export function releaseRowClassName(state: ReleaseState): string | undefined {
   return undefined
 }
 
-function displayText(value: string | null | undefined): string {
-  const text = (value ?? '').trim()
-  return text || 'empty'
+export function displayText(value: string | null | undefined): string {
+  return translationValue(value) || 'empty'
 }
 
 export function ChangedValueHint({
@@ -152,7 +133,7 @@ export function ChangedValueHint({
           <p className="eyebrow text-3xs">
             Published
           </p>
-          <p className={cn('text-xs leading-relaxed text-muted-foreground wrap-break-word', mono && 'font-mono text-2xs break-all')}>
+          <p className={cn('text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground wrap-break-word', mono && 'font-mono text-2xs break-all')}>
             {displayText(published)}
           </p>
         </div>
@@ -161,7 +142,7 @@ export function ChangedValueHint({
             <p className="eyebrow text-3xs text-public-foreground">
               Working
             </p>
-            <p className={cn('text-xs leading-relaxed text-foreground wrap-break-word', mono && 'font-mono text-2xs break-all')}>
+            <p className={cn('text-xs leading-relaxed whitespace-pre-wrap text-foreground wrap-break-word', mono && 'font-mono text-2xs break-all')}>
               {displayText(working)}
             </p>
           </div>
@@ -229,34 +210,4 @@ export function WorkingCopyCell({
       {changed ? <ChangedValueHint published={published} working={working} mono={mono} /> : null}
     </div>
   )
-}
-
-export function releaseCopy(state: ReleaseState): { title: string; body: string } {
-  switch (state) {
-    case 'deleted':
-      return {
-        title: 'Removed from live and staging',
-        body: 'This string is hidden. Restore it to bring the working copy back; publish again if you want it live.',
-      }
-    case 'removing':
-      return {
-        title: 'Queued to leave live',
-        body: 'Staging no longer has this key. Live still serves the last published text until you publish the removal.',
-      }
-    case 'edited':
-      return {
-        title: 'Working copy is ahead of live',
-        body: 'Edits stay here until you publish. Publish to live replaces the current production text.',
-      }
-    case 'live':
-      return {
-        title: 'This string is live',
-        body: 'You are editing the working copy. Live stays as-is until you publish again.',
-      }
-    default:
-      return {
-        title: 'Not on live yet',
-        body: 'Save keeps this as a working draft. Publish to live when you want production to pick it up.',
-      }
-  }
 }

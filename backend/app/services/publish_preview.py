@@ -49,6 +49,7 @@ from app.services.strings import (
     serialize_string,
     validate_locales,
 )
+from app.string_lifecycle import has_translation_value
 
 _SCAN_CHUNK_SIZE = 2000
 _FINGERPRINT_SPOOL_BYTES = 4 * 1024 * 1024
@@ -172,7 +173,7 @@ def scan_publish_review(
                     for locale, value, _ in translations:
                         if locale not in target_locale_set:
                             extra_locales.add(locale)
-                        if locale in target_locale_set and (value or "").strip():
+                        if locale in target_locale_set and has_translation_value(value):
                             non_empty_targets += 1
                     missing_count += len(target_locales) - non_empty_targets
 

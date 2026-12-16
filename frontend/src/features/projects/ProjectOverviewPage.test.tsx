@@ -94,7 +94,7 @@ beforeEach(() => {
     items: [],
     page: 1,
     page_size: 1,
-    total: params.has_unpublished_changes ? 4 : 10,
+    total: params.state === 'draft,changed,deleting' ? 4 : 10,
   }))
 })
 afterEach(() => {
@@ -149,8 +149,8 @@ describe('project overview', () => {
     expect(screen.getByRole('link', { name: /View translations/ }).getAttribute('href')).toBe(
       '/projects/demo-app/strings?complete_locale=ja'
     )
-    expect(screen.getByRole('link', { name: /Pending edits 4/ }).getAttribute('href')).toBe(
-      '/projects/demo-app/strings?has_unpublished_changes=true'
+    expect(screen.getByRole('link', { name: /Needs publish 4/ }).getAttribute('href')).toBe(
+      '/projects/demo-app/strings?state=draft%2Cchanged%2Cdeleting'
     )
   })
 
@@ -218,7 +218,7 @@ describe('project overview', () => {
     expect(projectsApi.coverage).toHaveBeenCalledWith('demo-app')
     expect(stringsApi.list).toHaveBeenCalledTimes(1)
     expect(vi.mocked(stringsApi.list).mock.calls[0][1]).toMatchObject({
-      has_unpublished_changes: true,
+      state: 'draft,changed,deleting',
     })
     expect(vi.mocked(stringsApi.list).mock.calls[0][1].missing_locale).toBeUndefined()
   })
@@ -270,7 +270,7 @@ describe('project overview', () => {
     await screen.findByText('85%')
     expect(
       (await screen.findByRole('link', { name: 'Review publish queue (4)' })).getAttribute('href')
-    ).toBe('/projects/demo-app/strings?has_unpublished_changes=true')
+    ).toBe('/projects/demo-app/strings?state=draft%2Cchanged%2Cdeleting')
     expect(await screen.findByText('auth')).toBeTruthy()
     expect(screen.getByText('billing')).toBeTruthy()
     expect(screen.getByText('Release 2.0')).toBeTruthy()

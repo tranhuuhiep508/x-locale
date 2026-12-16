@@ -12,6 +12,7 @@ import { DataPagination } from '@/components/ui/data-pagination'
 import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Spinner } from '@/components/ui/spinner'
+import { displayText, translationValue } from '@/features/strings/working-copy'
 import {
   PUBLISH_KIND_ORDER,
   PUBLISH_PREVIEW_PAGE_SIZE,
@@ -27,13 +28,8 @@ import {
 } from '@/features/strings/publish-preview'
 import { cn } from '@/lib/utils'
 
-function displayText(value: string | null | undefined): string {
-  const text = (value ?? '').trim()
-  return text || 'empty'
-}
-
 function FieldDiff({ change }: { change: PublishFieldChange }) {
-  const publishedEmpty = change.firstPublish || !(change.published ?? '').trim()
+  const publishedEmpty = change.firstPublish || !translationValue(change.published)
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -67,7 +63,7 @@ function FieldDiff({ change }: { change: PublishFieldChange }) {
             <p
               className={cn(
                 'min-w-0 text-xs whitespace-pre-wrap wrap-anywhere font-medium text-foreground',
-                !(change.working ?? '').trim() && 'italic text-muted-foreground',
+                !translationValue(change.working) && 'italic text-muted-foreground',
                 change.field === 'key' || change.field === 'module'
                   ? 'font-mono text-xs break-all'
                   : null

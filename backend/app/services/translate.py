@@ -51,6 +51,7 @@ from app.services.strings import (
 )
 from app.services.translation_memory import memory_examples, optional_memory
 from app.services.translation_qa import check_translation
+from app.string_lifecycle import has_translation_value, translation_for_diff
 
 SYNC_THRESHOLD = 20
 
@@ -168,7 +169,7 @@ def needed_locales(entry: StringEntry, locales: list[str], overwrite: bool) -> l
     needed: list[str] = []
     for locale in locales:
         translation = by_locale.get(locale)
-        if translation is None or overwrite or not translation.value.strip():
+        if translation is None or overwrite or not has_translation_value(translation.value):
             needed.append(locale)
     return needed
 
@@ -364,10 +365,10 @@ def save_translations(
         locale_map = _cell_map(results, item.id)
         for locale in item.locales:
             cell = locale_map.get(locale)
-            if cell is None or not cell.text.strip():
+            if cell is None or not has_translation_value(cell.text):
                 continue
             translation = _ensure_translation(db, entry, locale)
-            if translation.value.strip() and not overwrite:
+            if has_translation_value(translation.value) and not overwrite:
                 continue
             require_max_length(cell.text, field="value", limit=TEXT_MAX_LENGTH)
             translation.value = cell.text
@@ -441,7 +442,7 @@ def preview_translation_batch(
             {
                 "id": row_id,
                 "translations": translations,
-                "scores": _scores_from_cells(cells, item.locales),
+                "scores": _scores_from_cells(cells, list(translations)),
                 "issues": _qa_by_locale(item.source_text, translations),
             }
         )
@@ -529,7 +530,7 @@ def _proposal_fields(
         "published_translation_differences": {
             t.locale: t.published_value or ""
             for t in (entry.translations or [])
-            if (t.value or "") != (t.published_value or "")
+            if translation_for_diff(t.value) != translation_for_diff(t.published_value)
         },
         "publishable_without_translation_changes": is_publishable_entry(
             entry, include_translations=False
@@ -551,7 +552,7 @@ def proposals_from_results(
         translations: dict[str, str] = {}
         for locale in item.locales:
             cell = locale_map.get(locale)
-            if cell is None or not cell.text.strip():
+            if cell is None or not has_translation_value(cell.text):
                 continue
             translations[locale] = cell.text
         if not translations:
@@ -561,7 +562,7 @@ def proposals_from_results(
                 **meta,
                 "source_text": item.source_text,
                 "translations": translations,
-                "scores": _scores_from_cells(locale_map, item.locales),
+                "scores": _scores_from_cells(locale_map, list(translations)),
                 "issues": _qa_by_locale(item.source_text, translations),
             }
         )
@@ -683,10 +684,10 @@ def commit_proposals(
         for locale, value in item.translations.items():
             if locale not in allowed:
                 continue
-            if not value or not value.strip():
+            if not has_translation_value(value):
                 continue
             translation = _ensure_translation(db, entry, locale)
-            if translation.value.strip():
+            if has_translation_value(translation.value):
                 continue
             translation.value = value
             translation.confidence = item.scores.get(locale)

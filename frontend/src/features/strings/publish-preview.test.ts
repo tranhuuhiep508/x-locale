@@ -20,6 +20,7 @@ function entry(overrides: Partial<StringEntry> = {}): StringEntry {
     key: 'save',
     source_text: 'Lưu',
     description: null,
+    state: 'published',
     status: 'public',
     pending_delete: false,
     deleted_at: null,
@@ -54,7 +55,7 @@ function entry(overrides: Partial<StringEntry> = {}): StringEntry {
 
 function draft(overrides: Partial<StringEntry> = {}): StringEntry {
   return entry({
-    status: 'draft',
+    state: 'draft', status: 'draft',
     published_at: null,
     published_key: null,
     published_source_text: null,
@@ -76,6 +77,7 @@ describe('classifyPublishRow', () => {
   it('shows field diffs for a released string with unpublished changes', () => {
     const row = classifyPublishRow(
       entry({
+        state: 'changed',
         has_unpublished_changes: true,
         key: 'save.now',
         source_text: 'Lưu ngay',
@@ -160,9 +162,41 @@ describe('classifyPublishRow', () => {
     ])
   })
 
+  it('coalesces blank translations on either side without trimming other content', () => {
+    const base = entry().translations[0]
+    const row = classifyPublishRow(entry({
+      state: 'changed', has_unpublished_changes: true,
+      source_text: 'Lưu ',
+      translations: [
+        { ...base, locale: 'de', value: ' \u0085 ', published_value: null },
+        { ...base, locale: 'en', value: '', published_value: '\n' },
+        { ...base, locale: 'fr', value: ' Save ', published_value: 'Save' },
+        { ...base, locale: 'it', value: 'Salva', published_value: '  ' },
+        { ...base, locale: 'ja', value: '  ', published_value: '保存' },
+      ],
+    }))
+    expect(row.fields.map(({ field, working, published, firstPublish }) =>
+      [field, working, published, firstPublish],
+    )).toEqual([
+      ['source', 'Lưu ', 'Lưu', false],
+      ['fr', ' Save ', 'Save', false],
+      ['it', 'Salva', null, true],
+      ['ja', '', '保存', false],
+    ])
+  })
+
+  it('previews an unpublished draft with edits against its historical snapshot', () => {
+    const row = classifyPublishRow(entry({
+      state: 'draft', status: 'draft', has_unpublished_changes: true, source_text: 'Lưu ngay',
+    }))
+    expect(row.kind).toBe('update')
+    expect(row.fields).toMatchObject([{ field: 'source', published: 'Lưu', working: 'Lưu ngay' }])
+  })
+
   it('treats pending delete as a removal without a content diff', () => {
     const row = classifyPublishRow(
       entry({
+        state: 'deleting',
         pending_delete: true,
         has_unpublished_changes: true,
         source_text: 'Lưu ngay',
@@ -171,6 +205,37 @@ describe('classifyPublishRow', () => {
     expect(row.kind).toBe('removal')
     expect(row.summary).toBe('will remove from public on publish')
     expect(row.fields).toEqual([])
+  })
+
+  it.each(['common', null])('identifies the public removal after a rename and move from %s', (slug) => {
+    const row = classifyPublishRow(entry({
+      state: 'deleting',
+      pending_delete: true,
+      key: 'save.now',
+      module_slug: 'home',
+      published_module_slug: slug,
+    }))
+    expect(row).toMatchObject({ kind: 'removal', key: 'save', moduleSlug: slug })
+  })
+
+  it('uses the public export fallback for an empty published key', () => {
+    const row = classifyPublishRow(entry({
+      state: 'deleting', pending_delete: true, key: 'replacement', published_key: '',
+    }))
+    expect(row.key).toBe('replacement')
+  })
+
+  it('describes a queued draft without claiming it is still public', () => {
+    const row = classifyPublishRow(entry({
+      state: 'deleting',
+      status: 'draft',
+      pending_delete: true,
+      key: 'save.now',
+      module_slug: 'home',
+    }))
+    expect(row).toMatchObject({
+      kind: 'removal', key: 'save.now', moduleSlug: 'home', summary: 'will delete this draft on publish',
+    })
   })
 
   it('shows never-published drafts as new with working values only', () => {
@@ -215,6 +280,7 @@ describe('classifyPublishRow', () => {
   it('never treats soft-deleted rows as publishable', () => {
     const row = classifyPublishRow(
       entry({
+        state: 'deleted',
         deleted_at: '2026-02-01T00:00:00Z',
         has_unpublished_changes: false,
         source_text: 'Lưu ngay',
@@ -225,7 +291,7 @@ describe('classifyPublishRow', () => {
   })
 
   it('treats unpublished in-sync strings as new to public', () => {
-    const row = classifyPublishRow(entry({ status: 'draft' }))
+    const row = classifyPublishRow(entry({ state: 'draft', status: 'draft' }))
     expect(row.kind).toBe('new')
     expect(row.summary).toBe('will appear on public')
   })
@@ -237,6 +303,7 @@ describe('buildPublishPreview', () => {
       draft({ id: 'new', key: 'hello' }),
       entry({
         id: 'upd',
+        state: 'changed',
         key: 'save',
         source_text: 'Lưu ngay',
         has_unpublished_changes: true,
@@ -244,6 +311,7 @@ describe('buildPublishPreview', () => {
       entry({
         id: 'del',
         key: 'gone',
+        state: 'deleting',
         pending_delete: true,
         has_unpublished_changes: true,
       }),
@@ -251,6 +319,7 @@ describe('buildPublishPreview', () => {
       entry({
         id: 'tomb',
         key: 'old',
+        state: 'deleted',
         deleted_at: '2026-02-01T00:00:00Z',
       }),
     ])
@@ -263,7 +332,7 @@ describe('buildPublishPreview', () => {
   it('returns an empty publishable set for in-sync and deleted rows', () => {
     const preview = buildPublishPreview([
       entry({ id: 'ok' }),
-      entry({ id: 'tomb', deleted_at: '2026-02-01T00:00:00Z' }),
+      entry({ id: 'tomb', state: 'deleted', deleted_at: '2026-02-01T00:00:00Z' }),
     ])
     expect(hasPublishableChanges(preview)).toBe(false)
     expect(previewCountLabel(preview.counts)).toBe('')
@@ -288,8 +357,7 @@ describe('searchToBatchFilter', () => {
         q: 'save',
         missing_any: true,
         complete_locale: undefined,
-        never_published: true,
-        has_unpublished_changes: true,
+        state: 'draft,changed,deleting',
         updated_within_days: 30,
       }),
     ).toEqual({
@@ -301,11 +369,7 @@ describe('searchToBatchFilter', () => {
       missing_locale: undefined,
       missing_any: true,
       complete_locale: undefined,
-      status: undefined,
-      pending_delete: undefined,
-      never_published: true,
-      has_unpublished_changes: true,
-      deleted: undefined,
+      state: 'draft,changed,deleting',
       max_confidence: undefined,
       batch_id: undefined,
       updated_within_days: 30,
@@ -329,11 +393,7 @@ describe('searchToBatchFilter', () => {
       missing_locale: undefined,
       missing_any: undefined,
       complete_locale: undefined,
-      status: undefined,
-      pending_delete: undefined,
-      never_published: undefined,
-      has_unpublished_changes: undefined,
-      deleted: undefined,
+      state: undefined,
       max_confidence: undefined,
       batch_id: undefined,
       since: '2026-03-07T12:00:00.000Z',
@@ -347,12 +407,12 @@ describe('searchToBatchFilter', () => {
 describe('reviewPublishSource', () => {
   it('uses on-page selection when present', () => {
     const selected = [entry({ id: 'save' })]
-    const filter = searchToBatchFilter({ has_unpublished_changes: true })
+    const filter = searchToBatchFilter({ state: 'draft,changed,deleting' })
     expect(reviewPublishSource(selected, filter)).toEqual({ entries: selected })
   })
 
   it('falls back to the active filter when nothing on the page is selected', () => {
-    const filter = searchToBatchFilter({ has_unpublished_changes: true, q: 'save' })
+    const filter = searchToBatchFilter({ state: 'draft,changed,deleting', q: 'save' })
     expect(reviewPublishSource([], filter)).toEqual({ filter })
   })
 })

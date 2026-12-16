@@ -30,7 +30,7 @@ test('batch unpublish cancel is no-write; confirm moves to draft with toast', as
   await searchStrings(page, publicKey)
 
   const row = page.getByRole('row').filter({ hasText: publicKey }).first()
-  await expect(row.getByRole('switch', { name: 'Public' })).toBeVisible()
+  await expect(row.getByRole('switch', { name: 'Published' })).toBeVisible()
 
   let unpublishPosts = 0
   page.on('request', (request) => {
@@ -46,7 +46,7 @@ test('batch unpublish cancel is no-write; confirm moves to draft with toast', as
   await expect(dialog.getByRole('heading', { name: 'Unpublish this string?' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
-  await expect(row.getByRole('switch', { name: 'Public' })).toBeVisible()
+  await expect(row.getByRole('switch', { name: 'Published' })).toBeVisible()
   expect(unpublishPosts).toBe(0)
 
   await toolbar.getByRole('button', { name: 'Unpublish' }).click()
@@ -64,7 +64,7 @@ test('row unpublish cancel is no-write; confirm shows success toast', async ({ p
   await searchStrings(page, rowKey)
 
   const row = page.getByRole('row').filter({ hasText: rowKey }).first()
-  await expect(row.getByRole('switch', { name: 'Public' })).toBeVisible()
+  await expect(row.getByRole('switch', { name: 'Published' })).toBeVisible()
 
   let unpublishPosts = 0
   page.on('request', (request) => {
@@ -77,7 +77,7 @@ test('row unpublish cancel is no-write; confirm shows success toast', async ({ p
   await expect(dialog.getByRole('heading', { name: 'Unpublish this string?' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
-  await expect(row.getByRole('switch', { name: 'Public' })).toBeVisible()
+  await expect(row.getByRole('switch', { name: 'Published' })).toBeVisible()
   expect(unpublishPosts).toBe(0)
 
   await togglePublishSwitch(page, rowKey, false)

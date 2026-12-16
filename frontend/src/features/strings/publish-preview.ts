@@ -1,4 +1,4 @@
-import { differs, isReleased } from '@/features/strings/working-copy'
+import { differs, translationValue } from '@/features/strings/working-copy'
 import { ApiError } from '@/lib/api/client'
 import type {
   BatchFilter,
@@ -53,10 +53,6 @@ export const PUBLISH_SECTION_LABEL: Record<PublishKind, string> = {
   noop: 'No-op',
 }
 
-function norm(value: string | null | undefined): string {
-  return value ?? ''
-}
-
 function isEmptyPublished(value: string | null | undefined): boolean {
   return value == null || value === ''
 }
@@ -108,8 +104,8 @@ export function contentFieldChanges(entry: StringEntry): PublishFieldChange[] {
     const change = fieldChange(
       translation.locale,
       localeLabel(translation.locale),
-      translation.value ?? '',
-      translation.published_value,
+      translationValue(translation.value),
+      translationValue(translation.published_value),
     )
     if (change) fields.push(change)
   }
@@ -143,7 +139,7 @@ function workingOnlyFields(entry: StringEntry): PublishFieldChange[] {
     firstPublish: true,
   })
   for (const translation of sortedTranslations(entry)) {
-    if (!norm(translation.value).trim()) continue
+    if (!translationValue(translation.value)) continue
     fields.push({
       field: translation.locale,
       label: localeLabel(translation.locale),
@@ -156,7 +152,7 @@ function workingOnlyFields(entry: StringEntry): PublishFieldChange[] {
 }
 
 export function classifyPublishRow(entry: StringEntry): PublishPreviewRow {
-  if (entry.deleted_at) {
+  if (entry.state === 'deleted') {
     return {
       id: entry.id,
       key: entry.key,
@@ -166,54 +162,46 @@ export function classifyPublishRow(entry: StringEntry): PublishPreviewRow {
       fields: [],
     }
   }
-  if (entry.pending_delete) {
+  if (entry.state === 'deleting') {
+    // A rename or move in the working copy hasn't changed the key in public export.
+    const isPublic = entry.status === 'public'
     return {
       id: entry.id,
-      key: entry.key,
-      moduleSlug: entry.module_slug,
+      key: isPublic ? entry.published_key || entry.key : entry.key,
+      moduleSlug: isPublic ? entry.published_module_slug : entry.module_slug,
       kind: 'removal',
-      summary: 'will remove from public on publish',
+      summary: isPublic ? 'will remove from public on publish' : 'will delete this draft on publish',
       fields: [],
     }
   }
-  if (!isReleased(entry)) {
+  if (entry.state === 'published') {
     return {
       id: entry.id,
       key: entry.key,
       moduleSlug: entry.module_slug,
-      kind: 'new',
-      summary: 'will appear on public',
-      fields: workingOnlyFields(entry),
+      kind: 'noop',
+      summary: 'Already in sync',
+      fields: [],
     }
   }
-  const fields = contentFieldChanges(entry)
-  if (fields.length > 0) {
+  // An unpublished draft can still have edits against its historical snapshot.
+  if (entry.published_key != null && (entry.state === 'changed' || entry.has_unpublished_changes)) {
     return {
       id: entry.id,
       key: entry.key,
       moduleSlug: entry.module_slug,
       kind: 'update',
       summary: 'will update public',
-      fields,
-    }
-  }
-  if (entry.status !== 'public') {
-    return {
-      id: entry.id,
-      key: entry.key,
-      moduleSlug: entry.module_slug,
-      kind: 'new',
-      summary: 'will appear on public',
-      fields: workingOnlyFields(entry),
+      fields: contentFieldChanges(entry),
     }
   }
   return {
     id: entry.id,
     key: entry.key,
     moduleSlug: entry.module_slug,
-    kind: 'noop',
-    summary: 'Already in sync',
-    fields: [],
+    kind: 'new',
+    summary: 'will appear on public',
+    fields: workingOnlyFields(entry),
   }
 }
 
@@ -325,11 +313,7 @@ export function searchToBatchFilter(
     | 'missing_locale'
     | 'missing_any'
     | 'complete_locale'
-    | 'status'
-    | 'pending_delete'
-    | 'never_published'
-    | 'has_unpublished_changes'
-    | 'deleted'
+    | 'state'
     | 'max_confidence'
     | 'batch_id'
     | 'updated_within_days'
@@ -348,11 +332,7 @@ export function searchToBatchFilter(
     missing_locale: search.missing_locale,
     missing_any: search.missing_any,
     complete_locale: search.complete_locale,
-    status: search.status,
-    pending_delete: search.pending_delete,
-    never_published: search.never_published,
-    has_unpublished_changes: search.has_unpublished_changes,
-    deleted: search.deleted,
+    state: search.state,
     max_confidence: search.max_confidence,
     batch_id: search.batch_id,
     since: time.since,

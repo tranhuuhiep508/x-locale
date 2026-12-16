@@ -3,7 +3,6 @@ import { stringsSearchSchema, type StringsSearch } from '@/lib/schemas'
 import {
   hasActiveStringFilters,
   moduleFilterUpdates,
-  statusFilterUpdates,
   tagFilterUpdates,
   translationFilterUpdates,
 } from './StringsFilters'
@@ -37,7 +36,6 @@ describe('advanced string filter URL state', () => {
       unassigned_module: true,
       untagged: true,
       missing_any: true,
-      never_published: false,
       complete_locale: 'fr',
       updated_within_days: 30,
     })
@@ -52,8 +50,7 @@ describe('advanced string filter URL state', () => {
     { untagged: true },
     { missing_any: true },
     { complete_locale: 'en' },
-    { never_published: true },
-    { pending_delete: true },
+    { state: 'draft,deleted' },
     { updated_within_days: 7 },
     { period: '24h' },
     { since: '2026-01-01' },
@@ -63,22 +60,54 @@ describe('advanced string filter URL state', () => {
 })
 
 describe('advanced string filter updates', () => {
-  it('keeps status choices mutually exclusive and clears them together', () => {
-    expect(statusFilterUpdates('pending_delete')).toMatchObject({
-      pending_delete: true,
-      never_published: undefined,
-      has_unpublished_changes: undefined,
-      status: undefined,
-      deleted: undefined,
-    })
-    expect(statusFilterUpdates('all')).toEqual({
-      status: undefined,
-      has_unpublished_changes: undefined,
-      pending_delete: undefined,
-      never_published: undefined,
-      deleted: undefined,
-    })
+  it.each([
+    [{ status: 'draft' }, 'draft'],
+    [{ status: 'public' }, 'published,changed,deleting'],
+    [{ status: 'public', has_unpublished_changes: true }, 'changed,deleting'],
+    [{ status: 'public', has_unpublished_changes: false }, 'published'],
+    [{ status: 'public', pending_delete: false }, 'published,changed'],
+    [{ has_unpublished_changes: true, pending_delete: false }, 'draft,changed'],
+    [{ pending_delete: 'false' }, 'draft,published,changed'],
+    [{ never_published: 'true' }, 'draft'],
+    [{ pending_delete: true }, 'deleting'],
+    [{ status: 'public', pending_delete: true }, 'deleting'],
+    [{ status: 'draft', pending_delete: false }, 'draft'],
+    [{ has_unpublished_changes: 'true' }, 'draft,changed,deleting'],
+    [{ deleted: 'true', status: 'public' }, 'deleted'],
+    [{ state: 'changed', deleted: true }, 'changed'],
+    [{ state: 'deleted,changed,draft,changed' }, 'draft,changed,deleted'],
+    [{ state: 'deleted,draft,published,deleting,changed' }, 'draft,published,changed,deleting,deleted'],
+  ] as const)('normalizes %j into a single state parameter', (input, state) => {
+    expect(stringsSearchSchema.parse(input)).toEqual({ state })
   })
+
+  it('keeps legacy batch bookmarks restricted to live rows when deleted is false', () => {
+    const batch_id = 'b1ff6163-59fc-4be1-9927-0df5bd96611b'
+    expect(stringsSearchSchema.parse({ batch_id, deleted: 'false' })).toEqual({
+      batch_id, state: 'draft,published,changed,deleting',
+    })
+    expect(stringsSearchSchema.parse({ batch_id, pending_delete: false })).toEqual({
+      batch_id, state: 'draft,published,changed,deleted',
+    })
+    expect(stringsSearchSchema.parse({ batch_id })).toEqual({ batch_id })
+  })
+
+  it.each([
+    { status: 'draft', pending_delete: true },
+    { status: 'public', never_published: true },
+    { pending_delete: true, has_unpublished_changes: false },
+    { pending_delete: true, never_published: true },
+    { deleted: true, pending_delete: true },
+    { deleted: true, has_unpublished_changes: true },
+    { never_published: true, has_unpublished_changes: true },
+  ])('rejects incompatible legacy filters without broadening the review: %j', (input) => {
+    expect(stringsSearchSchema.safeParse(input).success).toBe(false)
+  })
+
+  it.each(['', 'unknown', 'draft,,deleted', 'changed,public', 'draft,'])(
+    'rejects malformed status filters without broadening the scope: %s',
+    (state) => expect(stringsSearchSchema.safeParse({ state }).success).toBe(false),
+  )
 
   it('maps organization sentinels without leaking them as ids', () => {
     expect(moduleFilterUpdates('unassigned')).toEqual({

@@ -56,6 +56,7 @@ const entry = (i = 0): StringEntry => ({
   source_text: 'Nguồn mới',
   description: null,
   status: 'public',
+  state: 'changed',
   pending_delete: false,
   deleted_at: null,
   has_unpublished_changes: true,
@@ -243,8 +244,48 @@ it('saves a correction that restores the published translation', async () => {
   )
 })
 
+it('keeps publication disabled when an empty translation only gains whitespace', async () => {
+  const row = batch.items[0]
+  row.state = 'published'
+  row.published_source_text = row.source_text
+  row.has_unpublished_changes = false
+  row.translations[0].value = ''
+  row.translations[0].published_value = null
+  show()
+  await loaded()
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: '   ' },
+  })
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Publish batch' }).disabled).toBe(true)
+})
+
+it('saves an explicit clear of stored whitespace in a batch draft', async () => {
+  const row = batch.items[0]
+  row.state = 'published'
+  row.published_source_text = row.source_text
+  row.has_unpublished_changes = false
+  row.translations[0].value = '\n'
+  row.translations[0].published_value = null
+  show()
+  await loaded()
+  fireEvent.change(screen.getByRole('textbox', { name: 'EN translation for login.0' }), {
+    target: { value: '' },
+  })
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save as draft' })
+  expect(save.disabled).toBe(false)
+  fireEvent.click(save)
+  await waitFor(() => expect(stringsApi.saveCliPushBatch).toHaveBeenCalledWith('demo', 'push', {
+    fingerprint: 'reviewed',
+    items: [{
+      string_id: row.id, expected_source_text: row.source_text,
+      translations: { en: '' }, scores: { en: null },
+    }],
+  }))
+})
+
 it('keeps completion disabled when temporary edits match the saved working copy', async () => {
   batch.items[0].published_source_text = batch.items[0].source_text
+  batch.items[0].state = 'published'
   batch.items[0].has_unpublished_changes = false
   show()
   await loaded()
@@ -915,6 +956,7 @@ it('uses proposal baselines for off-page AI translations without corrupting miss
     ...entry(i),
     source_text: 'Same',
     published_source_text: 'Same',
+    state: 'published' as const,
     has_unpublished_changes: false,
   }))
   const page1Batch: CliPushBatch = {
@@ -984,6 +1026,7 @@ it('removes only fully reverted off-page rows from the changed count', async () 
   const items = Array.from({ length: 50 }, (_, i) => ({
     ...entry(i),
     published_source_text: entry(i).source_text,
+    state: 'published' as const,
     has_unpublished_changes: false,
   }))
   vi.mocked(stringsApi.cliPushBatch).mockResolvedValue({

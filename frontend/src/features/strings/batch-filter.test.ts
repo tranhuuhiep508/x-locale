@@ -31,7 +31,7 @@ describe('toStringListParams', () => {
       untagged: true,
       missing_any: false,
       complete_locale: 'en',
-      never_published: true,
+      state: 'draft,deleted',
       updated_within_days: 30 as const,
     }
     expect(toStringListParams({ ...params, batch_kind: 'import' })).toMatchObject(params)
@@ -57,11 +57,7 @@ describe('toStringListParams', () => {
       missing_locale: undefined,
       missing_any: undefined,
       complete_locale: undefined,
-      status: undefined,
-      pending_delete: undefined,
-      never_published: undefined,
-      has_unpublished_changes: undefined,
-      deleted: undefined,
+      state: undefined,
       max_confidence: undefined,
       updated_within_days: undefined,
       batch_id: '11111111-1111-4111-8111-111111111111',

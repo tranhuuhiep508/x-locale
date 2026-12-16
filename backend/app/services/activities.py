@@ -1771,7 +1771,7 @@ def _revert_target(
         if current is None:
             return None
         target = dict(current)
-        if current.get("published_key") is not None:
+        if current.get("status") == TranslationStatus.public or current.get("pending_delete"):
             target["pending_delete"] = True
         else:
             target["deleted_at"] = datetime.now(UTC).isoformat()

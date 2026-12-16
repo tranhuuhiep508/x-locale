@@ -57,6 +57,7 @@ function entry(
     source_text: source,
     description: null,
     status,
+    state: status === 'draft' ? 'draft' : 'changed',
     pending_delete: false,
     deleted_at: null,
     has_unpublished_changes: true,

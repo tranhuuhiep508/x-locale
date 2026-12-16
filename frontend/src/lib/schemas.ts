@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isPublishableState, STRING_STATES } from '@/features/strings/lifecycle'
 import { normalizeTimeSearch } from '@/lib/time-range'
 import {
   CATALOG_SORT_FIELDS,
@@ -21,6 +22,12 @@ export const stringsSearchSchema = z.object({
   missing_locale: z.string().optional(),
   missing_any: booleanSearchParam,
   complete_locale: z.string().optional(),
+  state: z.string()
+    .transform((value) => value.split(','))
+    .pipe(z.array(z.enum(STRING_STATES)))
+    .transform((states) => STRING_STATES.filter((state) => states.includes(state)).join(','))
+    .optional(),
+  // Older catalog bookmarks used overlapping flags. Strip them after conversion.
   status: z.enum(['draft', 'public']).optional(),
   has_unpublished_changes: booleanSearchParam,
   pending_delete: booleanSearchParam,
@@ -40,7 +47,39 @@ export const stringsSearchSchema = z.object({
   page_size: z.coerce.number().int().min(1).max(100).optional(),
   sort: z.preprocess(parseCatalogSortField, z.enum(CATALOG_SORT_FIELDS).optional()),
   order: z.preprocess(parseCatalogSortOrder, z.enum(['asc', 'desc']).optional()),
-}).transform(normalizeTimeSearch)
+}).refine((s) => {
+  // Canonical links and saved-string links ignore stale legacy criteria.
+  if (s.state !== undefined || s.saved_string) return true
+  if (s.never_published && (s.status === 'public' || s.pending_delete || s.has_unpublished_changes)) return false
+  if (s.deleted && (s.pending_delete || s.has_unpublished_changes)) return false
+  // Deleting includes public removals, so it cannot represent only queued drafts.
+  return !(s.pending_delete && (s.status === 'draft' || s.has_unpublished_changes === false))
+}, 'Conflicting status filters').transform(({
+  status, deleted, pending_delete, never_published, has_unpublished_changes, ...search
+}) => {
+  if (search.state === undefined) {
+    if (deleted) search.state = 'deleted'
+    else if (pending_delete) search.state = 'deleting'
+    else if (never_published || status === 'draft') search.state = 'draft'
+    else if (
+      status === 'public' ||
+      has_unpublished_changes !== undefined ||
+      pending_delete === false ||
+      (search.batch_id && deleted === false)
+    ) {
+      // Intersect old constraints so a public-only review never picks up drafts.
+      search.state = STRING_STATES.filter((state) => {
+        if (state === 'deleted') {
+          return Boolean(search.batch_id) && deleted !== false && !status && !has_unpublished_changes
+        }
+        if (state === 'draft') return status !== 'public'
+        if (state === 'deleting' && pending_delete === false) return false
+        return has_unpublished_changes === undefined || isPublishableState(state) === has_unpublished_changes
+      }).join(',')
+    }
+  }
+  return normalizeTimeSearch(search)
+})
 
 export type StringsSearch = z.infer<typeof stringsSearchSchema>
 

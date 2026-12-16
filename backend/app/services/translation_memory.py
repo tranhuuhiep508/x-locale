@@ -12,18 +12,12 @@ from sqlalchemy.orm import Session
 from app.models import Module, Project, StringEntry, Translation, TranslationStatus
 from app.schemas import TranslationMemoryMatch
 from app.services.translation_qa import check_translation
+from app.string_lifecycle import WHITESPACE
 
 logger = logging.getLogger(__name__)
 
 # Two parameters per cell, plus query filters; stay below PostgreSQL's 65,535 limit.
 LOOKUP_BATCH_SIZE = 1000
-
-# Match Python str.strip() independently of the database's collation.
-_WHITESPACE = (
-    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
-    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
-    "\u2028\u2029\u202f\u205f\u3000"
-)
 
 
 def optional_memory(
@@ -90,7 +84,7 @@ def lookup_memory(
                     StringEntry.published_source_text.is_not(None),
                     StringEntry.published_key.is_not(None),
                     Translation.locale == inputs.c.locale,
-                    func.length(func.btrim(Translation.published_value, _WHITESPACE)) > 0,
+                    func.length(func.btrim(Translation.published_value, WHITESPACE)) > 0,
                     or_(
                         exact,
                         StringEntry.published_source_text.bool_op("%")(inputs.c.source_text)

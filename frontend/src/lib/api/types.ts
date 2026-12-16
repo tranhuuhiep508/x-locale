@@ -147,7 +147,10 @@ export interface Translation {
   updated_at: string | null
 }
 
+export type StringState = 'draft' | 'published' | 'changed' | 'deleting' | 'deleted'
+
 export interface StringEntry {
+  state: StringState
   id: string
   key: string
   source_text: string
@@ -289,11 +292,7 @@ export interface BatchFilter {
   missing_locale?: string
   missing_any?: boolean
   complete_locale?: string
-  status?: TranslationStatus
-  pending_delete?: boolean
-  never_published?: boolean
-  has_unpublished_changes?: boolean
-  deleted?: boolean
+  state?: string
   max_confidence?: number
   batch_id?: string
   updated_within_days?: 7 | 30

@@ -9,7 +9,7 @@ test('publishing preserves filters until the toast action reveals the saved row'
   await page.setViewportSize({ width: 390, height: 844 })
   await openDemoStrings(page)
   await setStatusFilter(page, 'Draft')
-  await expect(page).toHaveURL(/[?&]status=draft(?:&|$)/)
+  await expect(page).toHaveURL(/[?&]state=draft(?:&|$)/)
   const originalUrl = page.url()
   const key = `compact_${Date.now()}`
   await openAddStringDialog(page)
@@ -33,7 +33,7 @@ test('publishing preserves filters until the toast action reveals the saved row'
   await expect(row).toHaveCount(0)
   await page.getByRole('button', { name: 'View changes', exact: true }).click()
   await expect(row).toBeFocused()
-  expect(new URL(page.url()).searchParams.has('status')).toBe(false)
+  expect(new URL(page.url()).searchParams.has('state')).toBe(false)
   expect((await fetchStringByKey(page, project, key)).published_source_text).toBe('Welcome')
   await row.getByText('Welcome', { exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit string', exact: true })
@@ -195,7 +195,7 @@ test('a pending search does not carry into the published batch', async ({ page }
     data: { key, source_text: 'Batch search source' },
   })
   expect(response.ok()).toBeTruthy()
-  await page.goto(`/projects/${project}/strings?status=draft&sort=created_at&order=desc`)
+  await page.goto(`/projects/${project}/strings?state=draft&sort=created_at&order=desc`)
   const row = page.getByRole('row').filter({ hasText: key })
   await row.getByRole('checkbox', { name: 'Select row' }).click()
   await page.getByRole('toolbar', { name: 'Batch actions' }).getByRole('button', { name: 'Publish', exact: true }).click()
@@ -237,7 +237,7 @@ for (const destination of ['Activity', 'another project'] as const) {
     }
     const previousUrl = page.url()
     if (destination === 'Activity') {
-      await page.getByRole('link', { name: 'Strings', exact: true }).click()
+      await page.getByRole('link', { name: /^Strings(, \d+ need publishing)?$/ }).click()
     } else {
       await page.getByRole('button', { name: /Switch project, current:/ }).click()
       await page.getByRole('menuitem', { name: /Demo App/ }).click()

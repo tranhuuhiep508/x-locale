@@ -26,6 +26,7 @@ describe('unpublishConfirmCopy', () => {
     const copy = unpublishConfirmCopy(1)
     expect(copy.title).toBe('Unpublish this string?')
     expect(copy.confirmLabel).toBe('Unpublish')
+    expect(copy.description).toMatch(/cancel.*pending deletion/i)
     expect(copy.description).toMatch(/Cancel leaves the catalog unchanged/)
   })
 

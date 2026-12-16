@@ -99,6 +99,7 @@ function draftEntry(): StringEntry {
     source_text: 'Ghi chú',
     description: null,
     status: 'draft',
+    state: 'draft',
     pending_delete: false,
     deleted_at: null,
     has_unpublished_changes: false,
@@ -525,6 +526,75 @@ describe('StringFormDialog stale saves', () => {
     toast.error.mockReset()
   })
 
+  it.each(['Use latest values', 'Keep my changes'])('refreshes the saved lifecycle after %s', async (choice) => {
+    const entry: StringEntry = {
+      ...draftEntry(), status: 'public', state: 'published',
+      published_key: 'note', published_source_text: 'Ghi chú',
+    }
+    const current: StringEntry = {
+      ...entry, source_text: 'Alice source', description: 'Alice context',
+      state: 'changed', has_unpublished_changes: true,
+    }
+    vi.mocked(savedUpdates).mockRejectedValueOnce(staleSave(current, ['source_text']))
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('Source text'), { target: { value: 'Bob source' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    fireEvent.click(await screen.findByRole('button', { name: choice }))
+    expect(screen.getByText('Changed')).toBeTruthy()
+    expect(screen.getByText('Production still has the last published snapshot until you publish.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeTruthy()
+    if (choice === 'Keep my changes') {
+      fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+      await waitFor(() => expect(savedUpdates).toHaveBeenLastCalledWith('proj-1', 'str-1', {
+        source_text: 'Bob source', expected: { source_text: 'Alice source' },
+      }))
+    }
+  })
+
+  it('compares against the new public snapshot after accepting a concurrent publication', async () => {
+    const entry: StringEntry = {
+      ...draftEntry(), status: 'public', state: 'changed', has_unpublished_changes: true,
+      published_key: 'note', published_source_text: 'Previous source',
+    }
+    const current: StringEntry = {
+      ...entry, state: 'published', has_unpublished_changes: false,
+      source_text: 'New source', published_source_text: 'New source',
+    }
+    vi.mocked(savedUpdates).mockRejectedValueOnce(staleSave(current, ['source_text']))
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('Source text'), { target: { value: 'Local edit' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use latest values' }))
+    expect(screen.getByText('Published')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'View published value' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+  })
+
+  it('shows a newly published locale without treating its text as an edit baseline', async () => {
+    const entry = draftEntry()
+    const current: StringEntry = {
+      ...entry, status: 'public', state: 'published', published_key: entry.key,
+      source_text: 'New source', published_source_text: 'New source',
+      translations: [{
+        id: 't-en', locale: 'en', value: 'New translation', published_value: 'New translation',
+        confidence: 92, updated_at: null,
+      }],
+    }
+    vi.mocked(savedUpdates).mockRejectedValueOnce(staleSave(current, ['source_text']))
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('Source text'), { target: { value: 'Local source' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use latest values' }))
+    fireEvent.click(screen.getByRole('button', { name: 'View published value' }))
+    expect(await screen.findByText('New translation')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('en'), { target: { value: 'Local translation' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    await waitFor(() => expect(savedUpdates).toHaveBeenLastCalledWith('proj-1', 'str-1', {
+      translations: { en: 'Local translation' },
+      expected: { source_text: 'New source', translations: { en: '' } },
+    }))
+  })
+
   it.each(['Use latest values', 'Keep my changes'])('updates only conflicting memory markers after %s', async (choice) => {
     const entry = sharedEntry()
     const current = { ...entry, translations: [{ ...entry.translations[0], value: '' }, entry.translations[1]] }
@@ -829,7 +899,7 @@ describe('compact editor save and review', () => {
       .mockResolvedValueOnce({ entry: { ...draftEntry(), source_text: 'Latest source' }, fingerprint: 'second' })
     vi.mocked(stringsApi.editorSave).mockRejectedValueOnce(new ApiError(409, 'Changed', {
       detail: { code: 'publish_fingerprint_mismatch' },
-    })).mockResolvedValueOnce({ ...draftEntry(), status: 'public', published_key: 'note' })
+    })).mockResolvedValueOnce({ ...draftEntry(), status: 'public', state: 'published', published_key: 'note' })
     const { onSaved } = renderDialog({ entry: draftEntry() })
     fireEvent.click(screen.getByRole('button', { name: 'Publish changes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Publish' }))
@@ -844,7 +914,7 @@ describe('compact editor save and review', () => {
   })
 
   it('disables publication and reports an unchanged draft save for an in-sync public string', async () => {
-    const entry = { ...draftEntry(), status: 'public' as const, published_key: 'note', published_source_text: 'Ghi chú' }
+    const entry = { ...draftEntry(), status: 'public' as const, state: 'published' as const, published_key: 'note', published_source_text: 'Ghi chú' }
     vi.mocked(stringsApi.editorPreview).mockResolvedValue({ entry, fingerprint: 'sync' })
     const { onClose, onSaved } = renderDialog({ entry })
     fireEvent.click(screen.getByRole('button', { name: 'Publish changes' }))
@@ -859,17 +929,58 @@ describe('compact editor save and review', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
-  it('unpublishes separately without saving or discarding local edits', async () => {
-    const entry = { ...draftEntry(), status: 'public' as const, published_key: 'note' }
-    vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 1, batch_id: 'batch' })
-    vi.mocked(stringsApi.get).mockResolvedValue({ ...entry, status: 'draft' })
+  it('does not create an edit when a missing translation is replaced with whitespace', () => {
+    const { onClose } = renderDialog({ entry: draftEntry() })
+    fireEvent.change(screen.getByLabelText('en'), { target: { value: '  ' } })
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    expect(onClose).toHaveBeenCalled()
+    expect(stringsApi.editorSave).not.toHaveBeenCalled()
+  })
+
+  it('saves an explicit clear of stored whitespace with the exact original value', async () => {
+    const entry = draftEntry()
+    entry.translations = [
+      { id: 't', locale: 'en', value: '\t', published_value: null, confidence: null, updated_at: null },
+    ]
     renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('en'), { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    await waitFor(() => expect(savedUpdates).toHaveBeenLastCalledWith('proj-1', entry.id, {
+      translations: { en: '' },
+      expected: { source_text: entry.source_text, translations: { en: '\t' } },
+    }))
+  })
+
+  it('keeps a changed historical snapshot in Draft and compares only meaningful translation changes', () => {
+    renderDialog({ entry: {
+      ...draftEntry(), published_key: 'note', published_source_text: 'Ghi chú',
+      has_unpublished_changes: true,
+      translations: [
+        { id: 't', locale: 'en', value: '  ', published_value: null, confidence: null, updated_at: null },
+        { id: 'f', locale: 'fr', value: 'Note ', published_value: 'Note', confidence: null, updated_at: null },
+      ],
+    }, targetLocales: ['en', 'fr'] })
+    expect(screen.getByText('Draft')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'View published value' })).toHaveLength(1)
+  })
+
+  it('unpublishes separately without saving or discarding local edits', async () => {
+    const entry = { ...draftEntry(), status: 'public' as const, state: 'published' as const, published_key: 'note' }
+    vi.mocked(stringsApi.batch).mockResolvedValue({ affected: 1, batch_id: 'batch' })
+    vi.mocked(stringsApi.get).mockResolvedValue({ ...entry, status: 'draft', state: 'draft' })
+    renderDialog({ entry })
+    expect(screen.getByText('Published')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Unsaved context' } })
     fireEvent.click(screen.getByRole('button', { name: 'Unpublish' }))
     const confirm = await screen.findByRole('alertdialog')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Unpublish' }))
     await waitFor(() => expect(stringsApi.batch).toHaveBeenCalledWith('proj-1', { action: 'unpublish', string_ids: ['str-1'] }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(screen.getByText('Draft')).toBeTruthy()
     expect((screen.getByLabelText('Description') as HTMLInputElement).value).toBe('Unsaved context')
     expect(stringsApi.editorSave).not.toHaveBeenCalled()
   })

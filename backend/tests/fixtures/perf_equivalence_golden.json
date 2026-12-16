@@ -20,6 +20,7 @@
           "published_module_slug": null,
           "published_source_text": null,
           "source_text": "Đã xóa",
+          "state": "deleted",
           "status": "draft",
           "tags": [],
           "translations": [
@@ -67,6 +68,7 @@
       "published_module_slug": "auth",
       "published_source_text": "Cũ",
       "source_text": "Mới",
+      "state": "changed",
       "status": "public",
       "tags": [],
       "translations": [
@@ -111,6 +113,7 @@
           "published_module_slug": null,
           "published_source_text": null,
           "source_text": "Bản nháp",
+          "state": "draft",
           "status": "draft",
           "tags": [],
           "translations": [
@@ -153,6 +156,7 @@
           "published_module_slug": "auth",
           "published_source_text": "Cũ",
           "source_text": "Mới",
+          "state": "changed",
           "status": "public",
           "tags": [],
           "translations": [
@@ -195,6 +199,7 @@
           "published_module_slug": null,
           "published_source_text": null,
           "source_text": "Trống",
+          "state": "draft",
           "status": "draft",
           "tags": [],
           "translations": [
@@ -237,6 +242,7 @@
           "published_module_slug": null,
           "published_source_text": null,
           "source_text": "Không module",
+          "state": "draft",
           "status": "draft",
           "tags": [],
           "translations": [
@@ -279,6 +285,7 @@
           "published_module_slug": "auth",
           "published_source_text": "Di chuyển",
           "source_text": "Di chuyển",
+          "state": "changed",
           "status": "public",
           "tags": [],
           "translations": [
@@ -321,6 +328,7 @@
           "published_module_slug": "auth",
           "published_source_text": "Đã xuất bản",
           "source_text": "Đã xuất bản",
+          "state": "published",
           "status": "public",
           "tags": [],
           "translations": [
@@ -363,6 +371,7 @@
           "published_module_slug": "home",
           "published_source_text": "Sắp xóa",
           "source_text": "Sắp xóa",
+          "state": "deleting",
           "status": "public",
           "tags": [],
           "translations": [
@@ -405,6 +414,7 @@
           "published_module_slug": "home",
           "published_source_text": "Có thẻ",
           "source_text": "Có thẻ",
+          "state": "published",
           "status": "public",
           "tags": [
             {
@@ -1296,6 +1306,7 @@
         "published_module_slug": null,
         "published_source_text": null,
         "source_text": "Bản nháp",
+        "state": "draft",
         "status": "draft",
         "tags": [],
         "translations": [
@@ -1338,6 +1349,7 @@
         "published_module_slug": "auth",
         "published_source_text": "Cũ",
         "source_text": "Mới",
+        "state": "changed",
         "status": "public",
         "tags": [],
         "translations": [
@@ -1380,6 +1392,7 @@
         "published_module_slug": null,
         "published_source_text": null,
         "source_text": "Trống",
+        "state": "draft",
         "status": "draft",
         "tags": [],
         "translations": [
@@ -1422,6 +1435,7 @@
         "published_module_slug": null,
         "published_source_text": null,
         "source_text": "Không module",
+        "state": "draft",
         "status": "draft",
         "tags": [],
         "translations": [
@@ -1464,6 +1478,7 @@
         "published_module_slug": "auth",
         "published_source_text": "Di chuyển",
         "source_text": "Di chuyển",
+        "state": "changed",
         "status": "public",
         "tags": [],
         "translations": [
@@ -1506,6 +1521,7 @@
         "published_module_slug": "auth",
         "published_source_text": "Đã xuất bản",
         "source_text": "Đã xuất bản",
+        "state": "published",
         "status": "public",
         "tags": [],
         "translations": [
@@ -1548,6 +1564,7 @@
         "published_module_slug": "home",
         "published_source_text": "Sắp xóa",
         "source_text": "Sắp xóa",
+        "state": "deleting",
         "status": "public",
         "tags": [],
         "translations": [
@@ -1590,6 +1607,7 @@
         "published_module_slug": "home",
         "published_source_text": "Có thẻ",
         "source_text": "Có thẻ",
+        "state": "published",
         "status": "public",
         "tags": [
           {

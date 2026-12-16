@@ -190,13 +190,14 @@ def classify_event(
     if not _pending(before) and _pending(after):
         return ClassifiedEvent(EVENT_PENDING_DELETE, None, f"Marked {_quote(key)} for deletion")
 
-    if _pending(before) and not _pending(after) and not deleted_now:
-        return ClassifiedEvent(EVENT_RESTORED, None, f"Restored {_quote(key)}")
-
+    # Unpublishing also cancels a queued removal. Record the change in visibility.
     before_status = _status(before)
     after_status = _status(after)
     if before_status == "public" and after_status == "draft":
         return ClassifiedEvent(EVENT_UNPUBLISHED, None, f"Unpublished {_quote(key)}")
+
+    if _pending(before) and not _pending(after):
+        return ClassifiedEvent(EVENT_RESTORED, None, f"Restored {_quote(key)}")
 
     if (before_status != "public" and after_status == "public") or published_fields_changed(
         before, after

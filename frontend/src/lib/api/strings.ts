@@ -47,11 +47,7 @@ export type StringListParams = {
   missing_locale?: string
   missing_any?: boolean
   complete_locale?: string
-  status?: string
-  pending_delete?: boolean
-  never_published?: boolean
-  has_unpublished_changes?: boolean
-  deleted?: boolean
+  state?: string
   max_confidence?: number
   batch_id?: string
   updated_within_days?: 7 | 30
@@ -78,11 +74,7 @@ export function toStringListParams(
     missing_locale: search.missing_locale,
     missing_any: search.missing_any,
     complete_locale: search.complete_locale,
-    status: search.status,
-    pending_delete: search.pending_delete,
-    never_published: search.never_published,
-    has_unpublished_changes: search.has_unpublished_changes,
-    deleted: search.deleted,
+    state: search.state,
     max_confidence: search.max_confidence,
     batch_id: search.batch_id,
     since: time.since,

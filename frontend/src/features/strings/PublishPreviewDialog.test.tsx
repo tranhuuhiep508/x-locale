@@ -12,6 +12,7 @@ function makeDraft(index: number): StringEntry {
     source_text: `Source ${index}`,
     description: null,
     status: 'draft',
+    state: 'draft',
     pending_delete: false,
     deleted_at: null,
     has_unpublished_changes: false,
@@ -35,6 +36,24 @@ function makeDraft(index: number): StringEntry {
 
 describe('PublishPreviewDialog', () => {
   afterEach(() => cleanup())
+
+  it('shows the original whitespace on both sides of a change', () => {
+    const entry: StringEntry = {
+      ...makeDraft(1),
+      status: 'public',
+      state: 'changed',
+      has_unpublished_changes: true,
+      published_key: 'key.0001',
+      published_source_text: 'Text',
+      source_text: ' Text ',
+    }
+    render(
+      <PublishPreviewDialog
+        open preview={buildPublishPreview([entry])} onClose={vi.fn()} onConfirm={vi.fn()}
+      />,
+    )
+    expect(screen.getAllByText('Text').map((node) => node.textContent)).toEqual(['Text', ' Text '])
+  })
 
   it('paginates client-side previews to 50 rows per page', () => {
     const entries = Array.from({ length: 120 }, (_, i) => makeDraft(i))
@@ -105,6 +124,7 @@ describe('PublishPreviewDialog', () => {
     const noopEntry: StringEntry = {
       ...makeDraft(1),
       status: 'public',
+      state: 'published',
       published_key: 'key.0001',
       published_source_text: 'Source 1',
       published_at: '2026-01-01T00:00:00Z',

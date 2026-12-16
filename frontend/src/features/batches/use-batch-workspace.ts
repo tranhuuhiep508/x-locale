@@ -9,7 +9,8 @@ import { projectQuery } from '@/lib/queries'
 import { refreshProjectContent } from '@/lib/active-job'
 import { useToast } from '@/lib/toast'
 import { isPublishFingerprintMismatch } from '@/features/strings/publish-preview'
-import { isReleased } from '@/features/strings/working-copy'
+import { isPublishableState } from '@/features/strings/lifecycle'
+import { hasTranslationEdit, translationValue } from '@/features/strings/working-copy'
 
 import { buildBatchPublishItems, type BatchDraft } from './batch-publication'
 
@@ -37,10 +38,8 @@ function isEntryPublishableWithDrafts(
   locales: readonly string[],
   getDraft: (entryId: string, locale: string) => Draft | undefined
 ): boolean {
-  if (entry.deleted_at) return false
-  if (entry.pending_delete) return true
-  if (!isReleased(entry)) return true
-  if (entry.status !== 'public') return true
+  if (entry.state === 'deleted') return false
+  if (entry.state === 'draft' || entry.state === 'deleting') return true
   if ((entry.key ?? '') !== (entry.published_key ?? '')) return true
   if ((entry.module_slug ?? '') !== (entry.published_module_slug ?? '')) return true
   if ((entry.source_text ?? '') !== (entry.published_source_text ?? '')) return true
@@ -50,13 +49,13 @@ function isEntryPublishableWithDrafts(
     for (const [locale, tr] of origTrans) {
       checked.add(locale)
       const working = getDraft(entry.id, locale)?.value ?? tr.value ?? ''
-      if (working !== (tr.published_value ?? '')) return true
+      if (translationValue(working) !== translationValue(tr.published_value)) return true
     }
   }
   for (const locale of locales) {
     if (checked.has(locale)) continue
     const working = getDraft(entry.id, locale)?.value ?? ''
-    if (working !== '') return true
+    if (translationValue(working) !== '') return true
   }
   return false
 }
@@ -225,7 +224,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         if (!localeSet.has(tr.locale)) extraLocales.add(tr.locale)
       }
       translationsByEntryId.set(entry.id, trMap)
-      if (isEntryPublishableWithDrafts(entry, trMap, locales, () => undefined)) {
+      if (isPublishableState(entry.state)) {
         basePublishableIds.add(entry.id)
       }
       for (const locale of locales) {
@@ -277,7 +276,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
           ? (pBase.existing[locale] ?? '')
           : null
       if (origValue !== null) {
-        if (draft.value !== origValue) changedCells.add(cell)
+        if (hasTranslationEdit(draft.value, origValue)) changedCells.add(cell)
         const origEmpty = !origValue.trim()
         const nextEmpty = !draft.value.trim()
         if (origEmpty && !nextEmpty) missingDelta -= 1
@@ -320,7 +319,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         const stagedDifference = locales.some((locale) => {
           const draft = stagedDrafts[`${entryId}:${locale}`]
           const published = publishedDifferences?.[locale] ?? pBase.existing[locale] ?? ''
-          return draft !== undefined && draft.value !== published
+          return draft !== undefined && translationValue(draft.value) !== translationValue(published)
         })
         const nowPublishable = unstagedDifference || stagedDifference
         if (!pBase.publishable && nowPublishable) addedPublishable.add(entryId)
@@ -354,7 +353,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       if (!staged) draftCount += 1
       touchedEntries.add(entryId)
       const origValue = base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? ''
-      if (draft.value !== origValue) {
+      if (hasTranslationEdit(draft.value, origValue)) {
         hasTranslationChanges = true
       } else if (afterStaged.changedCells.has(cell)) {
         revertedStagedChanges.add(cell)
@@ -373,7 +372,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         const [entryId, locale] = splitCell(cell)
         if (!localeSet.has(locale)) return false
         const origValue = base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? ''
-        return draft.value !== origValue
+        return hasTranslationEdit(draft.value, origValue)
       })
     }
 
@@ -662,8 +661,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         scope: 'strings',
         batch_id: batchId,
         expected_batch_fingerprint: fingerprint,
-        deleted: false,
-        pending_delete: false,
+        state: 'draft,published,changed',
         overwrite: true,
         locales,
         exclude_cells: excludeByEntry,
