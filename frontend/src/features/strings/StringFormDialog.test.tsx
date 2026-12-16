@@ -938,6 +938,21 @@ describe('compact editor save and review', () => {
     expect(stringsApi.editorSave).not.toHaveBeenCalled()
   })
 
+  it('saves an explicit clear of stored whitespace with the exact original value', async () => {
+    const entry = draftEntry()
+    entry.translations = [
+      { id: 't', locale: 'en', value: '\t', published_value: null, confidence: null, updated_at: null },
+    ]
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('en'), { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    await waitFor(() => expect(savedUpdates).toHaveBeenLastCalledWith('proj-1', entry.id, {
+      translations: { en: '' },
+      expected: { source_text: entry.source_text, translations: { en: '\t' } },
+    }))
+  })
+
   it('keeps a changed historical snapshot in Draft and compares only meaningful translation changes', () => {
     renderDialog({ entry: {
       ...draftEntry(), published_key: 'note', published_source_text: 'Ghi chú',

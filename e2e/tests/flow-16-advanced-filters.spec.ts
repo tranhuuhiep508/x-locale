@@ -6,7 +6,7 @@ import {
   seedPublicWithUnpublishedSource,
 } from '../helpers/api'
 import { resetDemoDatabase } from '../helpers/database'
-import { cancelPublish, searchStrings, setStatusFilter } from '../helpers/strings'
+import { cancelPublish, openStringEditor, saveStringForm, searchStrings, setStatusFilter } from '../helpers/strings'
 
 test.beforeAll(() => {
   resetDemoDatabase()
@@ -217,6 +217,28 @@ test('filtered publish preview contains the same strings as the grid', async ({ 
   expect((await preview.json()).items.map((item: { id: string }) => item.id)).toEqual([entries.assigned.id])
   await expect(page.getByRole('heading', { name: 'Publish preview' })).toBeVisible()
   await page.getByRole('dialog').filter({ hasText: 'Publish preview' }).getByRole('button', { name: 'Cancel' }).click()
+})
+
+test('clearing a stored tab makes the locale missing without creating a publication change', async ({ page }) => {
+  const { project } = await seedFilterProject(page)
+  const entry = await createStringViaApi(page, project.id, {
+    key: 'blank-target', source_text: 'Source', status: 'public', translations: { en: '\t', fr: 'Prêt' },
+  })
+  await openStringEditor(page, entry.key)
+  const english = page.getByLabel('en', { exact: true })
+  await expect(english).toHaveValue('\t')
+  await english.fill('')
+  await saveStringForm(page, 'edit')
+  const stored = await page.request.get(`/api/projects/${project.id}/strings/${entry.id}`)
+  expect(await stored.json()).toMatchObject({
+    state: 'published',
+    translations: expect.arrayContaining([expect.objectContaining({ locale: 'en', value: '', published_value: '\t' })]),
+  })
+  await chooseSelect(page, 'Translation', 'Missing en')
+  await expect(stringRow(page, entry.key)).toBeVisible()
+  const response = page.waitForResponse((res) => res.url().endsWith('/translate/missing'))
+  await page.getByRole('button', { name: 'Translate missing', exact: true }).click()
+  expect((await (await response).json()).items).toMatchObject([{ string_id: entry.id, translations: { en: '' } }])
 })
 
 test('Translate missing honors combined grid filters through generation and Apply', async ({ page }) => {

@@ -10,7 +10,7 @@ import { refreshProjectContent } from '@/lib/active-job'
 import { useToast } from '@/lib/toast'
 import { isPublishFingerprintMismatch } from '@/features/strings/publish-preview'
 import { isPublishableState } from '@/features/strings/lifecycle'
-import { translationValue } from '@/features/strings/working-copy'
+import { hasTranslationEdit, translationValue } from '@/features/strings/working-copy'
 
 import { buildBatchPublishItems, type BatchDraft } from './batch-publication'
 
@@ -272,7 +272,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
           ? (pBase.existing[locale] ?? '')
           : null
       if (origValue !== null) {
-        if (translationValue(draft.value) !== translationValue(origValue)) changedCells.add(cell)
+        if (hasTranslationEdit(draft.value, origValue)) changedCells.add(cell)
         const origEmpty = !origValue.trim()
         const nextEmpty = !draft.value.trim()
         if (origEmpty && !nextEmpty) missingDelta -= 1
@@ -349,7 +349,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
       if (!staged) draftCount += 1
       touchedEntries.add(entryId)
       const origValue = base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? ''
-      if (translationValue(draft.value) !== translationValue(origValue)) {
+      if (hasTranslationEdit(draft.value, origValue)) {
         hasTranslationChanges = true
       } else if (afterStaged.changedCells.has(cell)) {
         revertedStagedChanges.add(cell)
@@ -368,7 +368,7 @@ export function useBatchWorkspace(projectRef: string, batchId: string) {
         const [entryId, locale] = splitCell(cell)
         if (!localeSet.has(locale)) return false
         const origValue = base.translationsByEntryId.get(entryId)?.get(locale)?.value ?? ''
-        return translationValue(draft.value) !== translationValue(origValue)
+        return hasTranslationEdit(draft.value, origValue)
       })
     }
 

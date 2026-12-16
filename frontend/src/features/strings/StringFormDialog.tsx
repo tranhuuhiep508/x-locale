@@ -33,7 +33,14 @@ import { ConfidenceBadge, dropScore, mergeScores } from '@/features/strings/conf
 import type { QaBaseline } from '@/features/strings/qa-issues'
 import { describedByFor, QA_SAVE_FOOTER, QaLocaleBadge } from '@/features/strings/qa-issue-view'
 import { useQaWatch, type QaWatchRow } from '@/features/strings/use-qa-watch'
-import { PublishedChangeHint, ReleaseBadge, canDiscardWorkingCopy, isReleased, translationValue } from '@/features/strings/working-copy'
+import {
+  PublishedChangeHint,
+  ReleaseBadge,
+  canDiscardWorkingCopy,
+  hasTranslationEdit,
+  isReleased,
+  translationValue,
+} from '@/features/strings/working-copy'
 import { StringHistoryPanel } from '@/features/strings/StringHistoryPanel'
 import { TranslateStepper } from '@/features/strings/TranslateReviewDialog'
 import { EditorPublicationReview } from './EditorPublicationReview'
@@ -166,7 +173,7 @@ function isFormDirty(
   const saved = translationsFromEntry(entry, targetLocales)
   const savedScores = scoresFromEntry(entry, targetLocales)
   for (const locale of targetLocales) {
-    if (translationValue(values.translations[locale]) !== translationValue(saved[locale])) return true
+    if (hasTranslationEdit(values.translations[locale] ?? '', saved[locale])) return true
     if ((values.scores[locale] ?? null) !== (savedScores[locale] ?? null)) return true
   }
   return false
@@ -377,7 +384,7 @@ export default function StringFormDialog({
       const value = translations[locale] ?? ''
       const saved = original.translations[locale] ?? ''
       const scoreChanged = (scores[locale] ?? null) !== (original.translation_scores[locale] ?? null)
-      if (translationValue(value) === translationValue(saved) && !scoreChanged) continue
+      if (!hasTranslationEdit(value, saved) && !scoreChanged) continue
       changes.translations = { ...changes.translations, [locale]: value }
       expected.translations = { ...expected.translations, [locale]: saved }
       if (scores[locale] !== undefined || scoreChanged) {

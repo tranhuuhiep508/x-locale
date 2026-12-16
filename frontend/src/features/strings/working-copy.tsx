@@ -25,6 +25,11 @@ export function translationValue(value: string | null | undefined): string {
   return value && /[^\s\u0085]/u.test(value) ? value : ''
 }
 
+// Clearing stored whitespace is a working-copy edit even when it has no publication diff.
+export function hasTranslationEdit(working: string, saved: string): boolean {
+  return working === '' ? saved !== '' : translationValue(working) !== translationValue(saved)
+}
+
 export function differs(working: string, live: string | null | undefined): boolean {
   return (working ?? '') !== (live ?? '')
 }
