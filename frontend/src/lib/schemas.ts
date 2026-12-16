@@ -52,7 +52,8 @@ export const stringsSearchSchema = z.object({
   if (s.state !== undefined || s.saved_string) return true
   if (s.never_published && (s.status === 'public' || s.pending_delete || s.has_unpublished_changes)) return false
   if (s.deleted && (s.pending_delete || s.has_unpublished_changes)) return false
-  return !(s.pending_delete && s.has_unpublished_changes === false)
+  // Deleting includes public removals, so it cannot represent only queued drafts.
+  return !(s.pending_delete && (s.status === 'draft' || s.has_unpublished_changes === false))
 }, 'Conflicting status filters').transform(({
   status, deleted, pending_delete, never_published, has_unpublished_changes, ...search
 }) => {

@@ -570,6 +570,31 @@ describe('StringFormDialog stale saves', () => {
     expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
   })
 
+  it('shows a newly published locale without treating its text as an edit baseline', async () => {
+    const entry = draftEntry()
+    const current: StringEntry = {
+      ...entry, status: 'public', state: 'published', published_key: entry.key,
+      source_text: 'New source', published_source_text: 'New source',
+      translations: [{
+        id: 't-en', locale: 'en', value: 'New translation', published_value: 'New translation',
+        confidence: 92, updated_at: null,
+      }],
+    }
+    vi.mocked(savedUpdates).mockRejectedValueOnce(staleSave(current, ['source_text']))
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('Source text'), { target: { value: 'Local source' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use latest values' }))
+    fireEvent.click(screen.getByRole('button', { name: 'View published value' }))
+    expect(await screen.findByText('New translation')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('en'), { target: { value: 'Local translation' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    await waitFor(() => expect(savedUpdates).toHaveBeenLastCalledWith('proj-1', 'str-1', {
+      translations: { en: 'Local translation' },
+      expected: { source_text: 'New source', translations: { en: '' } },
+    }))
+  })
+
   it.each(['Use latest values', 'Keep my changes'])('updates only conflicting memory markers after %s', async (choice) => {
     const entry = sharedEntry()
     const current = { ...entry, translations: [{ ...entry.translations[0], value: '' }, entry.translations[1]] }

@@ -129,7 +129,7 @@ Legacy API filters remain supported during deprecation with their existing meani
 
 The UI converts old bookmarks to the new filter. `status=public` selects Published, Changed and Deleting. `status=draft` and `never_published=true` both select Draft, which includes unpublished strings. `pending_delete=true` selects Deleting, `deleted=true` selects Deleted and `has_unpublished_changes=true` opens Needs publish. Combining `status=public` with `has_unpublished_changes=true` limits review to Changed and Deleting. A batch bookmark with `deleted=false` excludes tombstones. The UI groups all drafts together even when a historical snapshot exists.
 
-When legacy flags contradict each other, such as `pending_delete=true&has_unpublished_changes=false`, the catalog offers to clear the filters before showing any rows. A canonical `state` or a saved-string link takes precedence over stale legacy flags.
+The catalog offers to clear conflicting legacy filters before showing any rows. This also applies to `status=draft&pending_delete=true` because converting that bookmark to Deleting would include public removals. A canonical `state` or a saved-string link takes precedence over stale legacy flags.
 
 ## Version control
 

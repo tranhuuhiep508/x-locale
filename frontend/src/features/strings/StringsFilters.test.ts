@@ -70,6 +70,8 @@ describe('advanced string filter updates', () => {
     [{ pending_delete: 'false' }, 'draft,published,changed'],
     [{ never_published: 'true' }, 'draft'],
     [{ pending_delete: true }, 'deleting'],
+    [{ status: 'public', pending_delete: true }, 'deleting'],
+    [{ status: 'draft', pending_delete: false }, 'draft'],
     [{ has_unpublished_changes: 'true' }, 'draft,changed,deleting'],
     [{ deleted: 'true', status: 'public' }, 'deleted'],
     [{ state: 'changed', deleted: true }, 'changed'],
@@ -91,13 +93,14 @@ describe('advanced string filter updates', () => {
   })
 
   it.each([
+    { status: 'draft', pending_delete: true },
     { status: 'public', never_published: true },
     { pending_delete: true, has_unpublished_changes: false },
     { pending_delete: true, never_published: true },
     { deleted: true, pending_delete: true },
     { deleted: true, has_unpublished_changes: true },
     { never_published: true, has_unpublished_changes: true },
-  ])('rejects contradictory legacy filters without broadening the review: %j', (input) => {
+  ])('rejects incompatible legacy filters without broadening the review: %j', (input) => {
     expect(stringsSearchSchema.safeParse(input).success).toBe(false)
   })
 

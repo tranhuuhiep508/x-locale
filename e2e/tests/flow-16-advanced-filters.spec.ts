@@ -426,9 +426,13 @@ test('legacy bookmarks issue one canonical state filter and retain it when sorti
   }
 })
 
-test('contradictory legacy filters cannot open a broader publish review', async ({ page }) => {
+test('incompatible legacy filters cannot open a broader publish review', async ({ page }) => {
   const { stringsUrl } = await seedLifecycleProject(page)
-  for (const legacy of ['status=public&never_published=true', 'pending_delete=true&has_unpublished_changes=false']) {
+  for (const legacy of [
+    'status=draft&pending_delete=true',
+    'status=public&never_published=true',
+    'pending_delete=true&has_unpublished_changes=false',
+  ]) {
     await page.goto(`${stringsUrl}&${legacy}`)
     await expect(page.getByText('Invalid string filters')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Review publish changes' })).toHaveCount(0)

@@ -12,6 +12,7 @@ import type {
   StringEntry,
   StringUpdate,
   Tag,
+  Translation,
   TranslationMemoryMatch,
 } from '@/lib/api/types'
 import { Button } from '@/components/ui/button'
@@ -75,7 +76,15 @@ type SaveConflict = { fields: string[]; current: StringEntry }
 // Publication is read-only in the form. Refresh it without changing the original
 // working values that protect unrelated fields from concurrent overwrites.
 function withLatestPublication(baseline: StringEntry, fresh: StringEntry): StringEntry {
-  const published = new Map(fresh.translations.map((t) => [t.locale, t.published_value]))
+  // Locales first published while the form was open originally had empty cells.
+  const translations = new Map<string, Translation>()
+  for (const t of fresh.translations) {
+    translations.set(t.locale, { ...t, value: '', confidence: null })
+  }
+  for (const t of baseline.translations) {
+    const published_value = translations.get(t.locale)?.published_value ?? null
+    translations.set(t.locale, { ...t, published_value })
+  }
   return {
     ...baseline,
     state: fresh.state,
@@ -88,9 +97,7 @@ function withLatestPublication(baseline: StringEntry, fresh: StringEntry): Strin
     published_source_text: fresh.published_source_text,
     published_module_id: fresh.published_module_id,
     published_module_slug: fresh.published_module_slug,
-    translations: baseline.translations.map((t) => ({
-      ...t, published_value: published.get(t.locale) ?? null,
-    })),
+    translations: [...translations.values()],
   }
 }
 
