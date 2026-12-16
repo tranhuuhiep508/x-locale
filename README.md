@@ -398,12 +398,15 @@ cells. Remaining gaps are omitted. Refused, incomplete, invalid, or failed reque
 fail the entire operation without saving translations from successful batches.
 AI translation never publishes; public snapshots are unchanged.
 
-The client shares its connection pool within a process and closes on shutdown after
-active operations finish. The SDK handles two retries (up to three HTTP attempts)
-for eligible failures. No timeout overrides are configured: SDK connection, read,
-write, and pool defaults apply, not a total job deadline. Retries and gap filling
-can extend total operation duration. Worker limits apply per operation and multiply
-across simultaneous operations and server processes.
+The OpenAI client shares a connection pool within each process. On shutdown the
+application waits up to `AI_SHUTDOWN_TIMEOUT_SECONDS` for active operations. If
+any remain, it logs a warning and leaves the client open until process exit.
+
+`OPENAI_TIMEOUT_SECONDS` applies to each attempt's read, write, and pool waits.
+Connections use the same timeout capped at five seconds. The SDK retries eligible
+failures up to twice. Retries and gap filling can extend total operation duration.
+Worker limits apply per operation and multiply across simultaneous operations and
+server processes.
 
 ### Migrating AI configuration
 

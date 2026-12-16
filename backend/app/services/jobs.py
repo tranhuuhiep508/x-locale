@@ -233,6 +233,13 @@ def _wait_for_lock_waiter(
         time.sleep(0.01)
 
 
+def _handoff_failure(exc: Exception) -> Exception:
+    # Either the worker or the launcher can be first to record the failure.
+    if isinstance(exc, (TimeoutError, OperationalError, PoolTimeout)):
+        return HTTPException(503, _HANDOFF_UNAVAILABLE)
+    return exc
+
+
 def launch_job(
     db: Session,
     project_id: uuid.UUID,
@@ -295,30 +302,29 @@ def launch_job(
         job_write_started = True
         job = start_job(db, project_id, kind, meta, job_id=job_id)
         queued.result(timeout=_HANDOFF_TIMEOUT_S)
+        dispatched.set()
         return job
     except Exception as exc:
         abort.set()
+        # The worker may already hold the project lock. Release it before
+        # rollback or failure recording can stall on a database operation.
+        execute.set()
+        dispatched.set()
         try:
             db.rollback()
         except SQLAlchemyError:
             # An outage can also disconnect the request during cleanup.
             logger.exception("Could not roll back request for job %s", job_id)
-        failure = exc
-        if isinstance(exc, (TimeoutError, OperationalError, PoolTimeout)):
-            failure = HTTPException(503, _HANDOFF_UNAVAILABLE)
+        failure = _handoff_failure(exc)
         if job_write_started:
             try:
-                # The request pool may be exhausted even after a successful commit.
-                with job_lock_engine.connect() as conn:
-                    _record_failure(job_id, failure, conn=conn)
+                _record_failure(job_id, failure, handoff=True)
             except Exception:
                 logger.exception("Could not record job %s launch failure", job_id)
         if failure is not exc:
             raise failure from exc
         raise
     finally:
-        execute.set()
-        dispatched.set()
         if holder.ident is not None:
             holder.join(_HANDOFF_TIMEOUT_S)
 
@@ -350,10 +356,16 @@ def _finish(job: Job, status: JobStatus, *, phase: str) -> None:
     flag_modified(job, "payload")
 
 
-def _record_failure(job_id: uuid.UUID, exc: Exception, *, conn: Connection | None = None) -> None:
+def _record_failure(
+    job_id: uuid.UUID, exc: Exception, *, conn: Connection | None = None, handoff: bool = False
+) -> None:
     message, error = _error_details(exc)
-    db = SessionLocal(bind=conn) if conn is not None else SessionLocal()
+    # A lost worker connection must not send failure cleanup back to the request pool.
+    db = SessionLocal(bind=conn if conn is not None else job_lock_engine)
     try:
+        if handoff:
+            # Recovery can finish this job if its row is still locked.
+            db.execute(text("SET LOCAL lock_timeout = '1s'"))
         job = (
             db.query(Job)
             .filter(
@@ -397,10 +409,12 @@ def run_job(
             if abort.is_set():
                 return
             with SessionLocal(bind=conn) as db:
+                acquired = False
                 try:
-                    if not wait_for_import_lock(
+                    acquired = wait_for_import_lock(
                         db, project_id, abort=abort, timeout_seconds=_HANDOFF_TIMEOUT_S
-                    ):
+                    )
+                    if not acquired:
                         return
                     # A lost handoff connection can grant this lock before dispatch is confirmed.
                     dispatched.wait()
@@ -426,11 +440,15 @@ def run_job(
                     db.rollback()
                     if abort.is_set():
                         return
-                    if is_key_policy_error(exc):
+                    if not acquired:
+                        exc = _handoff_failure(exc)
+                    elif is_key_policy_error(exc):
                         exc = key_policy_conflict()
                     if not isinstance(exc, HTTPException):
                         logger.exception("Job %s failed", job_id)
-                    _record_failure(job_id, exc, conn=None if conn.invalidated else conn)
+                    _record_failure(
+                        job_id, exc, conn=None if conn.invalidated else conn, handoff=not acquired
+                    )
     except Exception as exc:
         if not ready.done():
             ready.set_exception(exc)

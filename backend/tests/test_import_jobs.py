@@ -568,6 +568,77 @@ def test_request_lock_poll_failure_is_retryable(
         import_lock.acquire_import_lock(db, uuid.UUID(project["id"]))
 
 
+def test_abort_releases_worker_before_failure_recording(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    queued, row_locked = Event(), Event()
+    recording, resume_recording = Event(), Event()
+    original_poll = import_lock.import_lock_waiting
+    original_record = jobs._record_failure
+    workers = []
+    original_wait = jobs.wait_for_import_lock
+
+    def wait(*args, **kwargs):
+        workers.append(current_thread())
+        return original_wait(*args, **kwargs)
+
+    def fail_once_queued(db, project_id, pid):
+        waiting = original_poll(db, project_id, pid)
+        if waiting and current_thread().name == "import-lock-handoff":
+            queued.set()
+            assert row_locked.wait(5)
+            raise OperationalError("pg_locks", {}, OSError("lost lock holder"))
+        return waiting
+
+    def observe_record(*args, **kwargs):
+        recording.set()
+        assert resume_recording.wait(5)
+        return original_record(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "wait_for_import_lock", wait)
+    monkeypatch.setattr(import_lock, "import_lock_waiting", fail_once_queued)
+    monkeypatch.setattr(jobs, "_record_failure", observe_record)
+    path, kwargs = async_request(project, "cli")
+    with ThreadPoolExecutor(1) as executor:
+        with session_factory() as blocker:
+            request = executor.submit(client.post, path, **kwargs)
+            assert queued.wait(5)
+            assert blocker.scalar(select(Job.id).with_for_update()) is not None
+            row_locked.set()
+            assert recording.wait(5)
+            try:
+                # The worker must release its lock independently of the cleanup timeout.
+                workers[0].join(3)
+                assert not workers[0].is_alive()
+                with session_factory() as observer:
+                    import_lock.acquire_import_lock(observer, uuid.UUID(project["id"]))
+            finally:
+                resume_recording.set()
+            assert request.result(timeout=5).status_code == 503
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_worker_handoff_disconnect_is_retryable(
+    client, project, small_threshold, monkeypatch, session_factory, disconnect
+):
+    original = jobs.wait_for_import_lock
+
+    def fail_worker(db, *args, **kwargs):
+        if disconnect:
+            db.connection().connection.driver_connection.close()
+            return original(db, *args, **kwargs)
+        raise OperationalError("pg_settings", {}, OSError("worker connection lost"))
+
+    monkeypatch.setattr(jobs, "wait_for_import_lock", fail_worker)
+    path, kwargs = async_request(project, "cli")
+    response = client.post(path, **kwargs)
+    assert response.status_code == 503
+    with session_factory() as db:
+        job = db.scalars(select(Job)).one()
+        assert job.status == JobStatus.failed
+        assert job.result["error"]["status_code"] == 503
+
+
 def test_worker_lock_timeout_is_bounded_and_local_to_handoff(session_factory):
     project_id = uuid.uuid4()
     with session_factory() as worker:
