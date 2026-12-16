@@ -480,7 +480,10 @@ def run_locale(
     env: dict[str, str] | None = None,
     timeout: float = 120.0,
 ) -> CliResult:
-    command = ["uv", "run", "--project", str(CLI_ROOT), "loc", *args]
+    if os.environ.get("CLI_E2E_RUNTIME") == "node":
+        command = ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), *args]
+    else:
+        command = ["uv", "run", "--project", str(CLI_ROOT), "loc", *args]
     merged = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
     if env:
         merged.update(env)
@@ -488,6 +491,7 @@ def run_locale(
         command,
         cwd=cwd,
         env=merged,
+        check=False,
         capture_output=True,
         text=True,
         timeout=timeout,

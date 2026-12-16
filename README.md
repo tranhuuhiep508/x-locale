@@ -128,6 +128,10 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 
 ## CLI
 
+With Node.js 18+, use the [Commander.js CLI](cli-js/README.md). Its npm package
+supports offline installation without admin rights. Existing projects can run
+`loc status` immediately. The Python CLI remains available during migration.
+
 On Apple Silicon Macs and x86-64 Linux, you can [install a standalone
 `loc` executable](cli/README.md#standalone-binary) without Python, Git, or uv.
 

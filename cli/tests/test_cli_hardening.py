@@ -462,7 +462,8 @@ def test_pruning_checks_if_an_unselected_locale_depends_on_the_link(workspace, u
     config = replace(config_for(workspace), locales=["vi", "ko"])
     root = config.output_path
     stale = root / "ko.json"
-    stale.symlink_to("vi.json")
+    (stale.parent / "stored.json").write_text('{"hello": "keep"}', encoding="utf-8")
+    stale.symlink_to("stored.json")
     untouched = root / "en.json"
     if unselected_alias:
         untouched.symlink_to(stale.name)
@@ -473,7 +474,7 @@ def test_pruning_checks_if_an_unselected_locale_depends_on_the_link(workspace, u
     apply_pull_export(plan)
     assert load_json_file(root / "vi.json") == {"hello": "updated"}
     if unselected_alias:
-        assert load_json_file(untouched) == {"hello": "updated"}
+        assert load_json_file(untouched) == {"hello": "keep"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
@@ -487,7 +488,8 @@ def test_pruning_preserves_unselected_alias_in_symlinked_module(workspace):
     other = root / "other"
     other.mkdir()
     stale = other / "ko.json"
-    stale.symlink_to("../.stored/vi.json")
+    (storage / "source.json").write_text('{"hello": "keep"}', encoding="utf-8")
+    stale.symlink_to("../.stored/source.json")
     unselected = storage / "en.json"
     unselected.symlink_to("../other/ko.json")
     export = {
@@ -500,7 +502,7 @@ def test_pruning_preserves_unselected_alias_in_symlinked_module(workspace):
     plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
     assert plan.prune_paths == []
     apply_pull_export(plan)
-    assert load_json_file(module / "en.json") == {"hello": "updated"}
+    assert load_json_file(module / "en.json") == {"hello": "keep"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")
@@ -512,7 +514,8 @@ def test_pruning_preserves_unselected_alias_in_retired_symlinked_module(workspac
     retired = root / "retired"
     retired.symlink_to(storage.name, target_is_directory=True)
     stale = root / "auth/ko.json"
-    stale.symlink_to("vi.json")
+    (stale.parent / "stored.json").write_text('{"hello": "keep"}', encoding="utf-8")
+    stale.symlink_to("stored.json")
     (storage / "en.json").symlink_to("../auth/ko.json")
     export = {
         "modules": {"auth": {"vi": {"hello": "updated"}, "en": {}}},
@@ -524,7 +527,7 @@ def test_pruning_preserves_unselected_alias_in_retired_symlinked_module(workspac
     plan = prepare_pull_export(config, validated, output_root=root, write_manifest=False)
     assert plan.prune_paths == []
     apply_pull_export(plan)
-    assert load_json_file(retired / "en.json") == {"hello": "updated"}
+    assert load_json_file(retired / "en.json") == {"hello": "keep"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation requires privileges on Windows")

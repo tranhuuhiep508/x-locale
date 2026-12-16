@@ -23,7 +23,7 @@ from x_locale_cli.models import (
     Layout,
     PulledFileReport,
 )
-from x_locale_cli.validation import ValidatedExport
+from x_locale_cli.validation import ValidatedExport, validate_locale_selection
 
 
 def _without_trailing_commas(text: str) -> str:
@@ -473,6 +473,7 @@ def _select_prune_paths(
     scope: list[str],
     *,
     expected: set[Path],
+    unselected: frozenset[str],
     retained_entries: set[Path],
     inspected_entries: set[Path],
     manifest_delete_candidate: Path | None,
@@ -522,11 +523,12 @@ def _select_prune_paths(
             if (identity := entry_identity(path)) is not None and identity not in protected_ids
         }
         retained_target_ids = set()
-        if unlink_candidates:
+        if unlink_candidates or (unselected and expected):
+            written_ids = {entry_identity(path) for path in expected} - {None}
             # An unselected locale can still use a link or file that this pull would prune.
             unlink_ids = set(unlink_candidates.values())
             directories = {path.parent for path in owned_paths}
-            if config.layout is Layout.modular:
+            if config.layout is Layout.modular and _is_existing_dir(output_root):
                 root = output_root.resolve()
                 for module_path in root.iterdir():
                     if module_path.name != UNASSIGNED_SLUG and (
@@ -543,6 +545,16 @@ def _select_prune_paths(
                             directories.add(directory)
             for directory in sorted(directories):
                 if not _is_existing_dir(directory):
+                    continue
+                # The export may contain only one locale. Compare write targets
+                # with the other project files, including indirect symlinks.
+                for code in unselected:
+                    alias = directory / f"{code}.json"
+                    with suppress(RuntimeError):  # Unrelated symlink loop on older Python.
+                        target = alias.resolve()
+                        if target in expected or entry_identity(target) in written_ids:
+                            raise XLocaleError(f"Refusing to overwrite unselected locale {alias}")
+                if not unlink_candidates:
                     continue
                 for entry in directory.iterdir():
                     if (
@@ -586,6 +598,7 @@ def prepare_pull_export(
     if output_root.exists() and not output_root.is_dir():
         raise XLocaleError(f"Expected an output directory, got file '{output_root}'")
     scope = pull_scope_locales(config, data)
+    validate_locale_selection(scope)
     writes: list[tuple[Path, dict[str, str]]] = []
     retained_entries: set[Path] = set()
     inspected_entries: set[Path] = set()
@@ -634,6 +647,7 @@ def prepare_pull_export(
         output_root,
         scope,
         expected=expected,
+        unselected=export.project_locales.difference(scope),
         retained_entries=retained_entries,
         inspected_entries=inspected_entries,
         manifest_delete_candidate=manifest_path if manifest is None else None,

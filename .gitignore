@@ -11,6 +11,7 @@ backend/static/
 .tms/
 .x-locale/
 cli/build/
+cli-js/*.tgz
 *.egg-info/
 .pytest_cache/
 *.db

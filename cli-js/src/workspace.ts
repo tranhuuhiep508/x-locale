@@ -1,0 +1,83 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+
+export const configPath = '.x-locale/config.yaml';
+
+export class SymlinkLoopError extends Error {}
+
+// Resolve even dangling links, retaining intermediate entries needed by aliases.
+// Walk ".." only after following earlier links, just as the filesystem does.
+export function resolveLinks(file: string, retained = new Set<string>()) {
+  let current = path.parse(file).root || process.cwd();
+  const parts = file.split(path.sep);
+  let hops = 0;
+  while (parts.length) {
+    const name = parts.shift();
+    if (!name || name === '.') continue;
+    if (name === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const entry = path.join(current, name);
+    const info = fs.lstatSync(entry, { throwIfNoEntry: false });
+    if (info?.isSymbolicLink()) {
+      if (++hops > 40) throw new SymlinkLoopError('Too many symbolic links in ' + file);
+      retained.add(entry);
+      const link = fs.readlinkSync(entry);
+      if (path.isAbsolute(link)) current = path.parse(link).root;
+      parts.unshift(...link.split(path.sep));
+    } else {
+      if (parts.length && info && !info.isDirectory())
+        throw new Error('Expected a directory, got file ' + entry);
+      current = entry;
+    }
+  }
+  return current;
+}
+
+export function readText(file: string) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
+}
+
+export function atomicWrite(file: string, text: string, mode?: number) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const temp = path.join(dir, '.' + randomUUID() + '.tmp');
+  const fd = fs.openSync(temp, 'wx', mode);
+  try {
+    try {
+      fs.writeFileSync(fd, text);
+      const previous = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (mode !== undefined) fs.fchmodSync(fd, mode);
+      else if (previous?.isFile()) fs.fchmodSync(fd, previous.mode & 0o777);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+// flock belongs to the open file description. A short-lived helper locks
+// our inherited descriptor, and Node retains it through both phases of sync.
+export async function withLock<T>(operation: () => Promise<T>): Promise<T> {
+  const fd = fs.openSync('.x-locale/workspace.lock', 'a+');
+  try {
+    const [cmd, ...args] =
+      process.platform === 'darwin'
+        ? ['/usr/bin/perl', '-e', 'flock(STDIN, 6) or exit($!{EWOULDBLOCK} ? 1 : 2)']
+        : ['/usr/bin/flock', '-n', '0'];
+    const result = spawnSync(cmd, args, { stdio: [fd, 'ignore', 'pipe'] });
+    if (result.error) throw new Error('Could not acquire workspace lock: ' + result.error.message);
+    if (result.status === 1)
+      throw new Error('Another loc command is updating this workspace. Retry after it finishes.');
+    if (result.status !== 0) throw new Error('Could not acquire workspace lock: ' + result.stderr);
+    return await operation();
+  } finally {
+    fs.closeSync(fd);
+  }
+}

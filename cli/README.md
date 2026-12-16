@@ -422,7 +422,9 @@ stay a delta push when values match.
   that are not in this export. Removed keys and file paths are listed in the
   pull report. Locales outside `--locales` / config `locales` are left untouched.
   Files and links within the output directory that those locales depend on
-  are kept.
+  are kept. Pull stops if a write would change another project locale through
+  a symlink. Use separate files for those locales. Filters must contain valid
+  locale codes, even for languages that have been removed from the project.
 - Key diffs (Created / Updated / Removed) compare the previous file to the
   export. Files are always rewritten even when values are unchanged.
 - Keys that exist only in rewritten files are removed from those files. Run
