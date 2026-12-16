@@ -498,8 +498,19 @@ class Activity(Base):
     project: Mapped["Project"] = relationship(back_populates="activities")
 
 
+# Keep these predicates literal so PostgreSQL can use the partial indexes with prepared queries.
+ACTIVE_JOB_PREDICATE = text("status IN ('pending', 'running')")
+TERMINAL_JOB_PREDICATE = text("status IN ('completed', 'failed')")
+
+
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (
+        Index("ix_jobs_active_created_at", "created_at", postgresql_where=ACTIVE_JOB_PREDICATE),
+        Index(
+            "ix_jobs_terminal_completed_at", "completed_at", postgresql_where=TERMINAL_JOB_PREDICATE
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(

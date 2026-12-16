@@ -2,16 +2,22 @@
 
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event, Thread, current_thread
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
+from app import database
 from app.config import settings
 from app.models import Activity, Job, JobStatus, Module, StringEntry
-from app.services import import_lock, imports, jobs
+from app.routers import sync as sync_router
+from app.services import import_bulk, import_lock, imports, job_progress, jobs
 from app.services.jobs import wants_async
 from tests.helpers import make_project
 from tests.test_import_concurrency import (
@@ -104,6 +110,61 @@ def test_large_import_returns_202_and_job_completes(
     }
 
 
+def test_import_progress_can_write_while_editor_waits_for_import_lock(
+    client, project, session_factory, small_threshold, monkeypatch
+):
+    with session_factory() as db:
+        string_id = db.scalar(
+            select(StringEntry.id).where(
+                StringEntry.project_id == uuid.UUID(project["id"]), StringEntry.key == "changed"
+            )
+        )
+    assert string_id is not None
+    tiny = create_engine(database.engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
+    sessions = sessionmaker(bind=tiny, autoflush=False)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(job_progress, "SessionLocal", sessions)
+    import_locked, editor_waiting, release_import = Event(), Event(), Event()
+    original_progress = import_bulk.report_progress
+
+    def pause_progress(db, phase, *counts):
+        if phase == "validating":
+            import_locked.set()
+            assert release_import.wait(5), "test did not resume the import"
+        original_progress(db, phase, *counts)
+
+    monkeypatch.setattr(import_bulk, "report_progress", pause_progress)
+
+    @event.listens_for(tiny, "before_cursor_execute")
+    def watch_editor_lock(conn, cursor, statement, parameters, context, executemany):
+        if "lock_string_ids" in statement and "FOR UPDATE" in statement:
+            editor_waiting.set()
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                path, kwargs = async_request(project, "json")
+                accepted = client.post(path, **kwargs)
+                assert accepted.status_code == 202, accepted.text
+                assert import_locked.wait(5), "import did not reach progress reporting"
+                patch = pool.submit(
+                    client.patch,
+                    f"/api/projects/{project['id']}/strings/{string_id}",
+                    json={"description": "Edited after import"},
+                )
+                assert editor_waiting.wait(5), "editor did not try to lock the imported string"
+            finally:
+                release_import.set()
+            edited = patch.result(timeout=5)
+            assert edited.status_code == 200, edited.text
+        job = poll(client, project, "json", accepted.json()["job_id"])
+        assert job["status"] == "completed", job
+        assert edited.json()["source_text"] == "Imported"
+        assert edited.json()["description"] == "Edited after import"
+    finally:
+        tiny.dispose()
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_async_dry_run_reports_without_writing(
     client, project, session_factory, small_threshold, kind
@@ -151,10 +212,11 @@ def test_running_job_is_visible_and_holds_import_lock(
     entered, release = Event(), Event()
     original = jobs.wait_for_import_lock
 
-    def pause(db, project_id):
-        original(db, project_id)
+    def pause(db, project_id, **options):
+        acquired = original(db, project_id, **options)
         entered.set()
         assert release.wait(10), "Job test did not release the worker"
+        return acquired
 
     monkeypatch.setattr(jobs, "wait_for_import_lock", pause)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -304,19 +366,400 @@ def test_second_import_during_handoff_is_rejected(
     assert source == "Imported"
 
 
+def test_handoff_unlock_failure_invalidates_connection_and_releases_lock(session_factory, monkeypatch):
+    project_id = uuid.uuid4()
+    queued = Future()
+    invalidated = Event()
+    lock_connections = []
+
+    def fail_unlock(conn, locked_project_id):
+        assert locked_project_id == project_id
+        lock_connections.append(conn)
+        with session_factory() as observer, pytest.raises(HTTPException) as exc:
+            import_lock.acquire_import_lock(observer, project_id)
+        assert exc.value.status_code == 409
+        original = conn.invalidate
+
+        def track_invalidation():
+            original()
+            invalidated.set()
+
+        monkeypatch.setattr(conn, "invalidate", track_invalidation)
+        raise RuntimeError("Injected handoff unlock failure")
+
+    monkeypatch.setattr(import_lock, "release_import_session_lock", fail_unlock)
+    try:
+        jobs._hold_session_lock(project_id, Future(), Event(), lambda conn: None, queued)
+        assert queued.result(timeout=0) is None and invalidated.is_set()
+        assert len(lock_connections) == 1
+        assert lock_connections[0].engine is jobs.job_lock_engine
+        assert isinstance(lock_connections[0].engine.pool, NullPool)
+        assert lock_connections[0].closed
+        with session_factory() as observer:
+            import_lock.acquire_import_lock(observer, project_id)
+    finally:
+        # Clear a leaked advisory lock if this test runs against the old handoff.
+        database.engine.dispose()
+
+
+def test_handoff_aborts_when_worker_does_not_queue(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    original = jobs.wait_for_import_lock
+    waiting, release = Event(), Event()
+    workers = []
+    lock_results = []
+
+    def delay_worker(db, project_id, **options):
+        workers.append(current_thread())
+        waiting.set()
+        assert release.wait(5), "test did not release delayed worker"
+        acquired = original(db, project_id, **options)
+        lock_results.append(acquired)
+        return acquired
+
+    monkeypatch.setattr(jobs, "wait_for_import_lock", delay_worker)
+    monkeypatch.setattr(jobs, "_HANDOFF_TIMEOUT_S", 0.5)
+    try:
+        path, kwargs = async_request(project, "cli")
+        response = client.post(path, **kwargs)
+        assert waiting.wait(2)
+        assert response.status_code == 503, response.text
+        with session_factory() as db:
+            import_lock.acquire_import_lock(db, uuid.UUID(project["id"]))
+            release.set()
+            workers[0].join(2)
+            assert not workers[0].is_alive(), "rejected worker waited on a newer import"
+            assert lock_results == [False]
+        # The next import can acquire the handoff after the rejected job released it.
+        path, kwargs = import_request(project, "cli")
+        assert client.post(path, **kwargs).status_code == 200
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(5)
+            assert not worker.is_alive()
+    with session_factory() as db:
+        job = db.query(Job).filter(Job.project_id == uuid.UUID(project["id"])).one()
+        assert job.status == JobStatus.failed
+
+
+def test_replacement_holder_cannot_authorize_stale_import(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    worker_ready, resume_worker, newer_locked, finish_newer = (Event() for _ in range(4))
+    wait = jobs.wait_for_import_lock
+    lock = import_lock.acquire_import_session_lock
+    acquire = sync_router.acquire_import_lock
+    monkeypatch.setattr(jobs, "_HANDOFF_TIMEOUT_S", 1)
+
+    def lose_lock(conn, project_id):
+        lock(conn, project_id)
+        # Lose ownership while keeping the session available for polling.
+        import_lock.release_import_session_lock(conn, project_id)
+
+    def pause(db, project_id, **options):
+        worker_ready.set()
+        assert resume_worker.wait(5)
+        return wait(db, project_id, **options)
+
+    def competing(db, project_id):
+        acquire(db, project_id)
+        newer_locked.set()
+        assert finish_newer.wait(10)
+
+    monkeypatch.setattr(import_lock, "acquire_import_session_lock", lose_lock)
+    monkeypatch.setattr(jobs, "wait_for_import_lock", pause)
+    with ThreadPoolExecutor(2) as executor:
+        try:
+            path, kwargs = async_request(project, "cli")
+            first = executor.submit(client.post, path, **kwargs)
+            assert worker_ready.wait(5)
+            monkeypatch.setattr(sync_router, "acquire_import_lock", competing)
+            path, kwargs = import_request(project, "cli")
+            kwargs["json"]["modules"]["incoming"]["vi"]["changed"] = "Newer"
+            second = executor.submit(client.post, path, **kwargs)
+            assert newer_locked.wait(5)
+            resume_worker.set()
+            response = first.result(timeout=8)
+        finally:
+            resume_worker.set()
+            finish_newer.set()
+        assert second.result(timeout=5).status_code == 200
+
+    if response.status_code == 202:
+        poll(client, project, "cli", response.json()["job_id"])
+    with session_factory() as db:
+        source = db.scalar(select(StringEntry.source_text).where(StringEntry.key == "changed"))
+        job = db.scalars(select(Job)).one()
+        assert (response.status_code, job.status, source) == (503, JobStatus.failed, "Newer")
+
+
+@pytest.mark.parametrize("fail_poll", [False, True])
+def test_post_commit_handoff_with_exhausted_request_pool(
+    client, project, small_threshold, monkeypatch, session_factory, fail_poll
+):
+    tiny = create_engine(database.engine.url, pool_size=1, max_overflow=0, pool_timeout=0.25)
+    sessions = sessionmaker(bind=tiny, autoflush=False)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(jobs, "SessionLocal", sessions)
+    occupied = []
+    original = import_lock.import_lock_waiting
+    committed = Event()
+
+    def observe_queue(*args, **kwargs):
+        if fail_poll and current_thread().name == "import-lock-handoff":
+            assert committed.wait(5)
+            raise OperationalError("pg_locks", {}, OSError("connection lost"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(import_lock, "import_lock_waiting", observe_queue)
+
+    @event.listens_for(sessions, "after_flush")
+    def observe_insert(db, context):
+        if any(isinstance(obj, Job) for obj in db.new):
+            db.info["job_inserted"] = True
+
+    @event.listens_for(sessions, "after_transaction_end")
+    def occupy_returned_connection(db, transaction):
+        if transaction.parent is None and db.info.pop("job_inserted", False):
+            # Simulate another request taking the only connection as soon as we commit.
+            occupied.append(tiny.connect())
+            committed.set()
+
+    try:
+        path, kwargs = async_request(project, "json")
+        response = client.post(path, **kwargs)
+        assert occupied
+    finally:
+        for conn in occupied:
+            conn.close()
+        tiny.dispose()
+
+    if not fail_poll:
+        assert response.status_code == 202, response.text
+        assert poll(client, project, "json", response.json()["job_id"])["status"] == "completed"
+        return
+    assert response.status_code == 503, response.text
+    with session_factory() as db:
+        job = db.scalars(select(Job)).one()
+        assert job.status == JobStatus.failed
+        assert job.result["error"]["status_code"] == 503
+        source = db.scalar(select(StringEntry.source_text).where(StringEntry.key == "changed"))
+        assert source == "Before"
+
+
+@pytest.mark.parametrize("lose_request_connection", [False, True])
+def test_request_lock_poll_failure_is_retryable(
+    client, project, small_threshold, monkeypatch, session_factory, lose_request_connection
+):
+    def fail_poll(db, *args, **kwargs):
+        if lose_request_connection:
+            # SQLAlchemy will discover the disconnection when rolling back.
+            db.connection().connection.driver_connection.close()
+        raise OperationalError("pg_locks", {}, OSError("connection lost"))
+
+    monkeypatch.setattr(import_lock, "import_lock_waiting", fail_poll)
+    path, kwargs = async_request(project, "cli")
+    response = client.post(path, **kwargs)
+    assert response.status_code == 503, response.text
+    with session_factory() as db:
+        assert db.scalar(select(Job.id)) is None
+        import_lock.acquire_import_lock(db, uuid.UUID(project["id"]))
+
+
+def test_abort_releases_worker_before_failure_recording(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    queued, row_locked = Event(), Event()
+    recording, resume_recording = Event(), Event()
+    original_poll = import_lock.import_lock_waiting
+    original_record = jobs._record_failure
+    workers = []
+    original_wait = jobs.wait_for_import_lock
+
+    def wait(*args, **kwargs):
+        workers.append(current_thread())
+        return original_wait(*args, **kwargs)
+
+    def fail_once_queued(db, project_id, pid):
+        waiting = original_poll(db, project_id, pid)
+        if waiting and current_thread().name == "import-lock-handoff":
+            queued.set()
+            assert row_locked.wait(5)
+            raise OperationalError("pg_locks", {}, OSError("lost lock holder"))
+        return waiting
+
+    def observe_record(*args, **kwargs):
+        recording.set()
+        assert resume_recording.wait(5)
+        return original_record(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "wait_for_import_lock", wait)
+    monkeypatch.setattr(import_lock, "import_lock_waiting", fail_once_queued)
+    monkeypatch.setattr(jobs, "_record_failure", observe_record)
+    path, kwargs = async_request(project, "cli")
+    with ThreadPoolExecutor(1) as executor:
+        with session_factory() as blocker:
+            request = executor.submit(client.post, path, **kwargs)
+            assert queued.wait(5)
+            assert blocker.scalar(select(Job.id).with_for_update()) is not None
+            row_locked.set()
+            assert recording.wait(5)
+            try:
+                # The worker must release its lock independently of the cleanup timeout.
+                workers[0].join(3)
+                assert not workers[0].is_alive()
+                with session_factory() as observer:
+                    import_lock.acquire_import_lock(observer, uuid.UUID(project["id"]))
+            finally:
+                resume_recording.set()
+            assert request.result(timeout=5).status_code == 503
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_worker_handoff_disconnect_is_retryable(
+    client, project, small_threshold, monkeypatch, session_factory, disconnect
+):
+    original = jobs.wait_for_import_lock
+
+    def fail_worker(db, *args, **kwargs):
+        if disconnect:
+            db.connection().connection.driver_connection.close()
+            return original(db, *args, **kwargs)
+        raise OperationalError("pg_settings", {}, OSError("worker connection lost"))
+
+    monkeypatch.setattr(jobs, "wait_for_import_lock", fail_worker)
+    path, kwargs = async_request(project, "cli")
+    response = client.post(path, **kwargs)
+    assert response.status_code == 503
+    with session_factory() as db:
+        job = db.scalars(select(Job)).one()
+        assert job.status == JobStatus.failed
+        assert job.result["error"]["status_code"] == 503
+
+
+def test_worker_lock_timeout_is_bounded_and_local_to_handoff(session_factory):
+    project_id = uuid.uuid4()
+    with session_factory() as worker:
+        with session_factory() as holder:
+            import_lock.acquire_import_lock(holder, project_id)
+            worker.execute(text("SET LOCAL statement_timeout = '1s'"))
+            with pytest.raises(HTTPException) as error:
+                import_lock.wait_for_import_lock(
+                    worker, project_id, abort=Event(), timeout_seconds=0.05
+                )
+            assert error.value.status_code == 503
+            worker.rollback()
+
+        worker.execute(text("SET LOCAL lock_timeout = '2s'"))
+        assert import_lock.wait_for_import_lock(
+            worker, project_id, abort=Event(), timeout_seconds=0.05
+        )
+        assert worker.scalar(text("SHOW lock_timeout")) == "2s"
+
+
+def test_handoff_connection_timeout_rejects_job_without_queuing_late_holder(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    original = jobs.job_lock_engine.connect
+    original_acquire = import_lock.acquire_import_session_lock
+    release_connection, lock_attempted = Event(), Event()
+    holders = []
+    project_id = uuid.UUID(project["id"])
+
+    def slow_connect():
+        thread = current_thread()
+        if thread.name == "import-lock-handoff":
+            holders.append(thread)
+            assert release_connection.wait(5), "test did not let the holder connect"
+        return original()
+
+    def watch_lock(conn, locked_project_id):
+        lock_attempted.set()
+        return original_acquire(conn, locked_project_id)
+
+    monkeypatch.setattr(jobs.job_lock_engine, "connect", slow_connect)
+    monkeypatch.setattr(import_lock, "acquire_import_session_lock", watch_lock)
+    monkeypatch.setattr(jobs, "_HANDOFF_TIMEOUT_S", 0.5)
+    try:
+        with TestClient(client.app, raise_server_exceptions=False) as observer:
+            path, kwargs = async_request(project, "cli")
+            response = observer.post(path, **kwargs)
+            assert len(holders) == 1
+            with session_factory() as db:
+                # A new import takes the lock before the rejected request's holder connects.
+                import_lock.acquire_import_lock(db, project_id)
+                release_connection.set()
+                holders[0].join(2)
+                assert not holders[0].is_alive(), "rejected holder waited on a newer import"
+                assert not lock_attempted.is_set()
+            assert response.status_code == 503, response.text
+    finally:
+        release_connection.set()
+        for holder in holders:
+            holder.join(5)
+    with session_factory() as db:
+        assert db.scalar(select(Job.id).where(Job.project_id == project_id)) is None
+
+
+def test_import_request_cannot_launch_after_shutdown_starts_draining(
+    client, project, small_threshold, monkeypatch, session_factory
+):
+    parsing, release_parse, draining, release_recovery = Event(), Event(), Event(), Event()
+    original_parse = sync_router.parse_import_file
+    recovery = Thread(target=release_recovery.wait)
+    original_join = recovery.join
+
+    def pause_parse(*args):
+        parsing.set()
+        assert release_parse.wait(5), "test did not resume the import request"
+        return original_parse(*args)
+
+    def watch_join(timeout=None):
+        draining.set()
+        return original_join(timeout)
+
+    monkeypatch.setattr(sync_router, "parse_import_file", pause_parse)
+    monkeypatch.setattr(recovery, "join", watch_join)
+    recovery.start()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                path, kwargs = async_request(project, "json")
+                submitting = pool.submit(client.post, path, **kwargs)
+                assert parsing.wait(5), "request did not reach import parsing"
+                stopped = pool.submit(jobs.drain_jobs, recovery, 5)
+                assert draining.wait(5), "drain did not reach the recovery thread"
+                release_parse.set()
+                response = submitting.result(timeout=5)
+            finally:
+                release_parse.set()
+                release_recovery.set()
+            stopped.result(timeout=5)
+        if response.status_code == 202:
+            poll(client, project, "json", response.json()["job_id"])
+        assert response.status_code == 503, response.text
+        with session_factory() as db:
+            assert db.scalar(
+                select(Job.id).where(Job.project_id == uuid.UUID(project["id"]))
+            ) is None
+    finally:
+        release_recovery.set()
+        original_join(5)
+
+
 @pytest.mark.parametrize("after_commit", [False, True])
 def test_job_start_failure_releases_handoff_lock(
     client, project, small_threshold, monkeypatch, after_commit
 ):
     finished = Event()
-    captured = {}
     original_hold = jobs._hold_session_lock
     original_start = jobs.start_job
 
-    def hold(project_id, held, release):
-        captured["release"] = release
+    def hold(*args):
         try:
-            original_hold(project_id, held, release)
+            original_hold(*args)
         finally:
             finished.set()
 
@@ -327,19 +770,13 @@ def test_job_start_failure_releases_handoff_lock(
 
     monkeypatch.setattr(jobs, "_hold_session_lock", hold)
     monkeypatch.setattr(jobs, "start_job", fail_start)
-    try:
-        path, kwargs = async_request(project, "cli")
-        response = client.post(path, **kwargs)
-        assert response.status_code == 503, response.text
-        assert finished.wait(2), "Failed startup left the handoff thread waiting"
-        path, kwargs = import_request(project, "cli")
-        response = client.post(path, **kwargs)
-        assert response.status_code == 200, response.text
-    finally:
-        # Also clean up when this regression test runs against the old code.
-        if "release" in captured:
-            captured["release"].set()
-        assert finished.wait(5)
+    path, kwargs = async_request(project, "cli")
+    response = client.post(path, **kwargs)
+    assert response.status_code == 503, response.text
+    assert finished.wait(2), "Failed startup left the handoff thread waiting"
+    path, kwargs = import_request(project, "cli")
+    response = client.post(path, **kwargs)
+    assert response.status_code == 200, response.text
 
 
 def test_undo_completion_failure_rolls_back(

@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import httpx2
 import pytest
-from openai import DEFAULT_TIMEOUT, DefaultHttpxClient, OpenAI
+from openai import DefaultHttpxClient, OpenAI, Timeout
 from pydantic import ValidationError
 
 from app import ai
@@ -109,11 +109,9 @@ def sdk(monkeypatch):
     clients = []
 
     def create(**kwargs):
-        assert "timeout" not in kwargs
         client = OpenAI(
             **kwargs, http_client=DefaultHttpxClient(transport=httpx2.MockTransport(transport))
         )
-        assert client.timeout == DEFAULT_TIMEOUT
         clients.append(client)
         return client
 
@@ -129,6 +127,7 @@ def test_request_schema_model_tokens_prompt_and_base_url(sdk, monkeypatch):
     handler, requests, factory, clients = sdk
     monkeypatch.setattr(settings, "openai_max_output_tokens", 8000)
     monkeypatch.setattr(settings, "openai_base_url", " https://gateway.example/api/v1 ")
+    monkeypatch.setattr(settings, "openai_timeout_seconds", 12)
     assert ai.translate_batch("vi", [ITEM])["s1"]["en"].confidence == 88
     request = requests[0]
     body = json.loads(request.content)
@@ -137,7 +136,7 @@ def test_request_schema_model_tokens_prompt_and_base_url(sdk, monkeypatch):
     assert body["max_output_tokens"] == 8000
     assert body["reasoning"] == {"effort": "none"}
     assert "timeout" not in body
-    assert request.extensions["timeout"] == DEFAULT_TIMEOUT.as_dict()
+    assert request.extensions["timeout"] == Timeout(12, connect=5).as_dict()
     assert "Use Save; concise UI tone" in body["input"]
     assert "Preserve placeholders exactly" in body["input"]
     assert "{{name}}" in body["input"]
@@ -152,7 +151,10 @@ def test_request_schema_model_tokens_prompt_and_base_url(sdk, monkeypatch):
         assert set(obj["required"]) == set(obj["properties"])
     assert schema["required"] == ["items"]
     factory.assert_called_once_with(
-        api_key=SECRET, max_retries=2, base_url="https://gateway.example/api/v1"
+        api_key=SECRET,
+        max_retries=2,
+        timeout=Timeout(12, connect=5),
+        base_url="https://gateway.example/api/v1",
     )
 
 
@@ -168,7 +170,12 @@ def test_default_url_and_reusable_client(sdk):
     ai.translate_batch("vi", [ITEM])
     ai.translate_batch("vi", [ITEM])
     assert len(requests) == 2
-    factory.assert_called_once_with(api_key=SECRET, max_retries=2, data_residency="global")
+    factory.assert_called_once_with(
+        api_key=SECRET,
+        max_retries=2,
+        timeout=Timeout(settings.openai_timeout_seconds, connect=5),
+        data_residency="global",
+    )
     assert str(requests[0].url) == "https://api.openai.com/v1/responses"
 
 
@@ -395,6 +402,30 @@ def test_concurrent_operations_share_client_and_shutdown_waits(sdk):
     assert ai._client is None
     ai.close_ai_client()
     close_spy.assert_called_once()
+
+
+def test_ai_shutdown_deadline_leaves_active_client_open(sdk, monkeypatch):
+    handler, _, _, clients = sdk
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(settings, "ai_shutdown_timeout_seconds", 0)
+
+    def handle(request):
+        entered.set()
+        assert release.wait(5)
+        return httpx2.Response(200, json=complete_response(request))
+
+    handler.side_effect = handle
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        work = pool.submit(ai.translate_batch, "vi", [ITEM])
+        try:
+            assert entered.wait(5)
+            pool.submit(ai.close_ai_client).result(timeout=1)
+            assert not clients[0].is_closed()
+        finally:
+            release.set()
+        assert work.result(timeout=5)
+    ai.close_ai_client()
+    assert clients[0].is_closed()
 
 
 @pytest.mark.parametrize(

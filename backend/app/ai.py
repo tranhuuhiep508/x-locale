@@ -19,6 +19,7 @@ from openai import (
     OpenAI,
     PermissionDeniedError,
     RateLimitError,
+    Timeout,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -92,7 +93,13 @@ def _translation_client() -> Iterator[OpenAI]:
                 else {"data_residency": "global"}
             )
             try:
-                _client = OpenAI(api_key=settings.openai_api_key.strip(), max_retries=2, **options)
+                request_timeout = settings.openai_timeout_seconds
+                _client = OpenAI(
+                    api_key=settings.openai_api_key.strip(),
+                    max_retries=2,
+                    timeout=Timeout(request_timeout, connect=min(5, request_timeout)),
+                    **options,
+                )
             except Exception:
                 raise AIConfigurationError(
                     "AI translation client configuration is invalid."
@@ -108,13 +115,19 @@ def _translation_client() -> Iterator[OpenAI]:
 
 
 def close_ai_client() -> None:
-    """Drain translation operations before closing their shared connection pool."""
+    """Close the shared pool if active operations finish within the shutdown grace period."""
     global _client
     with _client_condition:
-        _client_condition.wait_for(lambda: _active_operations == 0)
-        if _client is not None:
-            _client.close()
-            _client = None
+        if not _client_condition.wait_for(
+            lambda: _active_operations == 0, timeout=settings.ai_shutdown_timeout_seconds
+        ):
+            logger.warning(
+                "AI client shutdown timed out with %s active operations", _active_operations
+            )
+            return
+        client, _client = _client, None
+    if client is not None:
+        client.close()
 
 
 @dataclass(frozen=True)

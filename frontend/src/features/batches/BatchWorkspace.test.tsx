@@ -1,6 +1,7 @@
 import { useBlocker, useNavigate } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Profiler } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { BatchWorkspace } from './BatchWorkspace'
@@ -102,12 +103,19 @@ const proposal = (i = 0): TranslateProposalItem => ({
 const navigate = vi.fn()
 let batch: CliPushBatch
 let qc: QueryClient
-function show() {
+function show(onRender?: () => void) {
   qc.setQueryData(projectQuery('demo').queryKey, project)
+  const workspace = <BatchWorkspace projectRef="demo" batchId="push" />
   return render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
-        <BatchWorkspace projectRef="demo" batchId="push" />
+        {onRender ? (
+          <Profiler id="batch-workspace" onRender={onRender}>
+            {workspace}
+          </Profiler>
+        ) : (
+          workspace
+        )}
       </TooltipProvider>
     </QueryClientProvider>
   )
@@ -1003,9 +1011,16 @@ it('removes only fully reverted off-page rows from the changed count', async () 
     page_size: 53,
   })
 
-  show()
-  await screen.findByText(/3 changed strings/)
-  fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+  let clicked = false
+  // Click on the first render of the loaded batch, before passive effects run.
+  show(() => {
+    if (clicked) return
+    const translate = screen.queryByRole<HTMLButtonElement>('button', { name: 'Translate all' })
+    if (!translate || translate.disabled) return
+    expect(screen.getByText(/3 changed strings/)).toBeDefined()
+    clicked = true
+    translate.click()
+  })
   await screen.findByText(/translations still need review/)
   expect(screen.getByText(/2 changed strings/)).toBeDefined()
 })
