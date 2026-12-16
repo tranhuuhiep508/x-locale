@@ -3,9 +3,10 @@
 from enum import StrEnum
 
 from fastapi import HTTPException
-from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, false, func, or_, select, true
 
 from app.models import StringEntry, Translation, TranslationStatus
+from app.translation_text import WHITESPACE, has_translation_value
 
 
 class StringState(StrEnum):
@@ -47,19 +48,12 @@ def lifecycle_state(
     return next((state for matches, state in rules if matches), StringState.published)
 
 
-# Use the same characters in Python and Postgres regardless of database collation.
-_WHITESPACE = (
-    " \t\n\r\v\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
-    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-)
-
-
 def translation_for_diff(value: str | None) -> str:
-    return value if value and value.strip(_WHITESPACE) else ""
+    return value if has_translation_value(value) else ""
 
 
 def _translation_for_diff_sql(column):
-    return case((func.btrim(column, _WHITESPACE) != "", column), else_="")
+    return case((func.btrim(column, WHITESPACE) != "", column), else_="")
 
 
 def snapshot_diff_clause():
@@ -88,3 +82,44 @@ def lifecycle_expression():
         ),
         else_=StringState.published,
     )
+
+
+def lifecycle_filter(states: set[StringState]):
+    """Build an index-friendly SQL predicate matching lifecycle_expression().in_(states)."""
+    selected = set(states)
+    if not selected:
+        return false()
+    if len(selected) == len(StringState):
+        return true()
+
+    live = StringEntry.deleted_at.is_(None)
+    pending = StringEntry.pending_delete.is_(True)
+    not_pending = StringEntry.pending_delete.is_(False)
+    is_draft = StringEntry.status == TranslationStatus.draft
+    is_public = StringEntry.status != TranslationStatus.draft
+
+    live_branches = []
+    if StringState.deleting in selected:
+        live_branches.append(pending)
+    if StringState.draft in selected:
+        live_branches.append(and_(not_pending, is_draft))
+
+    wants_changed = StringState.changed in selected
+    wants_published = StringState.published in selected
+    if wants_changed and wants_published:
+        live_branches.append(and_(not_pending, is_public))
+    elif wants_changed:
+        live_branches.append(and_(not_pending, is_public, snapshot_diff_clause()))
+    elif wants_published:
+        live_branches.append(and_(not_pending, is_public, ~snapshot_diff_clause()))
+
+    include_deleted = StringState.deleted in selected
+    if not live_branches:
+        return StringEntry.deleted_at.is_not(None)
+    if len(selected) == len(StringState) - 1 and not include_deleted:
+        return live
+
+    live_clause = and_(live, or_(*live_branches))
+    if include_deleted:
+        return or_(StringEntry.deleted_at.is_not(None), live_clause)
+    return live_clause

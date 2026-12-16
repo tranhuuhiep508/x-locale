@@ -24,13 +24,14 @@ from app.schemas import (
 from app.services import strings
 from app.services.translate import check_source_baseline
 from app.services.write_transactions import run_write
+from app.string_lifecycle import has_translation_value
 
 STALE_TRANSLATION_REVIEW = "stale_translation_review"
 STALE_TRANSLATION_VALUE = "stale_translation_value"
 
 
 def _filled(item: TranslateReviewItem) -> dict[str, str]:
-    return {locale: value for locale, value in item.translations.items() if value.strip()}
+    return {locale: value for locale, value in item.translations.items() if has_translation_value(value)}
 
 
 def _load(
@@ -66,7 +67,7 @@ def _check(items: list[TranslateReviewItem], by_id: dict[UUID, StringEntry]) -> 
         saved = {t.locale: t.value or "" for t in entry.translations}
         for locale, value in _filled(item).items():
             current = saved.get(locale, "")
-            if current.strip() and current != value:
+            if has_translation_value(current) and current != value:
                 values.append(
                     {
                         "string_id": str(entry.id),

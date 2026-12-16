@@ -48,8 +48,9 @@ from app.schemas import (
 from app.services.catalog import owned_module, require_module_in_project
 from app.services.key_policy import key_owner
 from app.string_lifecycle import (
+    WHITESPACE,
     StringState,
-    lifecycle_expression,
+    lifecycle_filter,
     lifecycle_state,
     parse_states,
     snapshot_diff_clause,
@@ -643,7 +644,7 @@ def _batch_member_ids(db: Session, project_id: uuid.UUID, batch_id: uuid.UUID):
 
 def _translation_has_value():
     """Keep missing, complete, and confidence filters on the same definition."""
-    return func.trim(Translation.value) != ""
+    return func.btrim(Translation.value, WHITESPACE) != ""
 
 
 def _translated_string_ids(db: Session, locale: str):
@@ -777,7 +778,7 @@ def string_query(
         state, status, pending_delete, never_published, has_unpublished_changes, deleted
     )
     if states is not None:
-        query = query.filter(lifecycle_expression().in_(states))
+        query = query.filter(lifecycle_filter(states))
     elif deleted is True:
         query = query.filter(StringEntry.deleted_at.isnot(None))
     elif deleted is False or batch_id is None:

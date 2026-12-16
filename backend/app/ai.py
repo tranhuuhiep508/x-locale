@@ -23,6 +23,7 @@ from openai import (
 from pydantic import BaseModel, ConfigDict
 
 from app.config import settings
+from app.translation_text import has_translation_value
 
 logger = logging.getLogger(__name__)
 
@@ -148,10 +149,10 @@ def clamp_confidence(value: object) -> int | None:
 def as_translated_cell(value: object) -> TranslatedCell | None:
     """Normalize a batch result cell. Strings from tests have no score."""
     if isinstance(value, TranslatedCell):
-        if not value.text.strip():
+        if not has_translation_value(value.text):
             return None
         return TranslatedCell(text=value.text, confidence=clamp_confidence(value.confidence))
-    if isinstance(value, str) and value.strip():
+    if isinstance(value, str) and has_translation_value(value):
         return TranslatedCell(text=value, confidence=None)
     return None
 
@@ -279,7 +280,7 @@ def _parse_response(response) -> dict[str, dict[str, TranslatedCell]]:
             if locale in seen_locales:
                 raise AITranslationError("AI translation returned duplicate locales.")
             seen_locales.add(locale)
-            if cell.text.strip():
+            if has_translation_value(cell.text):
                 dest[locale] = TranslatedCell(cell.text, clamp_confidence(cell.confidence))
         result[item_id] = dest
     return result
@@ -324,7 +325,7 @@ def _merge_results(
     for item_id, locales in extra.items():
         dest = into.setdefault(item_id, {})
         for locale, cell in locales.items():
-            if cell.text.strip():
+            if has_translation_value(cell.text):
                 dest[locale] = cell
 
 
@@ -337,7 +338,7 @@ def _missing_items(
         needed = tuple(
             locale
             for locale in item.locales
-            if not (filled.get(locale) and filled[locale].text.strip())
+            if not (filled.get(locale) and has_translation_value(filled[locale].text))
         )
         if needed:
             missing.append(

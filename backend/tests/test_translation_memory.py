@@ -120,7 +120,7 @@ def test_whitespace_only_targets_are_excluded_before_ranking(client):
         published(client, pid, f"valid{index}", source="Save changes!", translation=translation)
     all_whitespace = "".join(chr(code) for code in range(sys.maxunicode + 1) if chr(code).isspace())
     for index, translation in enumerate(
-        ["", " ", "\t", "\n", "\r\n", "\v\f", "\xa0", all_whitespace]
+        ["", " ", "\t", "\n", "\r\n", "\v\f", "\xa0", "\ufeff", all_whitespace]
     ):
         published(client, pid, f"blank{index}", translation=translation)
     matches = memory(client, pid)
