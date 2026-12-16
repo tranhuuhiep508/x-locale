@@ -47,7 +47,15 @@ export const stringsSearchSchema = z.object({
   page_size: z.coerce.number().int().min(1).max(100).optional(),
   sort: z.preprocess(parseCatalogSortField, z.enum(CATALOG_SORT_FIELDS).optional()),
   order: z.preprocess(parseCatalogSortOrder, z.enum(['asc', 'desc']).optional()),
-}).transform(({ status, deleted, pending_delete, never_published, has_unpublished_changes, ...search }) => {
+}).refine((s) => {
+  // Canonical links and saved-string links ignore stale legacy criteria.
+  if (s.state !== undefined || s.saved_string) return true
+  if (s.never_published && (s.status === 'public' || s.pending_delete || s.has_unpublished_changes)) return false
+  if (s.deleted && (s.pending_delete || s.has_unpublished_changes)) return false
+  return !(s.pending_delete && s.has_unpublished_changes === false)
+}, 'Conflicting status filters').transform(({
+  status, deleted, pending_delete, never_published, has_unpublished_changes, ...search
+}) => {
   if (search.state === undefined) {
     if (deleted) search.state = 'deleted'
     else if (pending_delete) search.state = 'deleting'

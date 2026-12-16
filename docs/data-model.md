@@ -129,6 +129,8 @@ Legacy API filters remain supported during deprecation with their existing meani
 
 The UI converts old bookmarks to the new filter. `status=public` selects Published, Changed and Deleting. `status=draft` and `never_published=true` both select Draft, which includes unpublished strings. `pending_delete=true` selects Deleting, `deleted=true` selects Deleted and `has_unpublished_changes=true` opens Needs publish. Combining `status=public` with `has_unpublished_changes=true` limits review to Changed and Deleting. A batch bookmark with `deleted=false` excludes tombstones. The UI groups all drafts together even when a historical snapshot exists.
 
+When legacy flags contradict each other, such as `pending_delete=true&has_unpublished_changes=false`, the catalog offers to clear the filters before showing any rows. A canonical `state` or a saved-string link takes precedence over stale legacy flags.
+
 ## Version control
 
 `activities` is append-only. Every string content write is captured in `before_flush` with CRUD `action` (`create` | `update` | `delete`) for revert, plus a stored `event_type` and human `summary` classified from the `before`/`after` diff (and restore intent). `ACTIVITY_RETENTION_DAYS` (default 90; 0 = keep forever) deletes activity rows older than that many days via `uv run python -m app.cli prune-activities`. Pruning is not run on API startup. Pruning removes feed, History, and Undo for those old events; it does not delete strings.

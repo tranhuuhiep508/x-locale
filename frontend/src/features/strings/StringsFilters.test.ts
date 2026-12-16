@@ -90,6 +90,17 @@ describe('advanced string filter updates', () => {
     expect(stringsSearchSchema.parse({ batch_id })).toEqual({ batch_id })
   })
 
+  it.each([
+    { status: 'public', never_published: true },
+    { pending_delete: true, has_unpublished_changes: false },
+    { pending_delete: true, never_published: true },
+    { deleted: true, pending_delete: true },
+    { deleted: true, has_unpublished_changes: true },
+    { never_published: true, has_unpublished_changes: true },
+  ])('rejects contradictory legacy filters without broadening the review: %j', (input) => {
+    expect(stringsSearchSchema.safeParse(input).success).toBe(false)
+  })
+
   it.each(['', 'unknown', 'draft,,deleted', 'changed,public', 'draft,'])(
     'rejects malformed status filters without broadening the scope: %s',
     (state) => expect(stringsSearchSchema.safeParse({ state }).success).toBe(false),

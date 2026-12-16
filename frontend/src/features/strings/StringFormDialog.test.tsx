@@ -526,6 +526,50 @@ describe('StringFormDialog stale saves', () => {
     toast.error.mockReset()
   })
 
+  it.each(['Use latest values', 'Keep my changes'])('refreshes the saved lifecycle after %s', async (choice) => {
+    const entry: StringEntry = {
+      ...draftEntry(), status: 'public', state: 'published',
+      published_key: 'note', published_source_text: 'Ghi chú',
+    }
+    const current: StringEntry = {
+      ...entry, source_text: 'Alice source', description: 'Alice context',
+      state: 'changed', has_unpublished_changes: true,
+    }
+    vi.mocked(savedUpdates).mockRejectedValueOnce(staleSave(current, ['source_text']))
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('Source text'), { target: { value: 'Bob source' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    fireEvent.click(await screen.findByRole('button', { name: choice }))
+    expect(screen.getByText('Changed')).toBeTruthy()
+    expect(screen.getByText('Production still has the last published snapshot until you publish.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeTruthy()
+    if (choice === 'Keep my changes') {
+      fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+      await waitFor(() => expect(savedUpdates).toHaveBeenLastCalledWith('proj-1', 'str-1', {
+        source_text: 'Bob source', expected: { source_text: 'Alice source' },
+      }))
+    }
+  })
+
+  it('compares against the new public snapshot after accepting a concurrent publication', async () => {
+    const entry: StringEntry = {
+      ...draftEntry(), status: 'public', state: 'changed', has_unpublished_changes: true,
+      published_key: 'note', published_source_text: 'Previous source',
+    }
+    const current: StringEntry = {
+      ...entry, state: 'published', has_unpublished_changes: false,
+      source_text: 'New source', published_source_text: 'New source',
+    }
+    vi.mocked(savedUpdates).mockRejectedValueOnce(staleSave(current, ['source_text']))
+    renderDialog({ entry })
+    fireEvent.change(screen.getByLabelText('Source text'), { target: { value: 'Local edit' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use latest values' }))
+    expect(screen.getByText('Published')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'View published value' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+  })
+
   it.each(['Use latest values', 'Keep my changes'])('updates only conflicting memory markers after %s', async (choice) => {
     const entry = sharedEntry()
     const current = { ...entry, translations: [{ ...entry.translations[0], value: '' }, entry.translations[1]] }

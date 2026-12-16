@@ -12,7 +12,6 @@ import type {
   StringEntry,
   StringUpdate,
   Tag,
-  TranslationStatus,
   TranslationMemoryMatch,
 } from '@/lib/api/types'
 import { Button } from '@/components/ui/button'
@@ -72,6 +71,28 @@ function isFocusOutsideEvent(event: { detail?: { originalEvent?: Event } }) {
 
 type FormErrors = Partial<Record<'key' | 'source_text', string>>
 type SaveConflict = { fields: string[]; current: StringEntry }
+
+// Publication is read-only in the form. Refresh it without changing the original
+// working values that protect unrelated fields from concurrent overwrites.
+function withLatestPublication(baseline: StringEntry, fresh: StringEntry): StringEntry {
+  const published = new Map(fresh.translations.map((t) => [t.locale, t.published_value]))
+  return {
+    ...baseline,
+    state: fresh.state,
+    status: fresh.status,
+    pending_delete: fresh.pending_delete,
+    deleted_at: fresh.deleted_at,
+    has_unpublished_changes: fresh.has_unpublished_changes,
+    published_at: fresh.published_at,
+    published_key: fresh.published_key,
+    published_source_text: fresh.published_source_text,
+    published_module_id: fresh.published_module_id,
+    published_module_slug: fresh.published_module_slug,
+    translations: baseline.translations.map((t) => ({
+      ...t, published_value: published.get(t.locale) ?? null,
+    })),
+  }
+}
 
 function editorValues(entry: StringEntry) {
   return {
@@ -153,7 +174,6 @@ function applyEntryToForm(
     setDescription: (value: string) => void
     setModuleId: (value: string) => void
     setTagIds: (value: string[]) => void
-    setStatus: (value: TranslationStatus) => void
     setTranslations: (value: Record<string, string>) => void
     setScores: (value: Record<string, number>) => void
   },
@@ -163,7 +183,6 @@ function applyEntryToForm(
   setters.setDescription(entry.description ?? '')
   setters.setModuleId(entry.module_id ?? '')
   setters.setTagIds(entry.tags.map((tag) => tag.id))
-  setters.setStatus(entry.status)
   setters.setTranslations(translationsFromEntry(entry, targetLocales))
   setters.setScores(scoresFromEntry(entry, targetLocales))
 }
@@ -201,7 +220,6 @@ export default function StringFormDialog({
   const [description, setDescription] = useState(entry?.description ?? '')
   const [moduleId, setModuleId] = useState(entry?.module_id ?? '')
   const [tagIds, setTagIds] = useState(() => entry?.tags.map((tag) => tag.id) ?? [])
-  const [status, setStatus] = useState<TranslationStatus>(() => entry?.status ?? 'draft')
   const [translations, setTranslations] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {}
     for (const locale of targetLocales) {
@@ -372,7 +390,7 @@ export default function StringFormDialog({
     // Only rebase reviewed fields. Rebasing the whole form would make untouched,
     // stale inputs look like new edits on the next Save.
     const fresh = conflict.current
-    const next = { ...baseline }
+    const next = withLatestPublication(baseline, fresh)
     for (const field of conflict.fields) {
       if (field.startsWith('translations.') || field.startsWith('translation_scores.')) {
         const locale = field.split('.')[1]
@@ -417,11 +435,6 @@ export default function StringFormDialog({
             next.tags = fresh.tags
             if (useLatest) setTagIds(fresh.tags.map((tag) => tag.id))
             break
-          case 'status':
-            next.state = fresh.state
-            next.status = fresh.status
-            if (useLatest) setStatus(fresh.status)
-            break
         }
       }
     }
@@ -431,7 +444,7 @@ export default function StringFormDialog({
   }
 
   function conflictText(saved: boolean, field: string) {
-    const values = saved ? editorValues(conflict!.current) : { ...payload(), status }
+    const values = saved ? editorValues(conflict!.current) : { ...payload(), status: baseline?.status }
     const [name, locale] = field.split('.')
     const value = locale
       ? (values[name as 'translations' | 'translation_scores'] ?? {})[locale]
@@ -516,9 +529,7 @@ export default function StringFormDialog({
     },
     onSuccess: (fresh) => {
       if (!fresh) return
-      // Keep form inputs and their expected-value baselines; only lifecycle state changed.
-      setBaseline((previous) => previous ? { ...previous, status: fresh.status, state: fresh.state, pending_delete: fresh.pending_delete } : fresh)
-      setStatus(fresh.status)
+      setBaseline((previous) => previous ? withLatestPublication(previous, fresh) : fresh)
       setConfirmUnpublish(false)
       setReview(null)
       refreshQueries()
@@ -578,7 +589,6 @@ export default function StringFormDialog({
         setDescription,
         setModuleId,
         setTagIds,
-        setStatus,
         setTranslations,
         setScores,
       })
@@ -764,7 +774,6 @@ export default function StringFormDialog({
                   setDescription,
                   setModuleId,
                   setTagIds,
-                  setStatus,
                   setTranslations,
                   setScores,
                 })

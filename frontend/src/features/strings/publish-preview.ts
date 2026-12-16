@@ -167,7 +167,7 @@ export function classifyPublishRow(entry: StringEntry): PublishPreviewRow {
     const isPublic = entry.status === 'public'
     return {
       id: entry.id,
-      key: isPublic ? entry.published_key ?? entry.key : entry.key,
+      key: isPublic ? entry.published_key || entry.key : entry.key,
       moduleSlug: isPublic ? entry.published_module_slug : entry.module_slug,
       kind: 'removal',
       summary: isPublic ? 'will remove from public on publish' : 'will delete this draft on publish',

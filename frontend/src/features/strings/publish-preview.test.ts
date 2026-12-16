@@ -218,6 +218,13 @@ describe('classifyPublishRow', () => {
     expect(row).toMatchObject({ kind: 'removal', key: 'save', moduleSlug: slug })
   })
 
+  it('uses the public export fallback for an empty published key', () => {
+    const row = classifyPublishRow(entry({
+      state: 'deleting', pending_delete: true, key: 'replacement', published_key: '',
+    }))
+    expect(row.key).toBe('replacement')
+  })
+
   it('describes a queued draft without claiming it is still public', () => {
     const row = classifyPublishRow(entry({
       state: 'deleting',
