@@ -64,6 +64,15 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
       upstream.write(head);
       client.pipe(upstream).pipe(client);
     });
+    // Either peer can finish first during TLS shutdown. Stop forwarding to
+    // a closed socket while still surfacing unexpected tunnel failures.
+    for (const [socket, peer] of [[client, upstream], [upstream, client]]) {
+      socket.on('end', () => peer.unpipe(socket));
+      socket.on('error', (error) => {
+        if (!['EPIPE', 'ECONNRESET'].includes(error.code)) throw error;
+        peer.destroy();
+      });
+    }
     client.on('close', () => upstream.destroy());
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
