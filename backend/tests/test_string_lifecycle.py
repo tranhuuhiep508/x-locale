@@ -102,6 +102,39 @@ def test_unpublish_cancels_removal_and_draft_delete_is_immediate(client):
     assert keys(client, url, state="deleted") == {"first": "deleted", "second": "deleted"}
 
 
+@pytest.mark.parametrize(
+    ("action", "expected_event"),
+    [
+        ("patch", "string.unpublished"),
+        ("unpublish", "string.unpublished"),
+        ("discard_delete", "string.restored"),
+    ],
+)
+def test_activity_when_cancelling_a_queued_removal(client, action, expected_event):
+    url = f"/api/projects/{make_project(client)['id']}/strings"
+    sid = create(client, url, "queued", public=True)
+    assert client.patch(f"{url}/{sid}", json={"source_text": "edited"}).status_code == 200
+    assert client.delete(f"{url}/{sid}").status_code == 204
+    if action == "patch":
+        response = client.patch(f"{url}/{sid}", json={"status": "draft"})
+    else:
+        response = client.post(f"{url}/batch", json={"action": action, "string_ids": [sid]})
+    assert response.status_code == 200, response.text
+    history = client.get(f"{url}/{sid}/activities").json()["items"]
+    assert history[0]["event_type"] == expected_event
+    if expected_event == "string.unpublished":
+        restore = client.post(f"{url}/{sid}/activities/{history[0]['id']}/restore")
+        assert restore.status_code == 400
+        # Restore last edit must skip both lifecycle events and find the source edit.
+        last_edit = client.post(
+            f"{url}/batch", json={"action": "restore_last_history", "string_ids": [sid]}
+        )
+        assert last_edit.json()["affected"] == 1
+        restored = client.get(f"{url}/{sid}").json()
+        assert restored["source_text"] == "queued"
+        assert restored["state"] == "draft"
+
+
 def test_existing_queued_draft_keeps_removal_until_resolved(client, session_factory):
     pid = make_project(client)["id"]
     url = f"/api/projects/{pid}/strings"

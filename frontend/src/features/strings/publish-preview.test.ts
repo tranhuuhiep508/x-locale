@@ -207,6 +207,30 @@ describe('classifyPublishRow', () => {
     expect(row.fields).toEqual([])
   })
 
+  it.each(['common', null])('identifies the public removal after a rename and move from %s', (slug) => {
+    const row = classifyPublishRow(entry({
+      state: 'deleting',
+      pending_delete: true,
+      key: 'save.now',
+      module_slug: 'home',
+      published_module_slug: slug,
+    }))
+    expect(row).toMatchObject({ kind: 'removal', key: 'save', moduleSlug: slug })
+  })
+
+  it('describes a queued draft without claiming it is still public', () => {
+    const row = classifyPublishRow(entry({
+      state: 'deleting',
+      status: 'draft',
+      pending_delete: true,
+      key: 'save.now',
+      module_slug: 'home',
+    }))
+    expect(row).toMatchObject({
+      kind: 'removal', key: 'save.now', moduleSlug: 'home', summary: 'will delete this draft on publish',
+    })
+  })
+
   it('shows never-published drafts as new with working values only', () => {
     const row = classifyPublishRow(
       draft({

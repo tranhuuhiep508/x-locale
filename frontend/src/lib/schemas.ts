@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { NEEDS_PUBLISH_STATE, STRING_STATES } from '@/features/strings/lifecycle'
+import { isPublishableState, STRING_STATES } from '@/features/strings/lifecycle'
 import { normalizeTimeSearch } from '@/lib/time-range'
 import {
   CATALOG_SORT_FIELDS,
@@ -52,8 +52,22 @@ export const stringsSearchSchema = z.object({
     if (deleted) search.state = 'deleted'
     else if (pending_delete) search.state = 'deleting'
     else if (never_published || status === 'draft') search.state = 'draft'
-    else if (has_unpublished_changes) search.state = NEEDS_PUBLISH_STATE
-    else if (status === 'public') search.state = 'published,changed,deleting'
+    else if (
+      status === 'public' ||
+      has_unpublished_changes !== undefined ||
+      pending_delete === false ||
+      (search.batch_id && deleted === false)
+    ) {
+      // Intersect old constraints so a public-only review never picks up drafts.
+      search.state = STRING_STATES.filter((state) => {
+        if (state === 'deleted') {
+          return Boolean(search.batch_id) && deleted !== false && !status && !has_unpublished_changes
+        }
+        if (state === 'draft') return status !== 'public'
+        if (state === 'deleting' && pending_delete === false) return false
+        return has_unpublished_changes === undefined || isPublishableState(state) === has_unpublished_changes
+      }).join(',')
+    }
   }
   return normalizeTimeSearch(search)
 })

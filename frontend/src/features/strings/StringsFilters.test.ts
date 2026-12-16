@@ -63,6 +63,11 @@ describe('advanced string filter updates', () => {
   it.each([
     [{ status: 'draft' }, 'draft'],
     [{ status: 'public' }, 'published,changed,deleting'],
+    [{ status: 'public', has_unpublished_changes: true }, 'changed,deleting'],
+    [{ status: 'public', has_unpublished_changes: false }, 'published'],
+    [{ status: 'public', pending_delete: false }, 'published,changed'],
+    [{ has_unpublished_changes: true, pending_delete: false }, 'draft,changed'],
+    [{ pending_delete: 'false' }, 'draft,published,changed'],
     [{ never_published: 'true' }, 'draft'],
     [{ pending_delete: true }, 'deleting'],
     [{ has_unpublished_changes: 'true' }, 'draft,changed,deleting'],
@@ -72,6 +77,17 @@ describe('advanced string filter updates', () => {
     [{ state: 'deleted,draft,published,deleting,changed' }, 'draft,published,changed,deleting,deleted'],
   ] as const)('normalizes %j into a single state parameter', (input, state) => {
     expect(stringsSearchSchema.parse(input)).toEqual({ state })
+  })
+
+  it('keeps legacy batch bookmarks restricted to live rows when deleted is false', () => {
+    const batch_id = 'b1ff6163-59fc-4be1-9927-0df5bd96611b'
+    expect(stringsSearchSchema.parse({ batch_id, deleted: 'false' })).toEqual({
+      batch_id, state: 'draft,published,changed,deleting',
+    })
+    expect(stringsSearchSchema.parse({ batch_id, pending_delete: false })).toEqual({
+      batch_id, state: 'draft,published,changed,deleted',
+    })
+    expect(stringsSearchSchema.parse({ batch_id })).toEqual({ batch_id })
   })
 
   it.each(['', 'unknown', 'draft,,deleted', 'changed,public', 'draft,'])(

@@ -127,7 +127,7 @@ Compare keys, module IDs, source text, and translation values. For translations,
 
 Legacy API filters remain supported during deprecation with their existing meanings. Mixing `state` with `status`, `deleted`, `pending_delete`, `never_published`, or `has_unpublished_changes` returns HTTP 400, including explicit false flags. Empty or unknown state names also return HTTP 400. A legacy `has_unpublished_changes=true` API request selects snapshot edits and pending removals. Use the new queue filter to include every draft.
 
-The UI converts old bookmarks to the new filter. `status=public` selects Published, Changed and Deleting. `status=draft` and `never_published=true` both select Draft, which includes unpublished strings. `pending_delete=true` selects Deleting, `deleted=true` selects Deleted and `has_unpublished_changes=true` opens Needs publish.
+The UI converts old bookmarks to the new filter. `status=public` selects Published, Changed and Deleting. `status=draft` and `never_published=true` both select Draft, which includes unpublished strings. `pending_delete=true` selects Deleting, `deleted=true` selects Deleted and `has_unpublished_changes=true` opens Needs publish. Combining `status=public` with `has_unpublished_changes=true` limits review to Changed and Deleting. A batch bookmark with `deleted=false` excludes tombstones. The UI groups all drafts together even when a historical snapshot exists.
 
 ## Version control
 

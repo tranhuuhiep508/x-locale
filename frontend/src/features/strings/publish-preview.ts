@@ -163,12 +163,14 @@ export function classifyPublishRow(entry: StringEntry): PublishPreviewRow {
     }
   }
   if (entry.state === 'deleting') {
+    // A rename or move in the working copy hasn't changed the key in public export.
+    const isPublic = entry.status === 'public'
     return {
       id: entry.id,
-      key: entry.key,
-      moduleSlug: entry.module_slug,
+      key: isPublic ? entry.published_key ?? entry.key : entry.key,
+      moduleSlug: isPublic ? entry.published_module_slug : entry.module_slug,
       kind: 'removal',
-      summary: 'will remove from public on publish',
+      summary: isPublic ? 'will remove from public on publish' : 'will delete this draft on publish',
       fields: [],
     }
   }

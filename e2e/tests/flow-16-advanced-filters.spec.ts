@@ -402,6 +402,7 @@ test('legacy bookmarks issue one canonical state filter and retain it when sorti
     ['status=draft', 'draft', drafts],
     ['has_unpublished_changes=true', 'draft,changed,deleting', needsPublish],
     ['status=public', 'published,changed,deleting', ['assigned', 'revised', 'retiring']],
+    ['status=public&has_unpublished_changes=true', 'changed,deleting', ['revised', 'retiring']],
   ]
   for (const [legacy, state, keys] of cases) {
     const gridRequest = page.waitForRequest((request) => {
@@ -412,12 +413,13 @@ test('legacy bookmarks issue one canonical state filter and retain it when sorti
     await page.goto(`${stringsUrl}&${legacy}`)
     const params = new URL((await gridRequest).url()).searchParams
     expect(params.getAll('state')).toEqual([state])
-    expect(params.has(legacy.split('=')[0])).toBe(false)
+    const legacyNames = [...new URLSearchParams(legacy).keys()]
+    for (const name of legacyNames) expect(params.has(name)).toBe(false)
     await expectGridKeys(page, keys)
     await page.getByRole('button', { name: 'Key', exact: true }).click()
     await expectParam(page, 'order', 'desc')
     await expectParam(page, 'state', state)
-    await expectParam(page, legacy.split('=')[0], null)
+    for (const name of legacyNames) await expectParam(page, name, null)
     await setStatusFilter(page, 'All')
     await expectParam(page, 'state', null)
     await expectGridKeys(page, allVisible)
