@@ -11,6 +11,9 @@ export interface Overrides {
 export interface PushOptions {
   full?: boolean;
   dryRun?: boolean;
+  force?: boolean;
+  targetsOnly?: boolean;
+  all?: boolean;
 }
 
 export interface Config {
@@ -50,7 +53,12 @@ export interface Manifest {
 
 export type CatalogExport =
   | { layout: 'flat'; maps: LocaleMaps }
-  | { layout: 'modular'; modules: Record<string, LocaleMaps>; unassigned: LocaleMaps; manifest: Manifest };
+  | {
+      layout: 'modular';
+      modules: Record<string, LocaleMaps>;
+      unassigned: LocaleMaps;
+      manifest: Manifest;
+    };
 
 export interface Snapshot {
   data: CatalogExport;

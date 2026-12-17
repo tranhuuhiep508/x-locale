@@ -1,7 +1,7 @@
 # loc for Node.js
 
 This TypeScript CLI uses Commander.js and runs on Node.js 18+ on macOS and Linux.
-It uses the same `loc` commands, project files and server API as the
+It shares the project configuration, push index and server API with the
 [Python CLI](../cli/README.md).
 Python, uv, admin access and a build toolchain are unnecessary to run it.
 
@@ -38,38 +38,110 @@ command -v loc
 
 ## Use in a project
 
-Start in the project root. If `.x-locale/config.yaml` already exists, skip
-`init`. Both CLIs share the config, locale JSON files, version 2 push index and
-workspace lock. The lock uses the system's `/usr/bin/flock` on Linux or
-`/usr/bin/perl` on macOS. A missing lock helper stops writes safely.
+Run commands from your project root. If you already have a
+`.x-locale/config.yaml`, you can skip initialization.
 
 ```sh
-loc init                      # New project only. Enter the API URL and API key.
-loc status                    # Read-only. Exit 1 indicates a mismatch or error.
-loc push --dry-run            # Preview the base-language upload.
-loc push                      # Upload changed source strings.
-loc pull --stage public --locales en,ja
-loc sync                      # Push, then pull using project defaults.
+loc --version                  # Check the Node CLI and runtime versions
+loc init                       # Discover the project and choose a pull stage
+loc doctor                     # Check access, configuration and local files
+loc config                     # Inspect effective settings with the key redacted
+loc status                     # Compare source strings at the configured stage
+loc status --all               # Include every configured locale
+loc diff --locales ja          # Inspect translation text, including previous values
+loc push --dry-run             # Preview the source upload
+loc pull --dry-run             # Preview file writes, removals and local edits at risk
+loc sync --dry-run             # Preview the upload and projected download together
+loc sync                       # Upload drafts, then fetch and verify the actual export
 ```
 
-Save local edits before pulling or syncing. Pull replaces in-scope files and
-removes stale ones. A push never deletes remote keys or publishes drafts.
-On both macOS and Linux, pull stops if a selected locale differs from another
-project locale only by case (for example, `en` and `EN`). Use a single spelling
-in the project settings and config to avoid overwriting a file on macOS.
-A partial pull also stops if a locale or manifest would overwrite an unselected
-project locale through a symlink. Give each locale its own file before retrying.
-Locale filters accept codes such as `en` and `pt-BR`, including retired codes
-whose stale files should be removed.
+### Understand differences
 
-Use `loc <command> --help` for flags. See the shared [config](../cli/README.md#config--x-localeconfigyaml)
-and [command reference](../cli/README.md#commands) for flat and modular layouts,
-`--full`, draft/public behavior, and mismatch categories. Commander prints
-plain-text reports. A usage error exits with code 2.
+`status` and `diff` compare the base language by default. Choose specific locales
+with `--locales en,ja` or use `--all` for the configured selection (all project
+languages when unconfigured). Use `--stage draft` to inspect changes against
+the working copy. A public comparison only describes the published snapshot.
+
+- **Ready to push** means the local source changed. A push only uploads base
+  strings. It never publishes, deletes remote keys or uploads `_unassigned`.
+- **Ready to pull** includes remote edits when local source still matches the
+  last successful upload or draft download. An ordinary incremental push skips
+  these keys. A missing local key can be restored with a pull.
+- **Conflicts** mean both sides changed differently. Inspect `loc diff`, then
+  resolve the text locally or choose a direction explicitly. `loc push --force`
+  sends local changes. `loc pull --force` replaces the selected files. Restrict
+  the download with `--locales` when you only want one language.
+- **Unverified differences** occur when the CLI cannot establish a common
+  baseline. Review the values before accepting an overwrite. Local edits to
+  target translations cannot be uploaded by this CLI.
+- **Pending removals and tombstones** block source uploads, including forced
+  uploads. Restore the string on x-locale or remove it from local source.
+
+Both CLIs share the [YAML settings](../cli/README.md#config--x-localeconfigyaml),
+version 2 push index and workspace lock. Node also keeps previous translation
+text in private, Git-ignored files under `.x-locale/history/`. Removing that
+directory loses previous text and may cause more confirmation prompts. Historical
+source text is shown only when its hash matches the applicable push index.
+The lock uses `/usr/bin/flock` on Linux or `/usr/bin/perl` on macOS.
+
+### Download safely
+
+`pull` canonically rewrites selected JSON files, including unchanged files, and
+prunes stale files. It updates the modular manifest according to the config.
+Locale codes for retired languages are valid selectors for cleanup. An empty
+`--locales` argument is an error. Omit the flag to use your configuration.
+
+```sh
+loc pull --targets-only                       # Keep editable source files
+loc sync --stage public                       # Push draft source, pull published targets only
+loc pull --stage public --output-dir ./build/locales  # Separate production export
+```
+
+Public sync always excludes source files from the download, even with
+`--force`. A public pull into existing source requires confirmation. After a
+public source download, pushing different text over a draft also requires
+explicit consent. Prefer exporting to a separate directory.
+
+Before overwriting unsynchronized text or malformed files, the CLI prompts
+in a terminal and stops in automation unless you pass `--force`. A known
+upload conflict always requires `--force`. For sync, this flag accepts **both**
+local source uploads and destructive downloads. Preview first. Path, alias,
+case collision, base-language and deletion checks still apply.
+
+`--full` sends the whole source catalog and checks for overwrites. Push no
+longer accepts `--stage` or `--locales`. Both flags on sync affect its download.
+Dry runs leave local files and history unchanged. Upload previews use the
+server's dry-run import. Sync rechecks the export after uploading. Another
+writer can still change server data between requests. If the download fails
+after an upload, inspect `loc status --all --stage draft` before retrying.
+
+### Automation and output
+
+Use `--json` for a single JSON document on stdout with command-specific results,
+warnings and any structured error. For example, `loc status --json` includes
+`project`, `stage`, `in_sync`, `summary` and `changes`. Sync reports its `push`
+and `pull` separately. JSON and `--quiet` disable prompts. Use `--verbose` for
+timings and longer key lists. Piped reports are plain text. `NO_COLOR` and
+`--no-color` disable colors.
+
+The default exit codes remain 0 for success, 1 for differences or operational
+errors, and 2 for command usage errors. Both `--json` and `--detailed-exit-codes`
+opt in to this mapping.
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Synchronization differences |
+| 2 | Invalid arguments |
+| 3 | Configuration or authentication failure |
+| 4 | Network, server or invalid response failure |
+| 5 | Conflict or unsafe operation |
 
 For CI, set `X_LOCALE_API_KEY` and run `loc init -y -u https://your-server`.
-Keys read from the environment stay out of the config. A saved key takes
-precedence on later commands. Keep `.x-locale/` out of source control.
+Environment keys stay out of the config. A saved key takes precedence on later
+commands. Reinitializing the same project preserves existing settings unless
+overridden. Changing servers requires a fresh credential or an environment key.
+Keep `.x-locale/` out of source control.
 
 The client supports `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`.
 Proxy addresses can include a scheme or use `host:port` (HTTP by default).
@@ -129,7 +201,7 @@ npm run build --prefix cli-js
 node cli-js/dist/loc.js --help
 npm test --prefix cli-js           # Rebuild and run the command tests.
 cd cli
-CLI_E2E_RUNTIME=node uv run pytest tests/e2e -m e2e
+CLI_E2E_RUNTIME=node uv run --extra dev pytest tests/e2e -m e2e
 ```
 
 The Node tests use loopback servers, OpenSSL and Python 3 for the lock

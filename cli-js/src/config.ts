@@ -1,4 +1,5 @@
 import { isObject, message, type Config, type Overrides } from './types.js';
+import { CliError } from './output.js';
 import { LineCounter, parseDocument, YAMLError } from 'yaml';
 import { configPath, readText, resolveLinks } from './workspace.js';
 
@@ -48,7 +49,7 @@ export function validateKey(key: string, source: string) {
   if (/[^ -~]/.test(key)) throw new Error(source + ' must contain only printable ASCII characters.');
 }
 
-function locales(value: unknown): string[] {
+function locales(value: unknown, explicit: boolean): string[] {
   if (value == null) return [];
   const items = typeof value === 'string' ? value.split(',') : value;
   if (!Array.isArray(items) || items.some((v) => typeof v !== 'string')) {
@@ -56,12 +57,12 @@ function locales(value: unknown): string[] {
   }
   const codes = items.map((v) => v.trim()).filter(Boolean);
   for (const code of codes) {
-    if (!localeCode(code)) throw new Error('Invalid locale code: ' + code);
+    if (!localeCode(code)) throw new CliError(explicit ? 2 : 3, 'Invalid locale code: ' + code, 1);
   }
   return codes;
 }
 
-export function loadConfig(options: Overrides): Config {
+export function readConfig() {
   const lineCounter = new LineCounter();
   let data: unknown;
   try {
@@ -91,6 +92,17 @@ export function loadConfig(options: Overrides): Config {
     throw new Error(reason + ' in ' + configPath + location + '.');
   }
   if (!isObject(data)) throw new Error('Expected a YAML mapping in ' + configPath);
+  return data;
+}
+
+export function loadConfig(options: Overrides): Config {
+  if (options.locales !== undefined && !options.locales.split(',').some((code) => code.trim())) {
+    throw new CliError(
+      2,
+      'No locales specified. Provide --locales en,ja or omit --locales to use your project configuration.',
+    );
+  }
+  const data = readConfig();
   const text = (field: string, fallback = '') => {
     const value = data[field] ?? fallback;
     if (typeof value !== 'string') throw new Error('Invalid ' + field + '. Expected text.');
@@ -107,8 +119,11 @@ export function loadConfig(options: Overrides): Config {
     throw new Error('Invalid manifest. Expected a boolean (true or false).');
   if (layout !== 'flat' && layout !== 'modular')
     throw new Error('Invalid layout. Expected flat or modular.');
-  if (stage !== 'draft' && stage !== 'public') throw new Error('Invalid stage. Expected draft or public.');
-  const configured = locales(options.locales ?? data.locales);
+  if (stage !== 'draft' && stage !== 'public')
+    throw new Error('Invalid stage. Expected draft or public.');
+  const configured = [
+    ...new Set(locales(options.locales ?? data.locales, options.locales !== undefined)),
+  ];
   const output = text('output_dir', defaults.output_dir);
   const api_url = normalizeUrl(text('api_url', defaults.api_url), 'api_url');
   if (!project) throw new Error('project_slug missing from config. Run `loc init` first.');

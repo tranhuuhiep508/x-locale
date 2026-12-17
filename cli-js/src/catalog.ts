@@ -45,21 +45,7 @@ function parseFile(file: string): unknown {
   }
 }
 
-export function oldStrings(file: string): Strings {
-  try {
-    if (!fs.lstatSync(file).isFile()) return {};
-    const raw = parseFile(file);
-    if (isObject(raw))
-      return Object.fromEntries(
-        Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-      );
-  } catch {
-    /* A pull can replace a malformed local file. */
-  }
-  return {};
-}
-
-function source(file: string): Strings {
+export function source(file: string): Strings {
   const data = parseFile(file);
   if (!isObject(data)) throw new Error('Locale JSON in ' + file + ' must be a top-level object');
   const strings: Strings = Object.create(null);
@@ -89,10 +75,11 @@ export function children(dir: string) {
   }
 }
 
-export const moduleName = (name: string) => !/^[_.]/.test(name) && name.toLowerCase() !== 'manifest.json';
+export const moduleName = (name: string) =>
+  !/^[_.]/.test(name) && name.toLowerCase() !== 'manifest.json';
 
-export function localCatalog(config: Config, forPush = false): Catalog {
-  const { layout, output_dir: dir, base_language: base } = config;
+export function localCatalog(config: Config, forPush = false, base = config.base_language): Catalog {
+  const { layout, output_dir: dir } = config;
   const modules: Catalog = new Map();
   if (layout === 'flat') {
     const file = path.join(dir, base + '.json');
@@ -125,8 +112,12 @@ export function localCatalog(config: Config, forPush = false): Catalog {
   return modules;
 }
 
-export function remoteCatalog(config: Config, data: CatalogExport, includeUnassigned = true): Catalog {
-  const base = config.base_language;
+export function remoteCatalog(
+  config: Config,
+  data: CatalogExport,
+  includeUnassigned = true,
+  base = config.base_language,
+): Catalog {
   if (data.layout === 'flat') return new Map([['', data.maps[base]]]);
   const modules = new Map(Object.entries(data.modules).map(([slug, maps]) => [slug, maps[base]]));
   if (includeUnassigned) modules.set('_unassigned', data.unassigned[base]);

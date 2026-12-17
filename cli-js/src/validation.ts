@@ -1,3 +1,4 @@
+import { CliError } from './output.js';
 import {
   isObject,
   type Config,
@@ -14,7 +15,8 @@ import { compare } from './catalog.js';
 
 function requireField(valid: boolean, field: string, expected: string): asserts valid {
   if (!valid)
-    throw new Error(
+    throw new CliError(
+      4,
       'Invalid server response at ' +
         field +
         ': expected ' +
@@ -82,7 +84,8 @@ export function rejectDeleted(config: Config, state: SyncState, local: Values) {
     if (blocked.length) lines.push(label + ': ' + blocked.join(', '));
   }
   if (lines.length)
-    throw new Error(
+    throw new CliError(
+      5,
       'Push includes keys removed on x-locale. Restore them in x-locale or remove them from local source files before pushing.\n' +
         lines.join('\n'),
     );
@@ -105,7 +108,7 @@ export function validateResult(result: unknown, dryRun: boolean): asserts result
             (diff[key + '_count'] != null && !count(diff[key + '_count'])),
         )))
   ) {
-    throw new Error('Push failed: server returned an invalid import result.');
+    throw new CliError(4, 'Push failed: server returned an invalid import result.');
   }
 }
 

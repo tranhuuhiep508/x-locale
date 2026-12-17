@@ -1,7 +1,10 @@
+import { CliError } from './output.js';
 import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { children, localeJson, moduleName, oldStrings } from './catalog.js';
+import { children, localeJson, moduleName, source, compare } from './catalog.js';
+import { comparator, type Difference } from './comparison.js';
+import { digest, previous } from './push-index.js';
 import { localeCode } from './config.js';
 import { atomicWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
@@ -20,7 +23,7 @@ function inspectAlias(file: string, retained: Set<string>) {
 function inside(root: string, target: string) {
   const rel = path.relative(root, target);
   if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
-    throw new Error('Refusing to write outside ' + root + ': ' + target);
+    throw new CliError(5, 'Refusing to write outside ' + root + ': ' + target);
   }
   return target;
 }
@@ -28,7 +31,7 @@ function inside(root: string, target: string) {
 function checkFile(file: string) {
   const stat = inspect(file);
   if (stat && !stat.isFile() && !stat.isSymbolicLink())
-    throw new Error('Expected a locale file, got directory ' + file);
+    throw new CliError(5, 'Expected a locale file, got directory ' + file);
 }
 
 // Different spellings may name the same entry on case-insensitive filesystems.
@@ -55,11 +58,11 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   const root = config.output_dir;
   const rootInfo = inspect(root);
   if (rootInfo && !rootInfo.isDirectory())
-    throw new Error('Expected an output directory, got file ' + root);
+    throw new CliError(5, 'Expected an output directory, got file ' + root);
   const modular = data.layout === 'modular';
-  const scope = [...new Set(config.locales.length ? config.locales : state.locales)];
+  const scope = config.locales;
   for (const code of scope) {
-    if (!localeCode(code)) throw new Error('Invalid locale code: ' + code);
+    if (!localeCode(code)) throw new CliError(5, 'Invalid locale code: ' + code);
   }
   // A fresh checkout has no inodes to compare. Include unselected project
   // locales so even a single-locale pull cannot replace a case variant.
@@ -67,7 +70,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   for (const code of [...scope, ...state.locales]) {
     const other = selected.get(code.toLowerCase());
     if (other && other !== code)
-      throw new Error('Locale filenames differ only by case: ' + other + ' and ' + code + '.');
+      throw new CliError(5, 'Locale filenames differ only by case: ' + other + ' and ' + code + '.');
   }
   const retained = new Set<string>();
   const writes: Write[] = [];
@@ -79,7 +82,8 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     const target = inside(root, resolveLinks(file, retained));
     checkFile(target);
     const id = identity(target);
-    if (targets.has(id)) throw new Error('Locale files and manifest must resolve to distinct paths');
+    if (targets.has(id))
+      throw new CliError(5, 'Locale files and manifest must resolve to distinct paths');
     targets.add(id);
     retained.add(target);
     return target;
@@ -105,6 +109,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     }
   }
 
+  if (!scope.length) return { root, modular, writes, prune: [] as Prune[], baseTouched: false };
   if (modular) {
     for (const [slug, maps] of Object.entries(data.modules)) planMaps(slug, maps);
     if (
@@ -140,7 +145,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
       const file = path.join(dir, code + '.json');
       const target = inspect(file)?.isSymbolicLink() ? inspectAlias(file, retained) : file;
       if (target && targets.has(identity(target)))
-        throw new Error('Refusing to overwrite unselected locale ' + file);
+        throw new CliError(5, 'Refusing to overwrite unselected locale ' + file);
     }
   }
 
@@ -167,45 +172,126 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   return { root, modular, writes, prune, baseTouched };
 }
 
-interface FileChange extends LocaleFile {
-  before: Strings;
-  strings: Strings;
+type Plan = ReturnType<typeof planPull>;
+
+// Compare raw content, including files that cannot be parsed. A confirmation
+// applies only to the files the user actually reviewed.
+export function fingerprints(plan: Plan) {
+  const versions = new Map<string, string | undefined>();
+  for (const { file } of [...plan.writes, ...plan.prune]) {
+    const stat = inspect(file);
+    const version = stat?.isSymbolicLink()
+      ? 'link:' + fs.readlinkSync(file)
+      : stat
+        ? digest(fs.readFileSync(file))
+        : undefined;
+    versions.set(file, version);
+  }
+  return versions;
 }
 
-export interface PullReport {
-  root: string;
-  modular: boolean;
-  writes: FileChange[];
-  deleted: FileChange[];
+export function checkUnchanged(
+  before: ReturnType<typeof fingerprints>,
+  after: ReturnType<typeof fingerprints>,
+) {
+  for (const [file, version] of after) {
+    if (before.get(file) !== version)
+      throw new CliError(5, 'Local file changed since preview. Retry after checking ' + file);
+  }
 }
 
-export function applyPull({ root, modular, writes, prune }: ReturnType<typeof planPull>): PullReport {
-  fs.mkdirSync(root, { recursive: true });
-  const written: FileChange[] = [];
-  const deleted: FileChange[] = [];
-  for (const item of writes) {
-    if ('manifest' in item) {
-      atomicWrite(item.file, JSON.stringify(item.manifest, null, 2) + '\n');
-    } else {
-      written.push({ ...item, before: oldStrings(item.file) });
-      atomicWrite(item.file, localeJson(item.strings));
-    }
-  }
-  for (const item of prune) {
-    if ('locale' in item) deleted.push({ ...item, before: oldStrings(item.file), strings: {} });
-    fs.unlinkSync(item.file);
-  }
-  if (modular) {
-    for (const name of children(root)) {
-      const dir = path.join(root, name);
-      if (!name.startsWith('.') && inspect(dir)?.isDirectory()) {
+export interface FileChange {
+  file: string;
+  action: 'create' | 'update' | 'delete' | 'rewrite';
+  locale?: string;
+  risks: string[];
+  changes: Difference[];
+}
+
+export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
+  const checks = new Map<string, ReturnType<typeof comparator>>();
+  const index = previous(config);
+  const files: FileChange[] = [];
+  function inspectChange(item: Write | Prune, deleting: boolean) {
+    const { file } = item;
+    const stat = inspect(file);
+    const change: FileChange = {
+      file: path.relative(plan.root, file),
+      action: deleting ? 'delete' : stat ? 'update' : 'create',
+      risks: [],
+      changes: [],
+    };
+    files.push(change);
+    if (!('locale' in item)) {
+      if (stat) {
         try {
-          fs.rmdirSync(dir);
+          const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (
+            !Array.isArray(old.modules) ||
+            !Array.isArray(old.locales) ||
+            typeof old.base_language !== 'string'
+          )
+            throw new Error();
+          if ('manifest' in item && JSON.stringify(old) === JSON.stringify(item.manifest))
+            change.action = 'rewrite';
         } catch {
-          /* Leave non-empty or protected folders alone. */
+          change.risks.push('Unrecognized manifest');
+        }
+      }
+      return;
+    }
+    const { locale, slug } = item;
+    change.locale = locale;
+    const strings: Strings = 'strings' in item ? item.strings : {};
+    let before: Strings = {};
+    if (stat) {
+      if (config.stage === 'public' && locale === config.base_language)
+        change.risks.push('Public snapshot will replace existing source');
+      if (stat.isSymbolicLink()) change.risks.push('Remove symbolic link');
+      else {
+        try {
+          before = source(file);
+        } catch {
+          change.risks.push('Malformed or unreadable locale file');
         }
       }
     }
+    if (!checks.has(locale)) checks.set(locale, comparator(config, snapshot.state, locale, index, true));
+    const check = checks.get(locale)!;
+    for (const key of [...new Set([...Object.keys(before), ...Object.keys(strings)])].sort(compare)) {
+      const local = Object.hasOwn(before, key) ? before[key] : undefined;
+      const remote = Object.hasOwn(strings, key) ? strings[key] : undefined;
+      const diff = check(slug ? slug + '/' + key : key, local, remote);
+      if (!diff) continue;
+      change.changes.push(diff);
+      if (diff.kind !== 'pull' && stat)
+        change.risks.push(
+          (diff.kind === 'conflict' ? 'Conflict' : 'Local edit or unverified value') + ' — ' + diff.key,
+        );
+    }
+    if (stat && !deleting && !change.changes.length && !change.risks.length) change.action = 'rewrite';
   }
-  return { root, modular, writes: written, deleted };
+  for (const item of plan.writes) inspectChange(item, false);
+  for (const item of plan.prune) inspectChange(item, true);
+  return files;
+}
+
+export function applyPull({ root, modular, writes, prune }: Plan) {
+  if (!writes.length && !prune.length) return;
+  for (const item of writes)
+    atomicWrite(
+      item.file,
+      'manifest' in item ? JSON.stringify(item.manifest, null, 2) + '\n' : localeJson(item.strings),
+    );
+  for (const { file } of prune) fs.unlinkSync(file);
+  if (modular) {
+    for (const dir of new Set(prune.map((item) => path.dirname(item.file)))) {
+      if (dir === root) continue;
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        /* Leave non-empty or protected folders alone. */
+      }
+    }
+  }
 }

@@ -1,3 +1,4 @@
+import { CliError } from './output.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -5,7 +6,11 @@ import { spawnSync } from 'node:child_process';
 
 export const configPath = '.x-locale/config.yaml';
 
-export class SymlinkLoopError extends Error {}
+export class SymlinkLoopError extends CliError {
+  constructor(text: string) {
+    super(5, text);
+  }
+}
 
 // Resolve even dangling links, retaining intermediate entries needed by aliases.
 // Walk ".." only after following earlier links, just as the filesystem does.
@@ -74,7 +79,7 @@ export async function withLock<T>(operation: () => Promise<T>): Promise<T> {
     const result = spawnSync(cmd, args, { stdio: [fd, 'ignore', 'pipe'] });
     if (result.error) throw new Error('Could not acquire workspace lock: ' + result.error.message);
     if (result.status === 1)
-      throw new Error('Another loc command is updating this workspace. Retry after it finishes.');
+      throw new CliError(5, 'Another loc command is updating this workspace. Retry after it finishes.');
     if (result.status !== 0) throw new Error('Could not acquire workspace lock: ' + result.stderr);
     return await operation();
   } finally {

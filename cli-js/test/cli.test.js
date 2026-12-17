@@ -26,7 +26,13 @@ async function workspace(t, layout = 'flat') {
   const file = (name) => join(cwd, name);
   const read = (name) => readFileSync(file(name), 'utf8');
   const write = (name, text) => writeFileSync(file(name), text);
-  const state = { base_language: 'en', locales: ['en', 'ja'], layout, pending_remove: [], tombstones: [] };
+  const state = {
+    base_language: 'en',
+    locales: ['en', 'ja'],
+    layout,
+    pending_remove: [],
+    tombstones: [],
+  };
   const api = {
     state,
     calls: [],
@@ -44,9 +50,40 @@ async function workspace(t, layout = 'flat') {
     if (url.pathname === '/api/bootstrap')
       body = { slug: 'demo', layout, base_language: 'en', target_languages: ['ja'] };
     else if (url.pathname === project + 'sync-state') body = { stage: query.stage, ...state };
-    else if (url.pathname === project + 'export')
-      body = query.locale && layout === 'flat' ? { [query.locale]: api.data[query.locale] } : api.data;
-    else if (url.pathname === project + 'strings/import') {
+    else if (url.pathname === project + 'export') {
+      const data = query.stage === 'public' && api.published ? api.published : api.data;
+      if (query.locale && !state.locales.includes(query.locale)) {
+        res.statusCode = 400;
+        body = { detail: 'Unknown locale' };
+      } else if (!query.locale) body = data;
+      else if (layout === 'flat') body = { [query.locale]: data[query.locale] };
+      else {
+        const select = (maps) => ({ [query.locale]: maps[query.locale] });
+        body = {
+          modules: Object.fromEntries(
+            Object.entries(data.modules ?? {}).map(([k, v]) => [k, select(v)]),
+          ),
+          unassigned: select(data.unassigned ?? { en: {}, ja: {} }),
+          manifest: {
+            ...data.manifest,
+            base_language: 'en',
+            modules: data.manifest?.modules ?? [],
+            locales: [query.locale],
+          },
+        };
+      }
+    } else if (url.pathname === project + 'strings/import') {
+      api.onImport?.();
+      if (
+        !api.skipImport &&
+        layout === 'flat' &&
+        query.dry_run === 'false' &&
+        !api.code &&
+        !api.job &&
+        api.result.dry_run === undefined &&
+        typeof api.result.created === 'number'
+      )
+        api.data.en = { ...api.data.en, ...JSON.parse(raw).strings };
       res.statusCode = api.code ?? 200;
       body = api.job ? { job_id: 'job' } : { dry_run: query.dry_run === 'true', ...api.result };
     } else if (url.pathname === '/api/jobs/job') body = api.job;
@@ -90,7 +127,7 @@ for (const layout of ['flat', 'modular']) {
     write(source, '{"title":"Source"}');
     write(other, '{"title":"Unrelated"}');
     const dir = 'app/../locales';
-    await run(0, 'push', '--output-dir', dir);
+    await run(0, 'push', '--output-dir', dir, '--force');
     const body = api.calls.at(-1).body;
     assert.deepEqual(layout === 'flat' ? body.strings : body.modules.home.en, { title: 'Source' });
     assert.equal(JSON.parse(read(index)).output_dir, realpathSync(file('shared/locales')));
@@ -101,6 +138,7 @@ for (const layout of ['flat', 'modular']) {
         manifest: { modules: ['home'], locales: ['en', 'ja'], base_language: 'en' },
       };
     }
+    if (layout === 'flat') api.data.en.title = 'Hello';
     await run(0, 'init', '-u', url, '-o', dir, '-y');
     await run(0, 'pull');
     assert.equal(JSON.parse(read(source)).title, 'Hello');
@@ -207,7 +245,8 @@ test('delta push uses Python index, preserves strings, checks draft and never de
   assert.equal(stored.version, 2);
   assert.equal(stored.api_origin, url);
   assert.equal(stored.entries.title, '185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969');
-  assert.match(await run(0, 'push', '--stage', 'public'), /Nothing to push/);
+  await run(2, 'push', '--stage', 'public');
+  assert.match(await run(0, 'push'), /Nothing to push/);
   assert.equal(api.calls.at(-1).query.stage, 'draft');
   write('locales/en.json', '{"title":"New"}');
   assert.match(await run(0, 'push'), /Removed locally/);
@@ -222,8 +261,12 @@ test('delta push uses Python index, preserves strings, checks draft and never de
 
 test('async failure, timeout, recovery and successful polling', async (t) => {
   const { api, run, file, env, write } = await workspace(t);
+  api.data.en = {};
   write('locales/en.json', '{"title":"a"}');
-  api.job = { status: 'failed', result: { error: { status_code: 409, detail: { message: 'rejected' } } } };
+  api.job = {
+    status: 'failed',
+    result: { error: { status_code: 409, detail: { message: 'rejected' } } },
+  };
   assert.match(await run(1, 'push'), /rejected/);
   assert.ok(!existsSync(file(pending)));
   env.X_LOCALE_JOB_TIMEOUT = '0';
@@ -252,7 +295,7 @@ test('pull scope, index, status, sync and incomplete exports', async (t) => {
   assert.match(read('locales/en.json'), /Edited/);
   api.data.ja = {};
   assert.match(await run(0, 'sync'), /Sync summary/);
-  await run(0, 'pull', '--stage', 'public');
+  await run(0, 'pull', '--stage', 'public', '--force');
   assert.ok(!existsSync(file(index)));
 });
 
@@ -271,7 +314,7 @@ test('modular pull prunes only selected files and rejects aliases before writing
   assert.match(read('locales/old/ko.json'), /stale/);
   assert.ok(existsSync(file('locales/manifest.json')));
   rmSync(file('locales/old/ko.json'));
-  await run(0, 'pull');
+  await run(0, 'pull', '--force');
   assert.ok(!existsSync(file('locales/old')));
   const before = read(index);
   api.data.modules.home.en.title = 'changed';
@@ -322,6 +365,7 @@ test('rejects invalid input before HTTP, including unsafe config overrides', asy
 
 test('invalid import responses force full recovery and explicit rejections leave previous marker alone', async (t) => {
   const { run, write, file, api, read } = await workspace(t);
+  api.data.en = {};
   write('locales/en.json', '{"title":"One"}');
   await run(0, 'push');
   const before = read(index);
@@ -331,7 +375,7 @@ test('invalid import responses force full recovery and explicit rejections leave
   assert.ok(existsSync(file(pending)));
   api.code = 409;
   api.result = { detail: { message: 'conflict', tombstones: ['title'] } };
-  assert.match(await run(1, 'push'), /Tombstones: title/);
+  assert.match(await run(1, 'push', '--force'), /Tombstones: title/);
   assert.ok(existsSync(file(pending)));
   assert.equal(read(index), before);
   assert.equal(api.calls.at(-1).query.partial, undefined);
@@ -353,12 +397,13 @@ test('canonical pull sorts numeric and astral keys and rejects a malformed later
 test('a partial sync compares the base locale separately and leaves source intact', async (t) => {
   const { api, run, read, write } = await workspace(t);
   write('locales/en.json', '{"title":"Different"}');
-  const summary = await run(1, 'sync', '--locales', 'ja');
+  api.skipImport = true;
+  const summary = await run(1, 'sync', '--locales', 'ja', '--force');
   assert.match(summary, /Source text differs/);
   assert.match(read('locales/en.json'), /Different/);
   assert.deepEqual(
     api.calls.filter((c) => c.path.endsWith('/export')).map((c) => c.query.locale),
-    ['ja', 'en'],
+    ['en', 'ja', 'ja', 'en'],
   );
 });
 
@@ -531,4 +576,290 @@ test('a stalled proxy CONNECT is cancelled by the request deadline', async (t) =
   await run(1, 'init', '-y', '-u', 'https://127.0.0.1:1');
   assert.equal(connects, 1);
   assert.equal(watchdogFired, false, 'the CLI waited until the proxy closed the connection');
+});
+
+test('empty selections and irrelevant push flags fail before HTTP or locking', async (t) => {
+  const { run, api, file } = await workspace(t);
+  for (const cmd of ['pull', 'sync', 'status', 'diff'])
+    for (const input of ['', '  ', ' , , '])
+      assert.match(await run(2, cmd, '--locales', input), /No locales specified/);
+  await run(2, 'push', '--stage', 'public');
+  await run(2, 'push', '--locales', 'ja');
+  await run(2, 'status', '--all', '--locales', 'ja');
+  assert.equal(api.calls.length, 1);
+  assert.ok(!existsSync(file('.x-locale/workspace.lock')));
+});
+
+test('public sync protects drafts through the next push and public pull needs consent', async (t) => {
+  const { api, run, read, write } = await workspace(t);
+  await run(0, 'pull');
+  api.published = structuredClone(api.data);
+  write('locales/en.json', '{"title":"New draft"}');
+  await run(0, 'sync', '--stage', 'public', '--force');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'New draft');
+  assert.equal(api.data.en.title, 'New draft');
+  assert.match(await run(0, 'push'), /Nothing to push/);
+  assert.match(await run(1, 'pull', '--stage', 'public'), /--force/);
+  await run(0, 'pull', '--stage', 'public', '--targets-only');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'New draft');
+  await run(0, 'pull', '--stage', 'public', '--force');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'Hello');
+  assert.match(await run(1, 'push'), /--force/);
+  assert.equal(api.data.en.title, 'New draft');
+});
+
+test('retired locales are pruned consistently, empty target selection never widens', async (t) => {
+  const { run, api, file, write, read } = await workspace(t);
+  write('locales/en.json', '{"title":"Protected"}');
+  for (const selection of ['fr', 'fr,ja']) {
+    write('locales/fr.json', '{"old":"value"}');
+    assert.match(await run(1, 'pull', '--locales', selection), /--force/);
+    await run(0, 'pull', '--locales', selection, '--force');
+    assert.ok(!existsSync(file('locales/fr.json')));
+  }
+  await run(0, 'pull', '--targets-only', '--locales', 'en');
+  assert.match(read('locales/en.json'), /Protected/);
+  assert.ok(!api.calls.some((c) => c.query.locale === 'fr'));
+});
+
+test('three-way status, diff, conflict safety, convergence and target-only differences', async (t) => {
+  const { run, api, write, read } = await workspace(t);
+  await run(0, 'pull');
+  api.data.en.title = 'Remote';
+  const status = JSON.parse(await run(1, 'status', '--json'));
+  assert.deepEqual([status.summary.push, status.summary.pull, status.summary.conflicts], [0, 1, 0]);
+  assert.match(await run(0, 'push'), /Nothing to push/);
+  write('locales/en.json', '{"title":"Local"}');
+  const diff = JSON.parse(await run(5, 'diff', '--json'));
+  assert.equal(diff.changes[0].previous, 'Hello');
+  assert.equal(diff.changes[0].local, 'Local');
+  assert.equal(diff.changes[0].remote, 'Remote');
+  for (const cmd of ['push', 'sync']) assert.match(await run(1, cmd), /[Cc]onflict.*|--force/);
+  assert.ok(!api.calls.some((c) => c.body));
+  await run(0, 'push', '--force');
+  assert.equal(api.data.en.title, 'Local');
+  write('locales/ja.json', '{"title":"Edited"}');
+  await run(0, 'status');
+  assert.match(await run(1, 'status', '--locales', 'ja'), /Edited locally|Local edits/);
+  assert.match(await run(1, 'status', '--all'), /ja/);
+  assert.match(await run(1, 'pull'), /--force/);
+  assert.match(read('locales/ja.json'), /Edited/);
+  write('locales/en.json', '{"title":"Both"}');
+  api.data.en.title = 'Both';
+  await run(0, 'status');
+});
+
+test('previews protect malformed files, project the upload and never write state', async (t) => {
+  const { run, api, file, read, write } = await workspace(t);
+  await run(0, 'pull');
+  const before = read(index);
+  write('locales/en.json', '{"title":"Edited","new":"New"}');
+  write('locales/ja.json', '{bad');
+  const report = await run(0, 'sync', '--dry-run');
+  assert.match(report, /ja.json/);
+  assert.match(report, /malformed/i);
+  assert.doesNotMatch(report, /Removed from local files/);
+  assert.match(await run(0, 'pull', '--dry-run'), /en.json/);
+  await run(1, 'sync');
+  assert.equal(read(index), before);
+  assert.equal(read('locales/ja.json'), '{bad');
+  assert.ok(!existsSync(file(pending)));
+  assert.ok(!api.calls.some((c) => c.body && c.query.dry_run !== 'true'));
+});
+
+test('first upload requires consent for uncertain text and full upload protects remote edits', async (t) => {
+  const { run, api, write } = await workspace(t);
+  write('locales/en.json', '{"title":"Local"}');
+  assert.match(await run(5, 'push', '--detailed-exit-codes'), /--force/);
+  assert.ok(!api.calls.some((c) => c.body));
+  await run(0, 'push', '--force');
+  api.data.en.title = 'Changed elsewhere';
+  await run(1, 'push', '--full');
+  assert.equal(api.data.en.title, 'Changed elsewhere');
+});
+
+test('version, doctor, config, JSON errors and quiet output are safe for automation', async (t) => {
+  const { run, api, write, read } = await workspace(t);
+  assert.match(await run(0, '--version'), /Node.*v?\d+\./i);
+  assert.match(await run(0, 'version'), /Node/);
+  const info = await run(0, 'config', '--json');
+  assert.equal(JSON.parse(info).project, 'demo');
+  assert.doesNotMatch(info, /test-key/);
+  assert.equal(JSON.parse(await run(0, 'doctor', '--json')).command, 'doctor');
+  assert.equal(await run(0, 'pull', '--quiet'), '');
+  assert.equal(JSON.parse(await run(2, 'pull', '--locales', '', '--json')).error.code, 2);
+  api.data.ja = null;
+  assert.equal(JSON.parse(await run(4, 'pull', '--json')).error.code, 4);
+  write(config, read(config) + 'stage: draft\n');
+  assert.equal(JSON.parse(await run(3, 'status', '--json')).error.code, 3);
+});
+
+test('reinitialization preserves settings and never forwards a saved key to another origin', async (t) => {
+  const { run, read, write, env, api, url } = await workspace(t);
+  write(
+    config,
+    read(config).replace('stage: draft', 'stage: public').replace('manifest: true', 'manifest: false') +
+      'api_key: saved-secret\ncustom: keep\n',
+  );
+  delete env.X_LOCALE_API_KEY;
+  const result = await run(0, 'init', '-y');
+  assert.match(result, /Git/);
+  assert.doesNotMatch(result, /saved-secret/);
+  assert.match(read(config), /custom: keep/);
+  assert.match(read(config), /stage: public/);
+  assert.match(read(config), /manifest: false/);
+  assert.match(await run(1, 'init', '-y', '-u', url + '/different'), /API key is required/);
+  assert.equal(api.calls.length, 2);
+});
+
+test('target conflicts never suggest uploading and previews show both values', async (t) => {
+  const { run, api, write } = await workspace(t);
+  await run(0, 'pull');
+  write('locales/ja.json', '{"title":"Local target"}');
+  api.data.ja.title = 'Remote target';
+  const output = await run(1, 'status', '--all');
+  assert.match(output, /Conflicts/);
+  assert.doesNotMatch(output, /loc push/);
+  const preview = await run(0, 'pull', '--targets-only', '--dry-run');
+  assert.match(preview, /Local target/);
+  assert.match(preview, /Remote target/);
+  const data = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
+  assert.equal(data.changes.find((c) => c.locale === 'ja').changes[0].remote, 'Remote target');
+  await run(0, 'pull', '--targets-only', '--force');
+});
+
+test('unsafe paths and invalid filters have distinct detailed exit codes', async (t) => {
+  const { run, file, api } = await workspace(t);
+  assert.equal(JSON.parse(await run(2, 'pull', '--locales', '../en', '--json')).error.code, 2);
+  assert.equal(api.calls.length, 1);
+  symlinkSync('en.json', file('locales/ja.json'));
+  const output = JSON.parse(await run(5, 'pull', '--targets-only', '--force', '--json'));
+  assert.match(output.error.message, /unselected locale/);
+  assert.equal(output.error.code, 5);
+  assert.equal(output.command, 'pull');
+});
+
+test('a separate production export preserves history and hash-only diffs omit previous text', async (t) => {
+  const { run, read, file, api } = await workspace(t);
+  await run(0, 'pull');
+  const before = read(index);
+  api.published = { en: { title: 'Public' }, ja: {} };
+  await run(0, 'pull', '--stage', 'public', '--output-dir', 'dist');
+  assert.equal(read(index), before);
+  assert.equal(JSON.parse(read('dist/en.json')).title, 'Public');
+  assert.equal(read('.x-locale/history/.gitignore').trim(), '*');
+  const { readdirSync } = await import('node:fs');
+  for (const name of readdirSync(file('.x-locale/history')).filter((n) => n.endsWith('.json')))
+    assert.equal(statSync(file('.x-locale/history/' + name)).mode & 0o777, 0o600);
+  rmSync(file('.x-locale/history'), { recursive: true });
+  api.data.en.title = 'Changed remotely';
+  const change = JSON.parse(await run(1, 'diff', '--json')).changes[0];
+  assert.equal(change.kind, 'pull');
+  assert.ok(!('previous' in change));
+  await run(0, 'pull');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'Changed remotely');
+});
+
+test('interactive overwrite prompts default to no and accept explicit confirmation', async (t) => {
+  const { read, write, file, env } = await workspace(t);
+  write('locales/en.json', '{"title":"Edited"}');
+  write(
+    'tty.cjs',
+    "for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,'isTTY',{value:true});",
+  );
+  const { spawn } = await import('node:child_process');
+  async function answer(reply) {
+    const child = spawn(process.execPath, [bin, 'pull', '--stage', 'public'], {
+      cwd: file('.'),
+      env: { ...env, NO_COLOR: '1', NODE_OPTIONS: '--require ./tty.cjs' },
+      timeout: 6000,
+    });
+    let out = '';
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      if (String(chunk).includes('[y/N]')) child.stdin.write(reply + '\n');
+    });
+    const exit = await new Promise((resolve) => child.on('close', resolve));
+    assert.match(out, /Continue/);
+    assert.doesNotMatch(out, /\x1b\[3[0-9]m/);
+    return exit;
+  }
+  assert.equal(await answer(''), 1);
+  assert.match(read('locales/en.json'), /Edited/);
+  assert.equal(await answer('y'), 0);
+  assert.match(read('locales/en.json'), /Hello/);
+});
+
+test('a locally deleted key with a newer remote edit is a conflict even with hash-only history', async (t) => {
+  const { api, run, file, write, read } = await workspace(t);
+  await run(0, 'pull');
+  rmSync(file('.x-locale/history'), { recursive: true });
+  write('locales/en.json', '{}');
+  api.data.en.title = 'Updated elsewhere';
+  const diff = JSON.parse(await run(5, 'diff', '--json'));
+  assert.equal(diff.changes[0].kind, 'conflict');
+  await run(5, 'pull', '--json');
+  assert.equal(read('locales/en.json'), '{}');
+});
+
+test('public-only keys are never silently recreated in the draft after a public pull', async (t) => {
+  const { api, run } = await workspace(t);
+  api.published = { en: { old_name: 'Live' }, ja: {} };
+  await run(0, 'pull', '--stage', 'public');
+  assert.match(await run(1, 'push'), /--force/);
+  assert.ok(!api.calls.some((c) => c.body));
+});
+
+test('config hides credentials in invalid review URLs and uses the effective environment override', async (t) => {
+  const { run, read, write, env } = await workspace(t);
+  const original = read(config);
+  write(config, original + 'web_url: https://user:private@host\n');
+  assert.doesNotMatch(await run(0, 'config', '--json'), /private/);
+  write(config, original);
+  env.XLOCALE_WEB_URL = 'https://app.example.org/';
+  assert.equal(JSON.parse(await run(0, 'config', '--json')).config.web_url, 'https://app.example.org');
+});
+
+test('switching stages uses the selected snapshot for diff and protects latest local edits on pull', async (t) => {
+  const { run, api, write } = await workspace(t);
+  api.published = { en: { title: 'Live' }, ja: { title: 'Published' } };
+  await run(0, 'pull');
+  await run(0, 'pull', '--stage', 'public', '--targets-only');
+  api.data.ja.title = 'New draft';
+  const diff = JSON.parse(await run(5, 'diff', '--locales', 'ja', '--json'));
+  assert.equal(diff.changes[0].previous, 'こんにちは');
+  write('locales/ja.json', '{"title":"Local after public"}');
+  await run(1, 'pull', '--locales', 'ja');
+});
+
+test('sync shares a draft snapshot for conflict checks and pull projection', async (t) => {
+  const { run, api, write } = await workspace(t);
+  await run(0, 'pull');
+  write('locales/en.json', '{"title":"Edited"}');
+  api.calls.length = 0;
+  await run(0, 'sync', '--dry-run');
+  const exports = api.calls.filter((c) => c.path.endsWith('/export'));
+  assert.equal(exports.length, 1);
+  assert.equal(exports[0].query.locale, undefined);
+});
+
+test('an edit during upload invalidates consent before any download writes', async (t) => {
+  const { api, run, write, read } = await workspace(t);
+  await run(0, 'pull');
+  write('locales/en.json', '{"title":"Source upload"}');
+  write('locales/ja.json', '{first broken file');
+  api.onImport = () => write('locales/ja.json', '{second broken file');
+  const output = JSON.parse(await run(5, 'sync', '--force', '--json'));
+  assert.equal(output.partial, true);
+  assert.match(output.error.message, /changed.*ja.json/);
+  assert.equal(api.data.en.title, 'Source upload');
+  assert.equal(read('locales/ja.json'), '{second broken file');
+  assert.equal(read('locales/en.json'), '{"title":"Source upload"}');
+});
+
+test('bare invocation shows usage instead of an internal Commander error', async () => {
+  const result = await execute(process.execPath, [bin]).catch((error) => error);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /Usage: loc/);
+  assert.doesNotMatch(result.stderr, /outputHelp/);
 });
