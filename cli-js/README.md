@@ -7,11 +7,17 @@ Python, uv, admin access and a build toolchain are unnecessary to run it.
 
 ## Install globally (recommended)
 
-With Node.js 18+ and npm installed, save the [team package](#build-the-package)
-in `~/Downloads`. Install it once to use `loc` from any project.
+With Node.js 18+ and npm installed, open [GitHub Releases](https://github.com/tranhuuhiep508/x-locale/releases)
+and choose the newest **loc for Node.js** release (tag `node-cli-v…`).
+Download the `x-locale-cli-<version>.tgz` asset and its `.sha256` file into
+`~/Downloads`. The same package works on macOS and Linux. Use the downloaded
+version in these commands.
 
 ```sh
-npm install -g ~/Downloads/x-locale-cli-0.1.0.tgz
+cd ~/Downloads
+shasum -a 256 -c x-locale-cli-0.1.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.1.0.tgz
+loc --version
 loc --help
 ```
 
@@ -174,6 +180,14 @@ Keep actual booleans such as `manifest` unquoted. Save the file and rerun
 `loc status`. You can keep the existing config and skip `loc init`.
 
 ## Build the package
+
+The [CLI E2E workflow](../.github/workflows/cli-e2e.yml) uploads the tested
+archive and checksum as the `loc-node` Actions artifact. On `master`, pushes and
+manual runs publish that artifact to GitHub Releases after the Node matrix
+and CLI end-to-end tests pass. Pull requests only produce the artifact.
+Existing releases are preserved. To publish an update, run `npm version patch
+--no-git-tag-version` in `cli-js/` and commit both package files before merging.
+The workflow creates the `node-cli-v<version>` tag at the tested commit.
 
 One teammate with npm registry access can build the archive from the repository
 root and share it through an approved channel. The same file works on macOS

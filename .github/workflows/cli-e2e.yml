@@ -1,6 +1,7 @@
 name: CLI E2E
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [master]
@@ -33,6 +34,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - name: Test the compiled npm package offline with an empty cache
+        id: pack
         run: |
           archive=$(npm pack --silent)
           npm install --global --prefix "$RUNNER_TEMP/loc-node" --offline --ignore-scripts \
@@ -42,6 +44,54 @@ jobs:
           test ! -e "$package/node_modules/typescript"
           "$RUNNER_TEMP/loc-node/bin/loc" --help
           LOC_TEST_BIN="$RUNNER_TEMP/loc-node/bin/loc" node --test
+          shasum -a 256 "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      # The bundled JS package is portable. Publish only one tested copy.
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        with:
+          name: loc-node
+          path: |
+            cli-js/${{ steps.pack.outputs.archive }}
+            cli-js/${{ steps.pack.outputs.archive }}.sha256
+          if-no-files-found: error
+
+  release-node:
+    name: Publish Node CLI release
+    needs: [node-cli, cli-e2e]
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: node-cli-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: loc-node
+
+      - name: Publish the tested archive and checksum once per Node CLI version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archives=(x-locale-cli-*.tgz)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          sha256sum --check "$archive.sha256"
+          version=$(tar -xOzf "$archive" package/package.json | jq -er '.version')
+          test "$archive" = "x-locale-cli-$version.tgz"
+          tag="node-cli-v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump the cli-js package version to publish an update."
+            exit 0
+          fi
+
+          gh release create "$tag" "$archive" "$archive.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "loc for Node.js $version" \
+            --notes "Download \`$archive\` for Node.js 18+ on macOS or Linux. Install with \`npm install -g --offline ./$archive\` and verify with \`loc --version\`. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag/cli-js/README.md#install-globally-recommended)"
 
   cli-e2e:
     name: cli-e2e
