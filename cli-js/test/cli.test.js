@@ -813,8 +813,10 @@ test('public-only keys are never silently recreated in the draft after a public 
 test('config hides credentials in invalid review URLs and uses the effective environment override', async (t) => {
   const { run, read, write, env } = await workspace(t);
   const original = read(config);
-  write(config, original + 'web_url: https://user:private@host\n');
-  assert.doesNotMatch(await run(0, 'config', '--json'), /private/);
+  write(config, original + 'web_url: https://user:review-url-test-secret@host\n');
+  const output = await run(0, 'config', '--json');
+  assert.equal(JSON.parse(output).config.web_url, null);
+  assert.doesNotMatch(output, /review-url-test-secret/);
   write(config, original);
   env.XLOCALE_WEB_URL = 'https://app.example.org/';
   assert.equal(JSON.parse(await run(0, 'config', '--json')).config.web_url, 'https://app.example.org');

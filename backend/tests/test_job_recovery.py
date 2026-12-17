@@ -253,6 +253,17 @@ def test_readiness_failure_does_not_publish_job(client, project, monkeypatch):
         assert db.query(Job).count() == 0
 
 
+def assert_job_lock_released_after_disconnect(session_factory, job_id):
+    # Postgres releases session locks when it observes the closed socket.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with session_factory() as observer:
+            if jobs.try_job_lock(observer, job_id):
+                return
+        time.sleep(0.02)
+    pytest.fail(f"Postgres still holds the lock for job {job_id} after disconnect")
+
+
 def test_unlock_failure_discards_connection_and_releases_ownership(project, monkeypatch):
     job_id = uuid.uuid4()
     with jobs.owned_job_connection(job_id) as conn:
@@ -261,8 +272,7 @@ def test_unlock_failure_discards_connection_and_releases_ownership(project, monk
             raise RuntimeError("Unlock failed")
 
         monkeypatch.setattr(conn, "execute", broken_unlock)
-    with jobs.SessionLocal() as observer:
-        assert jobs.try_job_lock(observer, job_id)
+    assert_job_lock_released_after_disconnect(jobs.SessionLocal, job_id)
 
 
 def test_recovery_loop_retries_failure_and_stops(monkeypatch):
@@ -316,13 +326,7 @@ with jobs.owned_job_connection(job_id) as conn:
         assert jobs.recover_abandoned_jobs() == 0
         process.kill()
         process.communicate(timeout=10)
-        # Wait for Postgres to observe the closed socket and roll back the transaction.
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            with session_factory() as db:
-                if jobs.try_job_lock(db, job_id):
-                    break
-            time.sleep(0.02)
+        assert_job_lock_released_after_disconnect(session_factory, job_id)
         with TestClient(app) as restarted:
             assert restarted.get(f"/api/jobs/{job_id}").json()["status"] == "failed"
         with session_factory() as db:
