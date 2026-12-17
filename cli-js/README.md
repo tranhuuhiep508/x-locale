@@ -13,8 +13,8 @@ version in these commands.
 
 ```sh
 cd ~/Downloads
-shasum -a 256 -c x-locale-cli-0.1.0.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.1.0.tgz
+shasum -a 256 -c x-locale-cli-0.1.1.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.1.1.tgz
 loc --version
 loc --help
 ```
@@ -25,7 +25,7 @@ If your proxy blocks npm or you have no internet access, use the same archive
 with `--offline`. It includes all runtime dependencies.
 
 ```sh
-npm install -g --offline ~/Downloads/x-locale-cli-0.1.0.tgz
+npm install -g --offline ~/Downloads/x-locale-cli-0.1.1.tgz
 loc --help
 ```
 
@@ -35,7 +35,7 @@ Install in your home directory. The PATH change applies
 to the current terminal. Run `command -v loc` to check which version is active.
 
 ```sh
-npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.1.0.tgz
+npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.1.1.tgz
 export PATH="$HOME/.local/loc-node/bin:$PATH"
 command -v loc
 ```
@@ -227,7 +227,7 @@ npm ci
 npm pack
 ```
 
-`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.0.tgz`
+`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.1.tgz`
 in `cli-js/`.
 
 ## Develop and test

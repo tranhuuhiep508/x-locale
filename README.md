@@ -130,11 +130,11 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 
 `loc` runs on Node.js 18+ on macOS and Linux. Download the newest **loc for Node.js**
 archive and checksum from [GitHub Releases](https://github.com/tranhuuhiep508/x-locale/releases).
-From the download directory, substitute the downloaded version for `0.1.0`.
+From the download directory, substitute the downloaded version for `0.1.1`.
 
 ```sh
-shasum -a 256 -c x-locale-cli-0.1.0.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.1.0.tgz
+shasum -a 256 -c x-locale-cli-0.1.1.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.1.1.tgz
 loc --version
 ```
 
