@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -54,7 +55,11 @@ def test_sync_preserves_json_punctuation_and_empty_sources(
     assert json.loads((workspace / ".x-locale/push-index.json").read_text())["version"] == 2
     listed = admin_client.get(f"/api/projects/{project.id}/strings").json()["items"]
     publish_strings(admin_client, project.id, [row["id"] for row in listed])
-    public = run_locale(workspace, "pull", "--stage", "public")
+    consent = ["--force"] if os.environ.get("CLI_E2E_RUNTIME") == "node" else []
+    if consent:
+        blocked = run_locale(workspace, "pull", "--stage", "public")
+        assert blocked.returncode == 1 and "--force" in blocked.stderr
+    public = run_locale(workspace, "pull", "--stage", "public", *consent)
     assert public.returncode == 0, combined_output(public)
     assert json.loads(source.read_text()) == strings
 
@@ -192,3 +197,39 @@ def test_push_respects_module_scoped_deleted_keys(
     assert "home/title" in combined_output(rejected)
     assert index.read_bytes() == before
     assert not (workspace / ".x-locale/push-index.pending").exists()
+
+
+@pytest.mark.skipif(
+    os.environ.get("CLI_E2E_RUNTIME") != "node", reason="Node sync safety"
+)
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_public_sync_preserves_draft_and_detects_concurrent_edits(
+    workspace, api_base_url, admin_client, layout
+):
+    project = create_test_project(admin_client, layout=layout)
+    source = _workspace(workspace, api_base_url, project)
+    write_json(source, {"title": "Live"})
+    assert run_locale(workspace, "sync").returncode == 0
+    endpoint = f"/api/projects/{project.id}/strings"
+    row = admin_client.get(endpoint).json()["items"][0]
+    publish_strings(admin_client, project.id, [row["id"]])
+    write_json(source, {"title": "New draft"})
+    preview = run_locale(workspace, "sync", "--stage", "public", "--dry-run", "--json")
+    assert preview.returncode == 0, combined_output(preview)
+    assert not json.loads(preview.stdout)["pull"]["summary"]["base_touched"]
+    assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Live"
+    sync = run_locale(workspace, "sync", "--stage", "public")
+    assert sync.returncode == 0, combined_output(sync)
+    assert json.loads(source.read_text())["title"] == "New draft"
+    assert "Nothing to push" in run_locale(workspace, "push").stdout
+    assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "New draft"
+    admin_client.patch(
+        f"{endpoint}/{row['id']}", json={"source_text": "Elsewhere"}
+    ).raise_for_status()
+    status = run_locale(workspace, "status", "--json")
+    assert status.returncode == 1 and json.loads(status.stdout)["summary"]["pull"] == 1
+    write_json(source, {"title": "Edited here"})
+    conflict = run_locale(workspace, "sync", "--json")
+    assert conflict.returncode == 5, combined_output(conflict)
+    assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Elsewhere"
+    assert json.loads(source.read_text())["title"] == "Edited here"

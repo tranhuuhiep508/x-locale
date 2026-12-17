@@ -1,4 +1,5 @@
 import { isObject, message, type Config, type ImportPayload } from './types.js';
+import { CliError, type progress } from './output.js';
 import http from 'node:http';
 import https from 'node:https';
 import { isIPv6 } from 'node:net';
@@ -105,7 +106,7 @@ export async function request(
     for await (const chunk of response) chunks.push(chunk);
     text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
   } catch (error) {
-    throw new Error(action + ' failed: cannot reach server (' + message(error) + ')');
+    throw new CliError(4, action + ' failed: cannot reach server (' + message(error) + ')');
   }
   let data: unknown;
   try {
@@ -117,7 +118,7 @@ export async function request(
     const message = detail(isObject(data) ? data.detail : undefined, text.trim() || 'HTTP ' + status);
     throw Object.assign(new Error(action + ' failed (' + status + '): ' + message), { status });
   }
-  if (data === undefined) throw new Error(action + ' failed: server returned invalid JSON');
+  if (data === undefined) throw new CliError(4, action + ' failed: server returned invalid JSON');
   return data;
 }
 
@@ -137,7 +138,11 @@ export function projectRequest(
   );
 }
 
-export async function waitForJob(config: Config, id: string): Promise<unknown> {
+export async function waitForJob(
+  config: Config,
+  id: string,
+  indicator: ReturnType<typeof progress>,
+): Promise<unknown> {
   const limit = Number(process.env.X_LOCALE_JOB_TIMEOUT?.trim() || 1800);
   if (!Number.isFinite(limit)) throw new Error('X_LOCALE_JOB_TIMEOUT must be a number of seconds');
   const deadline = performance.now() + limit * 1000;
@@ -148,25 +153,39 @@ export async function waitForJob(config: Config, id: string): Promise<unknown> {
       job = await request(config, 'jobs/' + encodeURIComponent(id), 'Push status');
     } catch (error) {
       // Poll errors do not establish whether the import committed.
-      throw new Error(message(error) + ' (job ' + id + '). The job may still finish on the server.');
+      throw new CliError(
+        4,
+        message(error) + ' (job ' + id + '). The job may still finish on the server.',
+      );
     }
-    if (!isObject(job)) throw new Error('Push status failed: invalid job response (job ' + id + ').');
+    if (!isObject(job))
+      throw new CliError(4, 'Push status failed: invalid job response (job ' + id + ').');
     if (job.status === 'completed') return job.result;
     if (job.status === 'failed') {
       const error = isObject(job.result) && isObject(job.result.error) ? job.result.error : {};
       const status = error.status_code;
       const message = detail(error.detail, typeof job.error === 'string' ? job.error : 'job failed');
       throw Object.assign(
-        new Error('Push failed (' + (status ?? 'job') + '): ' + message + ' (job ' + id + ')'),
+        new CliError(
+          status === 409 ? 5 : status === 401 || status === 403 ? 3 : 4,
+          'Push failed (' + (status ?? 'job') + '): ' + message + ' (job ' + id + ')',
+        ),
         { status },
       );
     }
     const p = isObject(job.progress) ? job.progress : {};
-    const counts = p?.chunks_total ? ' ' + (p.chunks_done || 0) + '/' + p.chunks_total : '';
-    if (process.stderr.isTTY)
-      console.error('Server is importing (job ' + id + '): ' + (p?.phase || 'running') + counts);
+    const counts =
+      typeof p.chunks_total === 'number' &&
+      p.chunks_total > 0 &&
+      typeof p.chunks_done === 'number' &&
+      p.chunks_done >= 0 &&
+      p.chunks_done <= p.chunks_total
+        ? ' ' + Math.floor((100 * p.chunks_done) / p.chunks_total) + '%'
+        : '';
+    indicator.update('Importing ' + (p.phase || 'changes') + counts);
     if (performance.now() >= deadline) {
-      throw new Error(
+      throw new CliError(
+        4,
         'Push is still running on the server after ' +
           limit +
           's (job ' +

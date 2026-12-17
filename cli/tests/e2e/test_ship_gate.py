@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -378,7 +379,12 @@ class TestSync:
             locales=["vi", "en"],
         )
 
-        result = run_locale(workspace, "sync")
+        consent = ["--force"] if os.environ.get("CLI_E2E_RUNTIME") == "node" else []
+        if consent:
+            blocked = run_locale(workspace, "sync")
+            assert blocked.returncode == 1 and "stray" in blocked.stderr
+            assert (locales_dir / "_unassigned" / "vi.json").exists()
+        result = run_locale(workspace, "sync", *consent)
         output = combined_output(result)
         assert result.returncode == 0, output
         assert "stray" in output
