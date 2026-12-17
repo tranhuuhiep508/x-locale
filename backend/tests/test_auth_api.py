@@ -421,7 +421,7 @@ def test_generate_api_key_does_not_revoke_unowned_key(client):
     pid = _make_project(client, "Keyed Keep Demo")["id"]
     r = client.post(
         f"/api/projects/{pid}/api-keys",
-        json={"name": "github-actions"},
+        json={"name": "ci-runner"},
     )
     assert r.status_code == 201, r.text
     unowned_key = r.json()["key"]
@@ -451,7 +451,7 @@ def test_generate_api_key_does_not_revoke_unowned_key(client):
 
     listed = client.get(f"/api/projects/{pid}/api-keys").json()
     names = {k["name"] for k in listed}
-    assert names == {"github-actions", "dev@localhost"}
+    assert names == {"ci-runner", "dev@localhost"}
 
 
 def test_api_key_write_activity_without_owner(client):
@@ -462,7 +462,7 @@ def test_api_key_write_activity_without_owner(client):
     pid = _make_project(client, "Keyed CI")["id"]
     r = client.post(
         f"/api/projects/{pid}/api-keys",
-        json={"name": "github-actions"},
+        json={"name": "ci-runner"},
     )
     assert r.status_code == 201, r.text
     raw_key = r.json()["key"]
@@ -491,5 +491,5 @@ def test_api_key_write_activity_without_owner(client):
     ]
     assert created
     assert created[0]["actor_type"] == "api_key"
-    assert created[0]["actor_label"] == "github-actions"
+    assert created[0]["actor_label"] == "ci-runner"
 
