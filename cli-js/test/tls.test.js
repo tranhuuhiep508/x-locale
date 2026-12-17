@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', async (t) => {
+const attempts = process.platform === 'darwin' && process.versions.node.startsWith('24.') ? 60 : 1;
+for (let round = 0; round < attempts; round++) test('TLS 1.3 round ' + round, async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'loc-tls-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const cert = join(cwd, 'cert.pem');
@@ -90,8 +91,6 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => proxy.close());
   env.SSL_CERT_FILE = cert;
-  const attempts = process.platform === 'darwin' && process.versions.node.startsWith('24.') ? 40 : 1;
-  for (let round = 0; round < attempts; round++) {
     for (const mode of ['direct', 'proxy', 'bare-proxy']) {
       events.length = 0;
       env.HTTPS_PROXY = (mode === 'bare-proxy' ? '' : 'http://') + '127.0.0.1:' + proxy.address().port;
@@ -106,5 +105,4 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
         throw err;
       }
     }
-  }
 });
