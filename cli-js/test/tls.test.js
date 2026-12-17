@@ -50,15 +50,11 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
   const env = { X_LOCALE_API_KEY: 'tls-key', NO_PROXY: '*' };
   const bin = process.env.LOC_TEST_BIN || fileURLToPath(new URL('../dist/loc.js', import.meta.url));
   const args = [bin, 'init', '-y', '-u', 'https://127.0.0.1:' + server.address().port];
-  const run = async (scenario) => {
-    try {
-      return await promisify(execFile)(process.execPath, args, { cwd, env, timeout: 10000 });
-    } catch (error) {
-      error.message = scenario + ': ' + error.message;
-      throw error;
-    }
-  };
-  await assert.rejects(run('untrusted certificate'), (error) => error.code === 1 && /certificate/i.test(error.stderr));
+  const run = () => promisify(execFile)(process.execPath, args, { cwd, env, timeout: 10000 });
+  await t.test('rejects an untrusted certificate', async () => {
+    await assert.rejects(run(), (error) => error.code === 1 && /certificate/i.test(error.stderr));
+  });
+
   let tunnels = 0;
   const proxy = createProxy();
   proxy.on('connect', (req, client, head) => {
@@ -73,14 +69,24 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => proxy.close());
-  env.HTTPS_PROXY = 'http://127.0.0.1:' + proxy.address().port;
   env.SSL_CERT_FILE = cert;
-  assert.match((await run('NO_PROXY bypass')).stdout, /Initialized/);
-  assert.equal(tunnels, 0);
+  const address = '127.0.0.1:' + proxy.address().port;
+  await t.test('NO_PROXY bypasses the proxy with a trusted CA', async () => {
+    env.HTTPS_PROXY = 'http://' + address;
+    assert.match((await run()).stdout, /Initialized/);
+    assert.equal(tunnels, 0);
+  });
+
   delete env.NO_PROXY;
-  assert.match((await run('HTTPS_PROXY URL')).stdout, /Initialized/);
-  assert.equal(tunnels, 1);
-  env.HTTPS_PROXY = '127.0.0.1:' + proxy.address().port;
-  assert.match((await run('HTTPS_PROXY host and port')).stdout, /Initialized/);
-  assert.equal(tunnels, 2);
+  for (const [format, proxyUrl] of [
+    ['URL', 'http://' + address],
+    ['host and port', address],
+  ]) {
+    await t.test('tunnels TLS through HTTPS_PROXY specified as ' + format, async () => {
+      env.HTTPS_PROXY = proxyUrl;
+      const before = tunnels;
+      assert.match((await run()).stdout, /Initialized/);
+      assert.equal(tunnels, before + 1);
+    });
+  }
 });
