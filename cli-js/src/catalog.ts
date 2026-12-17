@@ -89,7 +89,7 @@ export function children(dir: string) {
 export const moduleName = (name: string) =>
   !/^[_.]/.test(name) && name.toLowerCase() !== 'manifest.json';
 
-export const moduleSlug = (name: string) => /^[a-z][a-z0-9_-]*$/.test(name);
+export const moduleSlug = (name: string) => /^[a-z][a-z0-9_-]{0,127}$/.test(name);
 
 export function localCatalog(config: Config, forPush = false, base = config.base_language): Catalog {
   const { layout, output_dir: dir } = config;

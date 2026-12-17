@@ -569,6 +569,57 @@ test('multiple module links cannot claim the same stale files', async (t) => {
   assert.match(read('locales/_shared/ja.json'), /Local edit/);
 });
 
+test('a dangling module link cannot claim an unreachable file through ..', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/_private'));
+  write('locales/_private/ja.json', '{"title":"Private"}');
+  const args = ['pull', '--stage', 'public', '--locales', 'ja', '--force', '--json'];
+  for (const slug of ['auth', '_unassigned']) {
+    const dir = file('locales/' + slug);
+    symlinkSync('missing/../_private', dir);
+    assert.ok(!existsSync(dir));
+    api.published = { modules: {}, manifest: { modules: [] } };
+    await run(5, ...args);
+    api.published = slug === 'auth'
+      ? { modules: { auth: api.data }, manifest: { modules: ['auth'] } }
+      : { modules: {}, unassigned: api.data, manifest: { modules: [] } };
+    await run(5, ...args);
+    assert.match(read('locales/_private/ja.json'), /Private/);
+    assert.ok(!existsSync(file('locales/manifest.json')));
+    rmSync(dir);
+  }
+});
+
+test('forced cleanup ignores folders and links that cannot be module slugs', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/_private'));
+  mkdirSync(file('locales/Not a module'));
+  mkdirSync(file('locales/old'));
+  symlinkSync('_private', file('locales/BACKUP'));
+  symlinkSync('../old/ja.json', file('locales/Not a module/en.json'));
+  write('locales/old/ja.json', '{"title":"Aliased"}');
+  write('locales/_private/ja.json', '{"title":"Private"}');
+  write('locales/Not a module/ja.json', '{"title":"Backup"}');
+  api.published = { modules: {}, manifest: { modules: [] } };
+  await run(0, 'pull', '--stage', 'public', '--locales', 'ja', '--force');
+  assert.match(read('locales/_private/ja.json'), /Private/);
+  assert.match(read('locales/Not a module/ja.json'), /Backup/);
+  assert.match(read('locales/Not a module/en.json'), /Aliased/);
+});
+
+test('pruning an empty directory preserves links that traverse it before ..', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/old'));
+  mkdirSync(file('locales/_private'));
+  symlinkSync('old/../_private', file('locales/auth'));
+  write('locales/auth/en.json', '{"title":"Local source"}');
+  write('locales/old/ja.json', '{}');
+  api.published = { modules: {}, manifest: { modules: [] } };
+  await run(0, 'pull', '--stage', 'public', '--locales', 'ja');
+  assert.ok(!existsSync(file('locales/old/ja.json')));
+  assert.match(read('locales/auth/en.json'), /Local source/);
+});
+
 test('existing YAML supports merge defaults and secret keys never appear in errors', async (t) => {
   const { run, write, read, api, url } = await workspace(t);
   write(

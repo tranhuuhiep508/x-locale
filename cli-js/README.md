@@ -101,6 +101,8 @@ Locale codes for retired languages are valid selectors for cleanup. An empty
 configuration. Prefix directory names that start with a dash with `./`.
 Linked module directories must resolve inside the output directory. Pull
 prunes selected stale locale files there and preserves the link and its folder.
+Cleanup skips folders with invalid module names and stops if a link traverses
+a missing directory before `..`, even with `--force`.
 
 ```sh
 loc pull --targets-only                       # Keep editable source files
