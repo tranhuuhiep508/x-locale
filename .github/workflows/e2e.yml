@@ -56,21 +56,22 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: |
+            cli-js/package-lock.json
             frontend/package-lock.json
             e2e/package-lock.json
 
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          cache-dependency-glob: |
-            backend/uv.lock
-            cli/uv.lock
+          cache-dependency-glob: backend/uv.lock
 
       - name: Install backend dependencies
         run: cd backend && uv sync --all-extras
 
-      - name: Install CLI dependencies
-        run: cd cli && uv sync --locked
+      - name: Build the Node CLI
+        run: |
+          npm ci --prefix cli-js --ignore-scripts
+          npm run build --prefix cli-js
 
       - name: Install frontend dependencies
         run: cd frontend && npm ci

@@ -69,7 +69,7 @@ function baseline(config: Config, locale: string, index = previous(config), forW
   return (key: string) => {
     const text = values.get(key);
     if (source && !(config.layout === 'modular' && key.startsWith('_unassigned/'))) {
-      // A Python run may have replaced the index independently of this cache.
+      // The push index may have changed independently of this cache.
       const hash = index?.get(key);
       return {
         hash,

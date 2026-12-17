@@ -26,7 +26,7 @@ FORBIDDEN_SUBSTRINGS = (
     "tms-mvp",
 )
 
-SKIP_PREFIXES = (".cursor/plans/", "cli/build/")
+SKIP_PREFIXES = (".cursor/plans/",)
 DOT_TMS_ALLOWED = {".gitignore"}
 
 

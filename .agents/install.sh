@@ -77,9 +77,12 @@ for db in xlocale xlocale_test; do
 done
 PGPASSWORD=xlocale psql -h 127.0.0.1 -U xlocale -d xlocale -Atqc "SELECT 1" >/dev/null
 
-echo "Installing backend + CLI Python dependencies..."
+echo "Installing backend dependencies..."
 uv sync --all-extras --project backend
-uv sync --extra dev --project cli
+
+echo "Building the Node CLI..."
+npm ci --prefix cli-js --ignore-scripts
+npm run build --prefix cli-js
 
 echo "Installing frontend dependencies..."
 npm ci --prefix frontend

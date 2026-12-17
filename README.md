@@ -128,36 +128,28 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 
 ## CLI
 
-With Node.js 18+, download the **loc for Node.js** package from
-[GitHub Releases](https://github.com/tranhuuhiep508/x-locale/releases).
-The [installation guide](cli-js/README.md) covers offline installation and
-setup without admin rights. Existing projects can run
-`loc status` immediately. The Python CLI remains available during migration.
+`loc` runs on Node.js 18+ on macOS and Linux. Download the newest **loc for Node.js**
+archive and checksum from [GitHub Releases](https://github.com/tranhuuhiep508/x-locale/releases).
+From the download directory, substitute the downloaded version for `0.1.0`.
 
-On Apple Silicon Macs and x86-64 Linux, you can [install a standalone
-`loc` executable](cli/README.md#standalone-binary) without Python, Git, or uv.
-
-Install the CLI directly from your Git host (Git and Python 3.9+ are required;
-without uv, see [Install with pip](cli/README.md#install-with-pip-python-39-no-uv)):
-
-```bash
-uv tool install 'git+<repository-url>#subdirectory=cli'
+```sh
+shasum -a 256 -c x-locale-cli-0.1.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.1.0.tgz
+loc --version
 ```
 
-Replace `<repository-url>` with your repository's HTTPS or SSH URL. See the
-[CLI installation guide](cli/README.md#install) for GitHub, GitLab, and
-Bitbucket examples, private repository access, and selecting a revision.
+From your project root, run `loc init` with a project API key from Project
+Settings. Skip initialization if you already have `.x-locale/config.yaml`.
 
-```bash
-loc init
-# or: loc init -k <api-key> -u http://localhost:8000 -o ./locales -y
-loc push
-loc pull
+```sh
 loc status
+loc push --dry-run
+loc pull --dry-run
 ```
 
-See [cli/README.md](cli/README.md) for local development, modular vs flat
-layouts, and override flags.
+`loc push` uploads source changes as drafts. `loc pull` downloads the configured
+stage. See the [CLI guide](cli-js/README.md) for installation without admin
+rights, configuration, file layouts, conflict handling and CI usage.
 
 ## Auth
 
@@ -317,8 +309,11 @@ cd backend && uv sync --all-extras && uv run pytest
 # Frontend typecheck + build
 cd frontend && npm run build
 
-# CLI tests
-uv run --project cli python -m unittest discover -s cli/tests
+# CLI tests from the repository root
+npm ci --prefix cli-js
+npm test --prefix cli-js
+# Live API tests also require PostgreSQL and the backend environment
+uv run --project backend --extra dev python -m pytest cli-js/e2e
 
 # Regenerate OpenAPI types (backend must be running)
 cd frontend && npm run gen:api

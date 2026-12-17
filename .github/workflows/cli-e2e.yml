@@ -57,6 +57,16 @@ jobs:
             cli-js/${{ steps.pack.outputs.archive }}.sha256
           if-no-files-found: error
 
+  # The master ruleset requires the exact check name cli-unit.
+  cli-unit:
+    name: cli-unit
+    needs: node-cli
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.node-cli.result }}" = success
+
   release-node:
     name: Publish Node CLI release
     needs: [node-cli, cli-e2e]
@@ -126,9 +136,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          cache-dependency-glob: |
-            backend/uv.lock
-            cli/uv.lock
+          cache-dependency-glob: backend/uv.lock
 
       # The ubuntu-latest image already ships psql; apt is only a fallback.
       - name: Ensure PostgreSQL client
@@ -156,25 +164,16 @@ jobs:
       - name: Install backend dependencies
         run: cd backend && uv sync --all-extras
 
-      - name: Install CLI dependencies (with pytest)
-        run: cd cli && uv sync --extra dev
-
-      - name: Run CLI E2E ship-gate tests
-        run: cd cli && uv run pytest tests/e2e -m e2e -v --tb=short
-        env:
-          CI: true
-
       - uses: actions/setup-node@v4
         with:
           node-version: 18
-      - name: Run the same scenarios with Commander and test migration
+      - name: Build and run the Node CLI against the live API
         run: |
           npm ci --prefix cli-js --ignore-scripts
           npm run build --prefix cli-js
-          cd cli && uv run pytest tests/e2e -m e2e -v --tb=short
+          uv run --project backend --extra dev python -m pytest cli-js/e2e -v --tb=short
         env:
           CI: true
-          CLI_E2E_RUNTIME: node
 
       - name: Drop the run database
         if: always()

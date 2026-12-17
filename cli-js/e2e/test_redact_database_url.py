@@ -1,4 +1,4 @@
-"""Password redaction stays in-process. The CLI environment has no SQLAlchemy."""
+"""Password redaction stays in-process."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from tests.e2e.support import redact_database_url
+from .support import redact_database_url
 
 
 def test_redact_database_url_masks_the_password(monkeypatch: pytest.MonkeyPatch):
