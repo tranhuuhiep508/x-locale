@@ -11,7 +11,7 @@ import {
   type ImportResult,
 } from './types.js';
 import { localeCode } from './config.js';
-import { compare } from './catalog.js';
+import { compare, moduleSlug } from './catalog.js';
 
 function requireField(valid: boolean, field: string, expected: string): asserts valid {
   if (!valid)
@@ -24,8 +24,6 @@ function requireField(valid: boolean, field: string, expected: string): asserts 
         '. Update the backend before using this CLI.',
     );
 }
-
-const slug = (name: string) => /^[a-z][a-z0-9_-]*$/.test(name);
 
 export function validateState(config: Config, state: unknown, stage: Stage): asserts state is SyncState {
   requireField(isObject(state), 'sync-state', 'an object');
@@ -54,7 +52,7 @@ export function validateState(config: Config, state: unknown, stage: Stage): ass
           if (config.layout === 'flat') return true;
           const slash = key.indexOf('/');
           const module = key.slice(0, slash);
-          return slash > 0 && slash < key.length - 1 && (slug(module) || module === '_unassigned');
+          return slash > 0 && slash < key.length - 1 && (moduleSlug(module) || module === '_unassigned');
         }),
       'sync-state.' + field,
       'a list of string identities',
@@ -150,7 +148,7 @@ export function validateExport(
   requireField(isObject(data) && isObject(data.modules), 'export.modules', 'an object');
   const modules: Record<string, LocaleMaps> = Object.create(null);
   for (const [name, value] of Object.entries(data.modules)) {
-    requireField(slug(name), 'export.modules', 'safe module slugs');
+    requireField(moduleSlug(name), 'export.modules', 'safe module slugs');
     maps(value, 'export.modules.' + name);
     modules[name] = value;
   }

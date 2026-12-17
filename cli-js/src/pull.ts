@@ -2,7 +2,7 @@ import { CliError } from './output.js';
 import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { children, localeJson, moduleName, source, compare } from './catalog.js';
+import { children, localeJson, moduleName, moduleSlug, source, compare } from './catalog.js';
 import { comparator, type Difference } from './comparison.js';
 import { digest, previous } from './push-index.js';
 import { localeCode } from './config.js';
@@ -77,6 +77,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   const targets = new Set<string>();
   const candidates = new Map<string, Prune>();
   const directories = new Set<string>();
+  const linkedDirectories = new Map<string, string>();
 
   function writeTarget(file: string) {
     const target = inside(root, resolveLinks(file, retained));
@@ -109,7 +110,23 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     }
   }
 
-  if (!scope.length) return { root, modular, writes, prune: [] as Prune[], baseTouched: false };
+  function registerLink(target: string, slug: string) {
+    inside(root, target);
+    if (target === root)
+      throw new CliError(5, 'Module directory points to the output root: ' + slug);
+    // Never claim an existing directory through a link the OS cannot follow.
+    const dir = path.join(root, slug);
+    if (inspect(target) && !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+      throw new CliError(5, 'Cannot access linked module directory: ' + dir);
+    const other = linkedDirectories.get(target);
+    if (other)
+      throw new CliError(5, 'Module links must resolve to distinct directories: ' + other + ', ' + slug);
+    linkedDirectories.set(target, slug);
+    retained.add(target);
+  }
+
+  if (!scope.length)
+    return { root, modular, writes, prune: [] as Prune[], baseTouched: false, retained };
   if (modular) {
     for (const [slug, maps] of Object.entries(data.modules)) planMaps(slug, maps);
     if (
@@ -122,16 +139,29 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     const manifest = path.join(root, 'manifest.json');
     if (config.manifest) writes.push({ file: writeTarget(manifest), manifest: data.manifest });
     else if (inspect(manifest)) candidates.set(identity(manifest), { file: manifest });
-    own(inside(root, resolveLinks(path.join(root, '_unassigned'))), '_unassigned');
+    const unassigned = path.join(root, '_unassigned');
+    if (inspect(unassigned)?.isSymbolicLink())
+      registerLink(resolveLinks(unassigned, retained), '_unassigned');
+    else own(unassigned, '_unassigned');
     for (const slug of children(root)) {
       if (!moduleName(slug)) continue;
       const dir = path.join(root, slug);
-      if (inspect(dir)?.isDirectory()) own(dir, slug);
-      else if (inspect(dir)?.isSymbolicLink() && !path.extname(slug)) {
+      const stat = inspect(dir);
+      // Non-module folders may contain aliases we must protect, but their
+      // files never become candidates for deletion.
+      if (stat?.isDirectory()) {
+        if (moduleSlug(slug)) own(dir, slug);
+        else directories.add(dir);
+      } else if (stat?.isSymbolicLink() && !path.extname(slug)) {
         const linked = inspectAlias(dir, retained);
-        if (linked && inspect(linked)?.isDirectory()) directories.add(linked);
+        if (!linked || !inspect(linked)?.isDirectory()) continue;
+        if (moduleSlug(slug)) registerLink(linked, slug);
+        else directories.add(linked);
       }
     }
+    // Unpublished modules disappear from the export. Associate stale files
+    // with the link's slug even when the backing folder is also visible.
+    for (const [target, slug] of linkedDirectories) own(target, slug);
   } else {
     planMaps('', data.maps);
     own(root, '');
@@ -169,7 +199,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   const baseTouched = [...writes, ...prune].some(
     (item) => 'locale' in item && item.locale === config.base_language,
   );
-  return { root, modular, writes, prune, baseTouched };
+  return { root, modular, writes, prune, baseTouched, retained };
 }
 
 type Plan = ReturnType<typeof planPull>;
@@ -276,7 +306,7 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
   return files;
 }
 
-export function applyPull({ root, modular, writes, prune }: Plan) {
+export function applyPull({ root, modular, writes, prune, retained }: Plan) {
   if (!writes.length && !prune.length) return;
   for (const item of writes)
     atomicWrite(
@@ -286,7 +316,7 @@ export function applyPull({ root, modular, writes, prune }: Plan) {
   for (const { file } of prune) fs.unlinkSync(file);
   if (modular) {
     for (const dir of new Set(prune.map((item) => path.dirname(item.file)))) {
-      if (dir === root) continue;
+      if (dir === root || retained.has(dir)) continue;
       try {
         fs.rmdirSync(dir);
       } catch {

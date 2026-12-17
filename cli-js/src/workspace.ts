@@ -22,6 +22,11 @@ export function resolveLinks(file: string, retained = new Set<string>()) {
     const name = parts.shift();
     if (!name || name === '.') continue;
     if (name === '..') {
+      // The OS must traverse this directory before it can follow "..".
+      // A dangling link must never grant access to a different, existing path.
+      if (hops && !fs.lstatSync(current, { throwIfNoEntry: false })?.isDirectory())
+        throw new CliError(5, 'Cannot traverse missing directory in symbolic link: ' + current);
+      retained.add(current);
       current = path.dirname(current);
       continue;
     }

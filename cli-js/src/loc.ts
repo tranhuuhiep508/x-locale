@@ -52,6 +52,12 @@ function layout(cmd: Command) {
   return cmd.addOption(new Option('--layout <layout>', 'File layout').choices(['flat', 'modular']));
 }
 
+function outputDirectory(value: string) {
+  if (!value.trim() || value.startsWith('-'))
+    throw new CliError(2, 'Expected a path for --output-dir. Use ./ for names starting with a dash.');
+  return value;
+}
+
 command('version', 'Show Node CLI and runtime versions').action(() => {
   Object.assign(result, { command: 'version', version, runtime: process.version });
   line(versionText);
@@ -60,7 +66,7 @@ stage(layout(command('init', 'Connect this directory to a project. Run without f
   .option('-k, --api-key <key>', 'Project API key (or X_LOCALE_API_KEY)')
   .option('-u, --api-url <url>', 'Server base URL')
   .option('--web-url <url>', 'Web app URL for review links')
-  .option('-o, --output-dir <dir>', 'Directory for locale files')
+  .option('-o, --output-dir <dir>', 'Directory for locale files', outputDirectory)
   .option('--base-language <locale>', 'Must match the project base language')
   .option('-y, --yes', 'Skip prompts and update existing config')
   .action(async (opts) => {
@@ -81,6 +87,7 @@ for (const [name, description] of Object.entries(commands)) {
   const cmd = layout(command(name, description)).option(
     '--output-dir <dir>',
     'Override locale directory',
+    outputDirectory,
   );
   if (name !== 'push') stage(cmd).option('--locales <list>', 'Comma-separated locale codes');
   if (name === 'push') cmd.option('--full', 'Send all source strings, checking for remote edits');

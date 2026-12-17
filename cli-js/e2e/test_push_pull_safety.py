@@ -13,6 +13,7 @@ from .support import (
     create_test_project,
     publish_strings,
     run_locale,
+    unpublish_strings,
     write_config,
     write_json,
 )
@@ -29,6 +30,51 @@ def _workspace(workspace, api_base_url, project):
         locales=["vi", "en"],
     )
     return workspace / "locales" / ("auth/vi.json" if project.layout == "modular" else "vi.json")
+
+
+def test_module_whitespace_cannot_overwrite_an_existing_draft(
+    workspace, api_base_url, admin_client, modular_project
+):
+    project = modular_project
+    module = create_module(admin_client, project.id, "auth")
+    row = create_string(
+        admin_client, project.id, key="title", source_text="Remote edit", module_id=module["id"]
+    )
+    _workspace(workspace, api_base_url, project)
+    write_json(workspace / "locales/auth /vi.json", {"title": "Stale local"})
+    result = run_locale(workspace, "push", "--json")
+    detail = admin_client.get(f"/api/projects/{project.id}/strings/{row['id']}").json()
+    assert detail["source_text"] == "Remote edit"
+    assert result.returncode == 3, combined_output(result)
+
+
+def test_public_pull_prunes_linked_module_after_last_string_is_unpublished(
+    workspace, api_base_url, admin_client, modular_project
+):
+    project = modular_project
+    module = create_module(admin_client, project.id, "auth")
+    row = create_string(
+        admin_client,
+        project.id,
+        key="title",
+        source_text="Title",
+        module_id=module["id"],
+        translations={"en": "Live"},
+    )
+    publish_strings(admin_client, project.id, [row["id"]])
+    _workspace(workspace, api_base_url, project)
+    root = workspace / "locales"
+    (root / "_store/auth").mkdir(parents=True)
+    (root / "auth").symlink_to("_store/auth", target_is_directory=True)
+    args = ("pull", "--stage", "public", "--locales", "en")
+    first = run_locale(workspace, *args)
+    assert first.returncode == 0, combined_output(first)
+    assert json.loads((root / "auth/en.json").read_text()) == {"title": "Live"}
+    unpublish_strings(admin_client, project.id, [row["id"]])
+    second = run_locale(workspace, *args)
+    assert second.returncode == 0, combined_output(second)
+    assert not (root / "_store/auth/en.json").exists()
+    assert (root / "auth").is_dir()
 
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
