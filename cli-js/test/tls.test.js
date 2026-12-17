@@ -38,14 +38,24 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
     ],
     { cwd, stdio: 'ignore' },
   );
+  const events = [];
+  const trace = (socket, name) => {
+    for (const event of ['end', 'finish', 'close', 'error']) {
+      socket.on(event, (err) => events.push([name, event, err?.code, socket.bytesRead, socket.bytesWritten]));
+    }
+  };
   const server = createServer(
     { cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.3' },
     (req, res) => {
       assert.equal(req.headers['x-api-key'], 'tls-key');
       assert.equal(req.socket.getProtocol(), 'TLSv1.3');
+      events.push(['request', req.headers.connection]);
+      res.on('finish', () => events.push(['response finished']));
       res.end('{"slug":"demo","base_language":"en"}');
     },
   );
+  server.on('connection', socket => trace(socket, 'server'));
+  server.on('tlsClientError', err => events.push(['tlsClientError', err.code]));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const env = { X_LOCALE_API_KEY: 'tls-key', NO_PROXY: '*' };
@@ -64,6 +74,8 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
       upstream.write(head);
       client.pipe(upstream).pipe(client);
     });
+    trace(client, 'client');
+    trace(upstream, 'upstream');
     // Either peer can finish first during TLS shutdown. Stop forwarding to
     // a closed socket while still surfacing unexpected tunnel failures.
     for (const [socket, peer] of [[client, upstream], [upstream, client]]) {
@@ -77,14 +89,22 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => proxy.close());
-  env.HTTPS_PROXY = 'http://127.0.0.1:' + proxy.address().port;
   env.SSL_CERT_FILE = cert;
-  assert.match((await run()).stdout, /Initialized/);
-  assert.equal(tunnels, 0);
-  delete env.NO_PROXY;
-  assert.match((await run()).stdout, /Initialized/);
-  assert.equal(tunnels, 1);
-  env.HTTPS_PROXY = '127.0.0.1:' + proxy.address().port;
-  assert.match((await run()).stdout, /Initialized/);
-  assert.equal(tunnels, 2);
+  const attempts = process.platform === 'darwin' && process.versions.node.startsWith('24.') ? 40 : 1;
+  for (let round = 0; round < attempts; round++) {
+    for (const mode of ['direct', 'proxy', 'bare-proxy']) {
+      events.length = 0;
+      env.HTTPS_PROXY = (mode === 'bare-proxy' ? '' : 'http://') + '127.0.0.1:' + proxy.address().port;
+      if (mode === 'direct') env.NO_PROXY = '*';
+      else delete env.NO_PROXY;
+      const before = tunnels;
+      try {
+        assert.match((await run()).stdout, /Initialized/);
+        assert.equal(tunnels, before + Number(mode !== 'direct'));
+      } catch (err) {
+        console.error('TLS trace', round, mode, JSON.stringify(events));
+        throw err;
+      }
+    }
+  }
 });
