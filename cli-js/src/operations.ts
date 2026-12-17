@@ -142,22 +142,26 @@ async function upload(
     } finally {
       indicator.stop();
     }
-    if (!dryRun) {
-      afterPush(config, plan.entries);
-      remember(
-        config,
-        config.base_language,
-        new Map([...plan.changed].map((k) => [k, local.get(k)!])),
-        plan.partial,
-      );
-    }
   }
   pushReport(config, plan, response, opts, start, ready);
+  if (dryRun || !response) return;
+  // Sync must leave the pending marker and prior history intact until it
+  // has verified the committed draft. A plain push trusts the import response.
+  return function commitUpload() {
+    afterPush(config, plan.entries);
+    remember(
+      config,
+      config.base_language,
+      new Map([...plan.changed].map((k) => [k, local.get(k)!])),
+      plan.partial,
+    );
+  };
 }
 
 export async function push(config: Config, opts: PushOptions) {
   const draft: Config = { ...config, stage: 'draft' };
-  await upload(draft, opts, await prepareUpload(draft, opts));
+  const commitUpload = await upload(draft, opts, await prepareUpload(draft, opts));
+  commitUpload?.();
 }
 
 // Project an import onto the draft for preview only. The real pull always
@@ -183,7 +187,7 @@ function project(snapshot: Snapshot, plan: PushPlan) {
   }
 }
 
-async function prepareDownload(
+async function fetchDownload(
   config: Config,
   opts: PushOptions,
   projection?: Awaited<ReturnType<typeof prepareUpload>>,
@@ -193,6 +197,13 @@ async function prepareDownload(
   const selected = { ...config, locales };
   const snapshot = projection?.shared ?? (await download(config, state, locales));
   if (projection) project(snapshot, projection.plan);
+  return { selected, snapshot };
+}
+
+function prepareDownload(
+  { selected, snapshot }: Awaited<ReturnType<typeof fetchDownload>>,
+  opts: PushOptions,
+) {
   const plan = planPull(selected, snapshot);
   const versions = opts.dryRun ? undefined : fingerprints(plan);
   return { config: selected, snapshot, plan, versions, files: preview(selected, snapshot, plan) };
@@ -211,7 +222,7 @@ async function approve(files: FileChange[], opts: PushOptions, approved: string[
 }
 
 function writeDownload(
-  { config, snapshot, plan, versions, files }: Awaited<ReturnType<typeof prepareDownload>>,
+  { config, snapshot, plan, versions, files }: ReturnType<typeof prepareDownload>,
   opts: PushOptions,
 ) {
   if (!opts.dryRun) {
@@ -237,7 +248,7 @@ function writeDownload(
 }
 
 export async function pull(config: Config, opts: PushOptions) {
-  const prepared = await prepareDownload(config, opts);
+  const prepared = prepareDownload(await fetchDownload(config, opts), opts);
   await approve(prepared.files, opts);
   writeDownload(prepared, opts);
 }
@@ -257,21 +268,24 @@ export async function sync(config: Config, opts: PushOptions) {
   const draft: Config = { ...config, stage: 'draft' };
   const prepared = await prepareUpload(draft, opts, config.stage === 'draft');
   const options = { ...opts, targetsOnly: config.stage === 'public' || opts.targetsOnly };
-  const projected = await prepareDownload(config, options, prepared);
+  const projected = prepareDownload(await fetchDownload(config, options, prepared), options);
   await approve(projected.files, options);
-  await upload(draft, opts, prepared);
+  const commitUpload = await upload(draft, opts, prepared);
   if (opts.dryRun) {
     writeDownload(projected, opts);
     return;
   }
   try {
-    const actual = await prepareDownload(config, options);
+    const downloaded = await fetchDownload(config, options);
+    const { snapshot } = downloaded;
     const check =
-      actual.snapshot.state.stage === 'draft' &&
-      (!actual.snapshot.locale || actual.snapshot.locale === config.base_language)
-        ? actual.snapshot
+      snapshot.state.stage === 'draft' &&
+      (!snapshot.locale || snapshot.locale === config.base_language)
+        ? snapshot
         : await download(draft, await syncState(draft), [config.base_language]);
     verifyUpload(prepared.local, prepared.plan, check, draft);
+    commitUpload?.();
+    const actual = prepareDownload(downloaded, options);
     if (projected.versions && actual.versions) checkUnchanged(projected.versions, actual.versions);
     await approve(actual.files, options, hazards(projected.files));
     writeDownload(actual, opts);

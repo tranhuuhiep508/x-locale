@@ -408,6 +408,167 @@ test('a partial sync compares the base locale separately and leaves source intac
   );
 });
 
+test('failed sync verification protects local edits on subsequent sync and pull', async (t) => {
+  const { api, run, read, write, file } = await workspace(t);
+  await run(0, 'pull');
+  const before = read(index);
+  const edit = '{"title":"Edited locally"}';
+  write('locales/en.json', edit);
+  api.skipImport = true;
+  const failed = JSON.parse(await run(5, 'sync', '--json'));
+  assert.equal(failed.partial, true);
+  assert.match(failed.error.message, /differs after upload/);
+  api.skipImport = false;
+  await run(5, 'sync', '--json');
+  await run(5, 'pull', '--json');
+  assert.equal(read('locales/en.json'), edit);
+  assert.equal(read(index), before);
+  assert.ok(existsSync(file(pending)));
+  assert.equal(api.data.en.title, 'Hello');
+  await run(0, 'sync', '--force');
+  assert.equal(api.data.en.title, 'Edited locally');
+  assert.ok(!existsSync(file(pending)));
+  assert.match(await run(0, 'push'), /Nothing to push/);
+});
+
+test('sync can still download unrelated remote edits while verifying an upload', async (t) => {
+  const { api, run, read, write } = await workspace(t);
+  api.data.en.other = 'Original';
+  await run(0, 'pull');
+  write('locales/en.json', '{"title":"Edited locally","other":"Original"}');
+  api.data.en.other = 'Remote edit';
+  await run(0, 'sync');
+  assert.deepEqual(JSON.parse(read('locales/en.json')), {
+    title: 'Edited locally',
+    other: 'Remote edit',
+  });
+});
+
+test('noncanonical module names cannot bypass draft overwrite checks', async (t) => {
+  const { api, run, file, write } = await workspace(t, 'modular');
+  api.data = {
+    modules: { auth: api.data },
+    unassigned: { en: {}, ja: {} },
+    manifest: { modules: ['auth'], locales: ['en', 'ja'], base_language: 'en' },
+  };
+  for (const name of ['auth ', ' auth', 'Auth', 'auth.v2']) {
+    const dir = file('locales/' + name);
+    mkdirSync(dir);
+    write('locales/' + name + '/en.json', '{"title":"Stale local"}');
+    assert.match(await run(3, 'push', '--json'), /module slug/i);
+    await run(3, 'sync', '--dry-run', '--force', '--json');
+    rmSync(dir, { recursive: true });
+  }
+  assert.equal(api.calls.length, 1);
+  assert.ok(!existsSync(file(index)));
+});
+
+test('duplicate JSON keys block uploads and make pulls require consent', async (t) => {
+  const { api, run, read, write } = await workspace(t);
+  for (const key of ['title', 'ti\\u0074le']) {
+    const text = '{"title":"Unsaved","' + key + '":"Hello",}';
+    write('locales/en.json', text);
+    assert.match(await run(3, 'push', '--force', '--json'), /duplicate.*title/i);
+    await run(3, 'sync', '--json');
+    const preview = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
+    assert.equal(preview.summary.at_risk, 1);
+    await run(5, 'pull', '--json');
+    assert.equal(read('locales/en.json'), text);
+  }
+  assert.ok(!api.calls.some((call) => call.body));
+  await run(0, 'pull', '--force');
+  assert.deepEqual(JSON.parse(read('locales/en.json')), api.data.en);
+  const valid = { title: '"title": "value", }', 'quoted"key': 'title', other: 'title' };
+  write('locales/en.json', JSON.stringify(valid).slice(0, -1) + ',}');
+  await run(0, 'push');
+  assert.deepEqual(api.data.en, valid);
+});
+
+test('blank output paths and missing values cannot redirect writes or consume --dry-run', async (t) => {
+  const { api, run, file, read } = await workspace(t);
+  const original = read(config);
+  for (const value of ['', '   ', '--dry-run', '--force']) {
+    assert.match(await run(2, 'pull', '--output-dir', value, '--json'), /output-dir/);
+    await run(2, 'init', '-y', '-o', value, '--json');
+  }
+  await run(2, 'sync', '--output-dir=', '--json');
+  await run(2, 'push', '--output-dir', '--dry-run');
+  assert.equal(read(config), original);
+  assert.equal(api.calls.length, 1);
+  for (const path of ['en.json', '--dry-run', '--force', '.x-locale/workspace.lock'])
+    assert.ok(!existsSync(file(path)));
+  await run(0, 'pull', '--output-dir', './--dry-run');
+  assert.ok(existsSync(file('--dry-run/en.json')));
+});
+
+test('public pulls prune unpublished translations in linked module directories', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/_store/auth'), { recursive: true });
+  symlinkSync('_store/auth', file('locales/auth'));
+  api.published = { modules: { auth: api.data }, manifest: { modules: ['auth'] } };
+  const args = ['pull', '--stage', 'public', '--locales', 'ja'];
+  await run(0, ...args);
+  assert.match(read('locales/auth/ja.json'), /こんにちは/);
+  api.published = { modules: {}, manifest: { modules: [] } };
+  const preview = JSON.parse(await run(0, ...args, '--dry-run', '--json'));
+  assert.ok(preview.changes.some((c) => c.action === 'delete' && c.locale === 'ja'));
+  write('locales/auth/ja.json', '{"title":"Local edit"}');
+  await run(5, ...args, '--json');
+  assert.match(read('locales/auth/ja.json'), /Local edit/);
+  write('locales/auth/ja.json', JSON.stringify(api.data.ja));
+  await run(0, ...args);
+  assert.ok(!existsSync(file('locales/auth/ja.json')));
+  assert.ok(statSync(file('locales/auth')).isDirectory());
+});
+
+test('a stale linked module cannot prune files outside the locale root', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('outside'));
+  write('outside/ja.json', '{"title":"Unrelated"}');
+  symlinkSync('../outside', file('locales/auth'));
+  api.published = { modules: {}, manifest: { modules: [] } };
+  await run(5, 'pull', '--stage', 'public', '--locales', 'ja', '--force', '--json');
+  assert.match(read('outside/ja.json'), /Unrelated/);
+  assert.ok(!existsSync(file('locales/manifest.json')));
+});
+
+test('a visible backing folder retains the linked module history when pruning', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/storage'));
+  symlinkSync('storage', file('locales/auth'));
+  write('locales/storage/en.json', '{"title":"Local source"}');
+  api.published = { modules: { auth: api.data }, manifest: { modules: ['auth'] } };
+  const args = ['pull', '--stage', 'public', '--locales', 'ja'];
+  await run(0, ...args);
+  api.published = { modules: {}, manifest: { modules: [] } };
+  await run(0, ...args);
+  assert.ok(!existsSync(file('locales/storage/ja.json')));
+  assert.match(read('locales/auth/en.json'), /Local source/);
+});
+
+test('linked modules including _unassigned cannot prune the output root', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  write('locales/ja.json', '{"title":"Unrelated"}');
+  api.published = { modules: {}, manifest: { modules: [] } };
+  for (const slug of ['_unassigned', 'auth']) {
+    const dir = file('locales/' + slug);
+    symlinkSync('.', dir);
+    await run(5, 'pull', '--stage', 'public', '--locales', 'ja', '--force', '--json');
+    assert.match(read('locales/ja.json'), /Unrelated/);
+    rmSync(dir);
+  }
+});
+
+test('multiple module links cannot claim the same stale files', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/_shared'));
+  for (const slug of ['auth', 'home']) symlinkSync('_shared', file('locales/' + slug));
+  write('locales/_shared/ja.json', '{"title":"Local edit"}');
+  api.published = { modules: {}, manifest: { modules: [] } };
+  await run(5, 'pull', '--stage', 'public', '--locales', 'ja', '--force', '--json');
+  assert.match(read('locales/_shared/ja.json'), /Local edit/);
+});
+
 test('existing YAML supports merge defaults and secret keys never appear in errors', async (t) => {
   const { run, write, read, api, url } = await workspace(t);
   write(

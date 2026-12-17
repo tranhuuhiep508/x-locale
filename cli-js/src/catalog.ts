@@ -34,11 +34,22 @@ function parseFile(file: string): unknown {
   } catch (error) {
     throw new Error('Could not read JSON in ' + file + ': ' + message(error));
   }
-  // Match an entire quoted string first so commas inside it are never stripped.
-  const cleaned = text.replace(/"(?:[^"\\]|\\.)*"|,(?=[ \t\r\n]*[}\]])/g, (match) =>
-    match === ',' ? ' ' : match,
-  );
   try {
+    // Locale maps are flat. Scan whole strings so punctuation in translations is
+    // untouched, and decode keys before JSON.parse can discard an earlier value.
+    const keys = new Set<string>();
+    const cleaned = text.replace(
+      /("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?|,(?=[ \t\r\n]*[}\]])/g,
+      (match, token, colon) => {
+        if (match === ',') return ' ';
+        if (colon) {
+          const key: string = JSON.parse(token);
+          if (keys.has(key)) throw new Error('Duplicate JSON key ' + JSON.stringify(key));
+          keys.add(key);
+        }
+        return match;
+      },
+    );
     return JSON.parse(cleaned);
   } catch (error) {
     throw new Error('Invalid JSON in ' + file + ': ' + message(error));
@@ -78,6 +89,8 @@ export function children(dir: string) {
 export const moduleName = (name: string) =>
   !/^[_.]/.test(name) && name.toLowerCase() !== 'manifest.json';
 
+export const moduleSlug = (name: string) => /^[a-z][a-z0-9_-]*$/.test(name);
+
 export function localCatalog(config: Config, forPush = false, base = config.base_language): Catalog {
   const { layout, output_dir: dir } = config;
   const modules: Catalog = new Map();
@@ -98,6 +111,11 @@ export function localCatalog(config: Config, forPush = false, base = config.base
       if (!stat.isFile()) throw new Error('Expected a JSON file, got ' + file);
       if ([...slug].length > 128)
         throw new Error('module slug in ' + folder + ' must be at most 128 characters');
+      if (slug !== '_unassigned' && !moduleSlug(slug))
+        throw new Error(
+          'Invalid module slug ' + JSON.stringify(slug) +
+            '. Start with a lowercase letter and use only lowercase letters, digits, _ or -.',
+        );
       modules.set(slug, source(file));
     }
     if (forPush && !modules.size)

@@ -14,8 +14,8 @@ commands.
 
 ```sh
 cd ~/Downloads
-shasum -a 256 -c x-locale-cli-0.1.1.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.1.1.tgz
+shasum -a 256 -c x-locale-cli-0.1.2.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.1.2.tgz
 loc --version
 loc --help
 ```
@@ -26,7 +26,7 @@ If your proxy blocks npm or you have no internet access, use the same archive
 with `--offline`. It includes all runtime dependencies.
 
 ```sh
-npm install -g --offline ~/Downloads/x-locale-cli-0.1.1.tgz
+npm install -g --offline ~/Downloads/x-locale-cli-0.1.2.tgz
 loc --help
 ```
 
@@ -36,7 +36,7 @@ Install in your home directory. The PATH change applies
 to the current terminal. Run `command -v loc` to check which version is active.
 
 ```sh
-npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.1.1.tgz
+npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.1.2.tgz
 export PATH="$HOME/.local/loc-node/bin:$PATH"
 command -v loc
 ```
@@ -97,7 +97,10 @@ The lock uses `/usr/bin/flock` on Linux or `/usr/bin/perl` on macOS.
 `pull` canonically rewrites selected JSON files, including unchanged files, and
 prunes stale files. It updates the modular manifest according to the config.
 Locale codes for retired languages are valid selectors for cleanup. An empty
-`--locales` argument is an error. Omit the flag to use your configuration.
+`--locales` or `--output-dir` argument is an error. Omit the flag to use your
+configuration. Prefix directory names that start with a dash with `./`.
+Linked module directories must resolve inside the output directory. Pull
+prunes selected stale locale files there and preserves the link and its folder.
 
 ```sh
 loc pull --targets-only                       # Keep editable source files
@@ -116,12 +119,20 @@ upload conflict always requires `--force`. For sync, this flag accepts **both**
 local source uploads and destructive downloads. Preview first. Path, alias,
 case collision, base-language and deletion checks still apply.
 
+Use unique JSON keys in each locale file. Push and sync reject duplicate
+source keys even with `--force`. Pull treats duplicate keys as an unsafe
+overwrite. Module folders must start with a lowercase letter and contain only
+lowercase letters, digits, underscores and hyphens. Rename folders with
+leading or trailing spaces before pushing.
+
 `--full` sends the whole source catalog and checks for overwrites. Push no
 longer accepts `--stage` or `--locales`. Both flags on sync affect its download.
 Dry runs leave local files and history unchanged. Upload previews use the
 server's dry-run import. Sync rechecks the export after uploading. Another
 writer can still change server data between requests. If the download fails
 after an upload, inspect `loc status --all --stage draft` before retrying.
+If sync cannot verify the uploaded draft, the upload stays pending. Inspect
+`loc diff --stage draft` and resolve any differences before forcing a retry.
 
 ### Automation and output
 
@@ -220,7 +231,7 @@ npm ci
 npm pack
 ```
 
-`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.1.tgz`
+`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.2.tgz`
 in `cli-js/`. To bump the package version before building a new archive, run
 `npm version patch --no-git-tag-version` in `cli-js/` and commit both package
 files.
