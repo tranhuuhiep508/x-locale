@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from pathlib import Path
 
 import httpx
-import pytest
 
 from .support import (
     api_key_client,
@@ -24,8 +22,6 @@ from .support import (
     write_config,
     write_json,
 )
-
-pytestmark = pytest.mark.e2e
 
 
 def _unique_key(prefix: str) -> str:
@@ -85,8 +81,7 @@ class TestPushWritesWorkingCopyNotPublish:
         )
         run_locale(workspace, "push")
 
-        consent = ["--force"] if os.environ.get("CLI_E2E_RUNTIME") == "node" else []
-        pull_public = run_locale(workspace, "pull", "--stage", "public", *consent)
+        pull_public = run_locale(workspace, "pull", "--stage", "public", "--force")
         assert pull_public.returncode == 0, combined_output(pull_public)
         vi_public = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
         assert key not in vi_public
@@ -96,7 +91,7 @@ class TestPushWritesWorkingCopyNotPublish:
             assert row is not None
         publish_strings(admin_client, flat_project.id, [row["id"]])
 
-        pull_after = run_locale(workspace, "pull", "--stage", "public", *consent)
+        pull_after = run_locale(workspace, "pull", "--stage", "public", "--force")
         assert pull_after.returncode == 0, combined_output(pull_after)
         vi_after = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
         assert vi_after[key] == "Trước publish"

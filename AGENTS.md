@@ -1,13 +1,13 @@
 # AGENTS.md
 
 x-locale — a monorepo with a FastAPI backend, a
-React/Vite frontend, and a Python CLI. See `README.md` for the product overview
+React/Vite frontend, and the Node.js CLI `loc`. See `README.md` for the product overview
 and `docs/` for the data model and draft/public workflow.
 
 ## Cloud environment instructions
 
 `.agents/environment.json` runs `.agents/install.sh` on setup and launches the backend (`:8000`) and frontend (`:5173`) dev terminals.
-`.agents/install.sh` installs `uv` (symlinked onto `/usr/local/bin`), native PostgreSQL 16 (role `xlocale`, databases `xlocale` and `xlocale_test`), backend dependencies (`uv sync --all-extras`), CLI dependencies including the dev extra (`uv sync --extra dev`), frontend dependencies (`npm ci`), creates `.env` with `AUTH_DEV_BYPASS=true`, applies Alembic migrations, and seeds the Demo App. Do not use `docker compose` for Postgres in cloud environments. Do not re-run installs unless a tool or `node_modules` is missing.
+`.agents/install.sh` installs `uv` (symlinked onto `/usr/local/bin`), native PostgreSQL 16 (role `xlocale`, databases `xlocale` and `xlocale_test`), backend dependencies (`uv sync --all-extras`), the Node CLI (`npm ci --prefix cli-js && npm run build --prefix cli-js`), frontend dependencies (`npm ci`), creates `.env` with `AUTH_DEV_BYPASS=true`, applies Alembic migrations, and seeds the Demo App. Do not use `docker compose` for Postgres in cloud environments. Do not re-run installs unless a tool or `node_modules` is missing.
 
 ### Services
 
@@ -16,7 +16,7 @@ and `docs/` for the data model and draft/public workflow.
 | Postgres | n/a | `sudo pg_ctlcluster 16 main start` (already started by `.agents/install.sh`) | 5432 | Native PostgreSQL 16. The cluster keeps the image locale; the app does not require one. Backend CI covers C, C.UTF-8, en_US.UTF-8, and ICU en-US. Role `xlocale`, databases `xlocale` and `xlocale_test`. |
 | Backend | `backend/` | `uv run python -m app.cli migrate && uv run python -m app.cli seed-demo && uv run uvicorn app.main:app --log-config app/logging.json --host 0.0.0.0 --port 8000 --reload` | 8000 | FastAPI + Postgres. `DATABASE_URL` must be Postgres. Schema via Alembic (not `create_all`). |
 | Frontend | `frontend/`| `npm run dev` | 5173 | Vite; proxies `/api` → backend `:8000` (no path rewrite). |
-| CLI | `cli/` | `uv run --project cli loc <init\|push\|pull\|sync\|status> ...` | n/a | Config-driven via `.x-locale/config.yaml`. |
+| CLI | `cli-js/` | `node cli-js/dist/loc.js <init\|push\|pull\|sync\|status> ...` | n/a | Config-driven via `.x-locale/config.yaml`. |
 
 Start the backend BEFORE the frontend. Vite uses `strictPort: true` on 5173.
 Root `.env` is created from `.env.example` with `AUTH_DEV_BYPASS=true` when the file is missing.
@@ -50,6 +50,6 @@ UI follows the Atmosphere design system in [docs/design-system.md](docs/design-s
 
 - Backend: `cd backend && uv run pytest` (add `-n auto` to run on every core with pytest-xdist, as CI does; each worker gets its own throwaway database). Ruff available via `uv run ruff check`. Requires `TEST_DATABASE_URL`, a Postgres URL that is not equal to `DATABASE_URL`. `scripts/dev.sh` creates `xlocale_test` when Postgres is up.
 - Frontend: `cd frontend && npm run build` (`tsc` via Vite) ; `npm run test` (Vitest).
-- CLI: `cd cli && uv run pytest tests -m "not e2e"` (offline unit tests; e2e markers need a running Postgres server).
+- CLI: `npm test --prefix cli-js` builds and tests the Node CLI. Run `uv run --project backend --extra dev python -m pytest cli-js/e2e` for live API tests with PostgreSQL.
 - E2E: `npm run e2e` (Playwright; one Postgres database per run, ports `:8001` / `:5174`, one worker; does not reuse local `:8000` / `:5173`).
 - Validate backend manually: `GET /health`, `GET /api/auth/me` (session cookie, or bypass when OIDC is unset), `GET /api/bootstrap` with `X-API-Key`.

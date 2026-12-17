@@ -6,8 +6,9 @@ import re
 import subprocess
 
 import pytest
-from tests.e2e import support
-from tests.e2e.support import (
+
+from . import support
+from .support import (
     allocate_cli_database_name,
     reset_allocated_database_url,
     start_backend_server,

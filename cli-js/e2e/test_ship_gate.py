@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 
 import httpx
-import pytest
 import yaml
 
 from .support import (
@@ -21,8 +19,6 @@ from .support import (
     write_config,
     write_json,
 )
-
-pytestmark = pytest.mark.e2e
 
 
 class TestInit:
@@ -379,12 +375,10 @@ class TestSync:
             locales=["vi", "en"],
         )
 
-        consent = ["--force"] if os.environ.get("CLI_E2E_RUNTIME") == "node" else []
-        if consent:
-            blocked = run_locale(workspace, "sync")
-            assert blocked.returncode == 1 and "stray" in blocked.stderr
-            assert (locales_dir / "_unassigned" / "vi.json").exists()
-        result = run_locale(workspace, "sync", *consent)
+        blocked = run_locale(workspace, "sync")
+        assert blocked.returncode == 1 and "stray" in blocked.stderr
+        assert (locales_dir / "_unassigned" / "vi.json").exists()
+        result = run_locale(workspace, "sync", "--force")
         output = combined_output(result)
         assert result.returncode == 0, output
         assert "stray" in output

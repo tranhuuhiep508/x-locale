@@ -73,15 +73,11 @@ test("real CLI push → batch translation → temporary review → atomic public
         "login.email": "Địa chỉ email",
       }),
     );
-    execFileSync(
-      path.join(repo, "cli/.venv/bin/python"),
-      ["-m", "x_locale_cli", "push"],
-      {
-        cwd: directory,
-        env: { ...process.env, PYTHONPATH: path.join(repo, "cli") },
-        stdio: "pipe",
-      },
-    );
+    // This fresh workspace intentionally overwrites the seeded draft values.
+    execFileSync(process.execPath, [path.join(repo, "cli-js/dist/loc.js"), "push", "--force"], {
+      cwd: directory,
+      stdio: "pipe",
+    });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

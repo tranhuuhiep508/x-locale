@@ -1,9 +1,7 @@
 # loc for Node.js
 
 This TypeScript CLI uses Commander.js and runs on Node.js 18+ on macOS and Linux.
-It shares the project configuration, push index and server API with the
-[Python CLI](../cli/README.md).
-Python, uv, admin access and a build toolchain are unnecessary to run it.
+The release archive includes all runtime dependencies.
 
 ## Install globally (recommended)
 
@@ -31,9 +29,9 @@ npm install -g --offline ~/Downloads/x-locale-cli-0.1.0.tgz
 loc --help
 ```
 
-### If you lack permissions or already have a Python `loc`
+### Install without admin rights
 
-Install in your home directory to keep both versions. The PATH change applies
+Install in your home directory. The PATH change applies
 to the current terminal. Run `command -v loc` to check which version is active.
 
 ```sh
@@ -41,6 +39,10 @@ npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-c
 export PATH="$HOME/.local/loc-node/bin:$PATH"
 command -v loc
 ```
+
+If you previously installed `loc` with pip or uv, remove the old installation
+with the same package manager or put the npm bin directory first on your
+`PATH`. Check `loc --version` for the Node.js runtime before continuing.
 
 ## Use in a project
 
@@ -83,8 +85,7 @@ the working copy. A public comparison only describes the published snapshot.
 - **Pending removals and tombstones** block source uploads, including forced
   uploads. Restore the string on x-locale or remove it from local source.
 
-Both CLIs share the [YAML settings](../cli/README.md#config--x-localeconfigyaml),
-version 2 push index and workspace lock. Node also keeps previous translation
+The CLI reads existing version 2 push indexes and keeps previous translation
 text in private, Git-ignored files under `.x-locale/history/`. Removing that
 directory loses previous text and may cause more confirmation prompts. Historical
 source text is shown only when its hash matches the applicable push index.
@@ -157,7 +158,34 @@ For TLS inspection, set `SSL_CERT_FILE` to an approved PEM CA bundle or
 Certificate verification stays enabled. Use `XLOCALE_WEB_URL` for a separate
 review site and `X_LOCALE_JOB_TIMEOUT` to change the 1800-second job wait.
 
-### Migrating an existing Python config
+## Project configuration
+
+`loc init` creates `.x-locale/config.yaml`. This example uses the local demo
+project and reads the API key from `X_LOCALE_API_KEY`.
+
+```yaml
+api_url: http://localhost:8000
+web_url: http://localhost:5173
+project_slug: demo-app
+output_dir: ./locales
+layout: modular
+stage: draft
+base_language: vi
+locales: [vi, en]
+manifest: true
+```
+
+- Set `web_url` when the review site and API use different origins.
+- `stage` selects the working copy (`draft`) or published snapshot (`public`)
+  for downloads. Omit `locales` to fetch all project languages.
+- With `layout: flat`, each locale has one file such as `locales/vi.json`.
+  With `layout: modular`, each module has its own folder such as
+  `locales/auth/vi.json`. Keys stay unchanged inside each file.
+- Modular pulls put strings without a module in `_unassigned/`. Push ignores
+  that folder. Set `manifest: true` to write `manifest.json` under `output_dir`
+  on a modular pull.
+
+### Using an existing config
 
 Use one plain YAML merge key (`<<: *defaults`) per mapping. To combine defaults,
 use a sequence such as `<<: [*project, *shared]`. Explicit settings override
@@ -168,7 +196,7 @@ If `loc status` reports `Invalid project_slug. Expected text.` or a similar
 error, check the named field in `.x-locale/config.yaml`. The Node CLI reads
 unquoted `y`, `Y`, `n` and `N` as YAML booleans. Quote those values when
 they represent text. For example, a project named `y` with output folder
-`n` can use these settings in both CLIs.
+`n` can use these settings.
 
 ```yaml
 project_slug: "y"
@@ -214,12 +242,10 @@ npm run typecheck --prefix cli-js  # Check types without writing files.
 npm run build --prefix cli-js
 node cli-js/dist/loc.js --help
 npm test --prefix cli-js           # Rebuild and run the command tests.
-cd cli
-CLI_E2E_RUNTIME=node uv run --extra dev pytest tests/e2e -m e2e
+uv run --project backend --extra dev python -m pytest cli-js/e2e
 ```
 
-The Node tests use loopback servers, OpenSSL and Python 3 for the lock
-interoperability check. The [shared end-to-end suite](../cli/README.md#e2e-tests-ship-gate)
-requires the backend and PostgreSQL. It runs the same scenarios against the Node
-CLI and checks that Python and Node can alternate in one project. Omit
-`CLI_E2E_RUNTIME` to exercise the legacy implementation.
+The Node tests use loopback servers and OpenSSL. The [end-to-end tests](e2e/)
+use the backend's pytest environment to start a live API and invoke the built
+Node CLI. They use `DATABASE_URL` to connect to PostgreSQL and require a role
+that can create and drop temporary databases.

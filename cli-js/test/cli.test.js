@@ -234,7 +234,7 @@ test('bootstrap, protected config, environment key and overwrite rules', async (
   await run(2, 'pull', '--stage', 'invalid');
 });
 
-test('delta push uses Python index, preserves strings, checks draft and never deletes orphans', async (t) => {
+test('delta push uses v2 push index, preserves strings, checks draft and never deletes orphans', async (t) => {
   const { api, run, file, write, read, url } = await workspace(t);
   write('locales/en.json', '{"title":"Hello","__proto__":"  ,}", "empty":"",}');
   await run(0, 'push', '--dry-run');
@@ -329,15 +329,16 @@ test('modular pull prunes only selected files and rejects aliases before writing
   assert.ok(!existsSync(file('outside')));
 });
 
-test('legacy workspace lock blocks mutations but allows dry runs', async (t) => {
+test('workspace lock blocks mutations but allows dry runs', async (t) => {
   const { run, write, file } = await workspace(t);
   write('locales/en.json', '{}');
   const { openSync, closeSync } = await import('node:fs');
   const fd = openSync(file('.x-locale/workspace.lock'), 'a+');
   t.after(() => closeSync(fd));
-  execFileSync('python3', ['-c', 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX)'], {
-    stdio: ['ignore', 'ignore', 'inherit', fd],
-  });
+  const [helper, ...args] = process.platform === 'darwin'
+    ? ['/usr/bin/perl', '-e', 'flock(STDIN, 6) or die $!']
+    : ['/usr/bin/flock', '-n', '0'];
+  execFileSync(helper, args, { stdio: [fd, 'ignore', 'inherit'] });
   assert.match(await run(1, 'push'), /Another loc command/);
   await run(0, 'push', '--dry-run');
 });
@@ -407,7 +408,7 @@ test('a partial sync compares the base locale separately and leaves source intac
   );
 });
 
-test('existing Python YAML supports merge defaults and secret keys never appear in errors', async (t) => {
+test('existing YAML supports merge defaults and secret keys never appear in errors', async (t) => {
   const { run, write, read, api, url } = await workspace(t);
   write(
     config,
@@ -536,7 +537,7 @@ test('a modular manifest and target files cannot replace an unselected base', as
   assert.ok(!existsSync(file('locales/manifest.json')));
 });
 
-test('HTTP_PROXY accepts host and port without a scheme like Python', async (t) => {
+test('HTTP_PROXY accepts host and port without a scheme', async (t) => {
   const { api, run, env, url } = await workspace(t);
   env.http_proxy = env.HTTP_PROXY = new URL(url).host;
   env.no_proxy = env.NO_PROXY = '';

@@ -16,8 +16,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 import httpx
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-CLI_ROOT = REPO_ROOT / "cli"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPO_ROOT / "backend"
 
 
@@ -49,7 +48,7 @@ def _postgres_base_url() -> str:
 
 
 def redact_database_url(url: str) -> str:
-    """Mask the password in this process. The CLI env does not import SQLAlchemy."""
+    """Mask the password before logging a database URL."""
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -480,10 +479,7 @@ def run_locale(
     env: dict[str, str] | None = None,
     timeout: float = 120.0,
 ) -> CliResult:
-    if os.environ.get("CLI_E2E_RUNTIME") == "node":
-        command = ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), *args]
-    else:
-        command = ["uv", "run", "--project", str(CLI_ROOT), "loc", *args]
+    command = ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), *args]
     merged = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
     if env:
         merged.update(env)

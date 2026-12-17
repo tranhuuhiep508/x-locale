@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 
 import pytest
 
@@ -17,8 +16,6 @@ from .support import (
     write_config,
     write_json,
 )
-
-pytestmark = pytest.mark.e2e
 
 
 def _workspace(workspace, api_base_url, project):
@@ -55,11 +52,9 @@ def test_sync_preserves_json_punctuation_and_empty_sources(
     assert json.loads((workspace / ".x-locale/push-index.json").read_text())["version"] == 2
     listed = admin_client.get(f"/api/projects/{project.id}/strings").json()["items"]
     publish_strings(admin_client, project.id, [row["id"] for row in listed])
-    consent = ["--force"] if os.environ.get("CLI_E2E_RUNTIME") == "node" else []
-    if consent:
-        blocked = run_locale(workspace, "pull", "--stage", "public")
-        assert blocked.returncode == 1 and "--force" in blocked.stderr
-    public = run_locale(workspace, "pull", "--stage", "public", *consent)
+    blocked = run_locale(workspace, "pull", "--stage", "public")
+    assert blocked.returncode == 1 and "--force" in blocked.stderr
+    public = run_locale(workspace, "pull", "--stage", "public", "--force")
     assert public.returncode == 0, combined_output(public)
     assert json.loads(source.read_text()) == strings
 
@@ -199,9 +194,6 @@ def test_push_respects_module_scoped_deleted_keys(
     assert not (workspace / ".x-locale/push-index.pending").exists()
 
 
-@pytest.mark.skipif(
-    os.environ.get("CLI_E2E_RUNTIME") != "node", reason="Node sync safety"
-)
 @pytest.mark.parametrize("layout", ["flat", "modular"])
 def test_public_sync_preserves_draft_and_detects_concurrent_edits(
     workspace, api_base_url, admin_client, layout
