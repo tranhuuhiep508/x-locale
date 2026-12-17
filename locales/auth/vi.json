@@ -16,7 +16,6 @@
   "account_locked": "Tài khoản bị khóa do quá nhiều lần đăng nhập thất bại",
   "oauth_google": "Tiếp tục với Google",
   "oauth_microsoft": "Tiếp tục với Microsoft",
-  "oauth_github": "Tiếp tục với GitHub",
   "terms_agree": "Tôi đồng ý với Điều khoản dịch vụ",
   "privacy_agree": "Tôi đồng ý với Chính sách bảo mật"
 }

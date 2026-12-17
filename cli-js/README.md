@@ -5,11 +5,12 @@ The release archive includes all runtime dependencies.
 
 ## Install globally (recommended)
 
-With Node.js 18+ and npm installed, open [GitHub Releases](https://github.com/tranhuuhiep508/x-locale/releases)
-and choose the newest **loc for Node.js** release (tag `node-cli-v…`).
-Download the `x-locale-cli-<version>.tgz` asset and its `.sha256` file into
-`~/Downloads`. The same package works on macOS and Linux. Use the downloaded
-version in these commands.
+With Node.js 18+ and npm installed, obtain the newest **loc for Node.js**
+`x-locale-cli-<version>.tgz` archive and its `.sha256` checksum from your
+team's release channel (or build the archive locally with `npm pack` — see
+[Build the package](#build-the-package)) and place them in `~/Downloads`. The
+same package works on macOS and Linux. Use the package version in these
+commands.
 
 ```sh
 cd ~/Downloads
@@ -209,14 +210,6 @@ Keep actual booleans such as `manifest` unquoted. Save the file and rerun
 
 ## Build the package
 
-The [CLI E2E workflow](../.github/workflows/cli-e2e.yml) uploads the tested
-archive and checksum as the `loc-node` Actions artifact. On `master`, pushes and
-manual runs publish that artifact to GitHub Releases after the Node matrix
-and CLI end-to-end tests pass. Pull requests only produce the artifact.
-Existing releases are preserved. To publish an update, run `npm version patch
---no-git-tag-version` in `cli-js/` and commit both package files before merging.
-The workflow creates the `node-cli-v<version>` tag at the tested commit.
-
 One teammate with npm registry access can build the archive from the repository
 root and share it through an approved channel. The same file works on macOS
 and Linux.
@@ -228,7 +221,9 @@ npm pack
 ```
 
 `npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.1.tgz`
-in `cli-js/`.
+in `cli-js/`. To bump the package version before building a new archive, run
+`npm version patch --no-git-tag-version` in `cli-js/` and commit both package
+files.
 
 ## Develop and test
 

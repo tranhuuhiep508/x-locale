@@ -28,7 +28,6 @@ def build_modules() -> dict[str, dict[str, str]]:
             "account_locked": "Tài khoản bị khóa do quá nhiều lần đăng nhập thất bại",
             "oauth_google": "Tiếp tục với Google",
             "oauth_microsoft": "Tiếp tục với Microsoft",
-            "oauth_github": "Tiếp tục với GitHub",
             "terms_agree": "Tôi đồng ý với Điều khoản dịch vụ",
             "privacy_agree": "Tôi đồng ý với Chính sách bảo mật",
         },
@@ -598,7 +597,6 @@ def build_modules() -> dict[str, dict[str, str]]:
         "website": "Trang web",
         "twitter": "Twitter",
         "linkedin": "LinkedIn",
-        "github": "GitHub",
         "phone": "Điện thoại",
         "birthday": "Ngày sinh",
         "gender": "Giới tính",
@@ -628,7 +626,6 @@ def build_modules() -> dict[str, dict[str, str]]:
         modules["search"][f"suggestion_{i:02d}"] = f"Gợi ý tìm kiếm {i}"
 
     integrations = [
-        "github",
         "gitlab",
         "bitbucket",
         "slack",

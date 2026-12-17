@@ -1,8 +1,4 @@
 {
-  "github": "Tích hợp Github",
-  "github_connect": "Kết nối Github",
-  "github_disconnect": "Ngắt kết nối Github",
-  "github_status": "Trạng thái kết nối Github",
   "gitlab": "Tích hợp Gitlab",
   "gitlab_connect": "Kết nối Gitlab",
   "gitlab_disconnect": "Ngắt kết nối Gitlab",

@@ -73,19 +73,11 @@ Out of scope: visual snapshots.
 - **One worker** — specs share one Postgres database and reset it in `beforeAll`.
 - On failure: **trace + screenshot** attached to the HTML report.
 
-## CI (PR gate)
+## CI
 
-Workflow: `.github/workflows/e2e.yml` (job name: `e2e`).
+The `e2e` CI job runs on pull requests and on pushes to `master`. CI installs Chromium via `npx playwright install chromium` plus Ubuntu-packaged OS libraries (avoids `playwright install --with-deps`, which can flake when Google's apt mirror has a hash mismatch).
 
-Runs on every pull request and on pushes to `master`. CI installs Chromium via `npx playwright install chromium` plus Ubuntu-packaged OS libraries (avoids `playwright install --with-deps`, which can flake when Google's apt mirror has a hash mismatch).
-
-To block merges:
-
-1. GitHub → **Settings → Branches → Branch protection** for `master`
-2. Enable **Require status checks to pass**
-3. Select **`e2e`** as a required check
-
-Until branch protection is configured, the job still runs on PRs but merge is not blocked automatically.
+To block merges when end-to-end tests fail, configure branch protection on `master` in your Git host to require the `e2e` status check to pass.
 
 ## Resetting demo data locally
 
