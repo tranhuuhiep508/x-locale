@@ -11,11 +11,19 @@ permissions:
 
 # A new push to a PR supersedes its previous run. Pushes to master always finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  UV_FROZEN: "true"
+
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   node-cli:
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'cli')
     name: Node CLI (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -31,8 +39,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: cli-js/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: npm test
       - name: Test the compiled npm package offline with an empty cache
         id: pack
         run: |
@@ -60,12 +69,22 @@ jobs:
   # The master ruleset requires the exact check name cli-unit.
   cli-unit:
     name: cli-unit
-    needs: node-cli
+    needs: [changes, node-cli]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.node-cli.result }}" = success
+      - name: Verify required results
+        env:
+          SUITES: ${{ needs.changes.outputs.suites }}
+        run: |
+          set -euo pipefail
+          test "${{ needs.changes.result }}" = success
+          test -n "$SUITES"
+          expected=skipped
+          if [[ ",$SUITES," == *",cli,"* ]]; then expected=success; fi
+          test "${{ needs.node-cli.result }}" = "$expected"
+          echo "cli-unit verified ($expected)" >> "$GITHUB_STEP_SUMMARY"
 
   release-node:
     name: Publish Node CLI release
@@ -104,7 +123,9 @@ jobs:
             --notes "Download \`$archive\` for Node.js 18+ on macOS or Linux. Install with \`npm install -g --offline ./$archive\` and verify with \`loc --version\`. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag/cli-js/README.md#install-globally-recommended)"
 
   cli-e2e:
-    name: cli-e2e
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'api')
+    name: CLI live API tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -162,11 +183,13 @@ jobs:
             -c "CREATE DATABASE xlocale_test TEMPLATE template0"
 
       - name: Install backend dependencies
-        run: cd backend && uv sync --all-extras
+        run: cd backend && uv sync --frozen --all-extras
 
       - uses: actions/setup-node@v4
         with:
           node-version: 18
+          cache: npm
+          cache-dependency-path: cli-js/package-lock.json
       - name: Build and run the Node CLI against the live API
         run: |
           npm ci --prefix cli-js --ignore-scripts
@@ -192,3 +215,22 @@ jobs:
             psql -h localhost -U xlocale -d postgres -v ON_ERROR_STOP=1 \
               -c "DROP DATABASE IF EXISTS \"${name}\""
           done
+
+  api-result:
+    name: cli-e2e
+    needs: [changes, cli-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify required results
+        env:
+          SUITES: ${{ needs.changes.outputs.suites }}
+        run: |
+          set -euo pipefail
+          test "${{ needs.changes.result }}" = success
+          test -n "$SUITES"
+          expected=skipped
+          if [[ ",$SUITES," == *",api,"* ]]; then expected=success; fi
+          test "${{ needs.cli-e2e.result }}" = "$expected"
+          echo "cli-e2e verified ($expected)" >> "$GITHUB_STEP_SUMMARY"

@@ -15,5 +15,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    coverage: {
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.test.*', 'src/**/*.d.ts', 'src/routeTree.gen.ts'],
+    },
   },
 })

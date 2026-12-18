@@ -1,0 +1,34 @@
+name: Select suites
+on:
+  workflow_call:
+    outputs:
+      suites:
+        value: ${{ jobs.select.outputs.suites }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      suites: ${{ steps.diff.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          FORCE_FULL_CI: ${{ vars.FORCE_FULL_CI }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Use the protected version once the policy is bootstrapped.
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE:.github/ci/changes.py"; then
+            git show "$BASE:.github/ci/changes.py" > "$RUNNER_TEMP/changes.py"
+            python3 -I "$RUNNER_TEMP/changes.py"
+          else
+            python3 -I .github/ci/changes.py
+          fi

@@ -75,9 +75,9 @@ Out of scope: visual snapshots.
 
 ## CI
 
-The `e2e` CI job runs on pull requests and on pushes to `master`. CI installs Chromium via `npx playwright install chromium` plus Ubuntu-packaged OS libraries (avoids `playwright install --with-deps`, which can flake when Google's apt mirror has a hash mismatch).
+The `e2e` check runs on every PR and push to `master`. [CI selection](ci.md) skips the browser suite on documentation-only PRs. Four independent runners execute whole spec files balanced by estimated duration. CI installs Chromium via `npx playwright install --only-shell chromium` plus Ubuntu-packaged OS libraries (avoids `playwright install --with-deps`, which can flake when Google's apt mirror has a hash mismatch).
 
-To block merges when end-to-end tests fail, configure branch protection on `master` in your Git host to require the `e2e` status check to pass.
+The master ruleset requires the `e2e` summary check to pass.
 
 ## Resetting demo data locally
 
