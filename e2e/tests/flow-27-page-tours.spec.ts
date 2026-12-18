@@ -1,6 +1,12 @@
 import { expect, test, type Page } from '../fixtures'
+import { resetDemoDatabase } from '../helpers/database'
 
 test.describe.configure({ mode: 'serial' })
+
+test.beforeAll(() => {
+  // The activity tour starts with an empty history, even after other specs edit Demo App.
+  resetDemoDatabase()
+})
 
 async function projectRole(page: Page, role: 'editor' | null) {
   await page.unrouteAll({ behavior: 'ignoreErrors' })
