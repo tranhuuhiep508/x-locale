@@ -10,11 +10,19 @@ permissions:
 
 # A new push to a PR supersedes its previous run. Pushes to master always finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  UV_FROZEN: "true"
+
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   e2e:
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'browser')
     name: e2e (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -66,7 +74,7 @@ jobs:
           cache-dependency-glob: backend/uv.lock
 
       - name: Install backend dependencies
-        run: cd backend && uv sync --all-extras
+        run: cd backend && uv sync --frozen --all-extras
 
       - name: Build the Node CLI
         run: |
@@ -81,28 +89,38 @@ jobs:
       # One apt-get update covers the Playwright libs and, if the image lacks it, psql.
       - name: Install Playwright OS dependencies and PostgreSQL client
         run: |
-          sudo apt-get update
-          command -v psql || sudo apt-get install -y --no-install-recommends postgresql-client
-          sudo apt-get install -y --no-install-recommends \
-            libasound2t64 \
-            libatk-bridge2.0-0 \
-            libatk1.0-0 \
-            libcairo2 \
-            libcups2 \
-            libdbus-1-3 \
-            libdrm2 \
-            libgbm1 \
-            libnspr4 \
-            libnss3 \
-            libpango-1.0-0 \
-            libx11-6 \
-            libxcb1 \
-            libxcomposite1 \
-            libxdamage1 \
-            libxext6 \
-            libxfixes3 \
-            libxkbcommon0 \
+          packages=(
+            libasound2t64
+            libatk-bridge2.0-0
+            libatk1.0-0
+            libcairo2
+            libcups2
+            libdbus-1-3
+            libdrm2
+            libgbm1
+            libnspr4
+            libnss3
+            libpango-1.0-0
+            libx11-6
+            libxcb1
+            libxcomposite1
+            libxdamage1
+            libxext6
+            libxfixes3
+            libxkbcommon0
             libxrandr2
+          )
+          missing=()
+          command -v psql || missing+=(postgresql-client)
+          for package in "${packages[@]}"; do
+            if [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" != "install ok installed" ]]; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
 
       - name: Assert ICU en-US and create the test database
         env:
@@ -127,7 +145,7 @@ jobs:
         run: |
           cd e2e
           npm ci
-          npx playwright install chromium
+          npx playwright install --only-shell chromium
 
       - name: Test the E2E database name guard
         if: matrix.shard == 1
@@ -135,11 +153,25 @@ jobs:
         working-directory: e2e
 
       - name: Run Playwright E2E
-        run: cd e2e && npm test -- --shard=${{ matrix.shard }}/4
+        working-directory: e2e
+        run: |
+          set -eo pipefail
+          npx playwright test --list --reporter=json > "$RUNNER_TEMP/discovery.json"
+          python3 ../.github/ci/shards.py ${{ matrix.shard }} < "$RUNNER_TEMP/discovery.json" > "$RUNNER_TEMP/specs.txt"
+          npm test -- --test-list="$RUNNER_TEMP/specs.txt"
+          python3 ../.github/ci/shards.py verify "$RUNNER_TEMP/discovery.json" "$RUNNER_TEMP/specs.txt" < test-results/timing.json
         env:
           CI: true
           AI_TRANSLATE_STUB: true
           AI_TRANSLATE_STUB_DELAY_MS: 400
+
+      - name: Publish per-spec durations in milliseconds
+        if: always() && hashFiles('e2e/test-results/timing.json') != ''
+        run: |
+          echo '### Spec durations (ms)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/ci/shards.py times < e2e/test-results/timing.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Drop the run database
         if: always()
@@ -174,9 +206,19 @@ jobs:
   # counts as passing.
   e2e-result:
     name: e2e
-    needs: e2e
+    needs: [changes, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.e2e.result }}" = success
+      - name: Verify required results
+        env:
+          SUITES: ${{ needs.changes.outputs.suites }}
+        run: |
+          set -euo pipefail
+          test "${{ needs.changes.result }}" = success
+          test -n "$SUITES"
+          expected=skipped
+          if [[ ",$SUITES," == *",browser,"* ]]; then expected=success; fi
+          test "${{ needs.e2e.result }}" = "$expected"
+          echo "e2e verified ($expected)" >> "$GITHUB_STEP_SUMMARY"

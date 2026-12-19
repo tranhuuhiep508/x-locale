@@ -25,4 +25,6 @@ e2e/blob-report/
 .playwright-mcp/
 /.claude/worktrees/
 
-frontend/src/lib/api/openapi.d.ts
+backend/.coverage*
+backend/coverage/
+frontend/coverage/

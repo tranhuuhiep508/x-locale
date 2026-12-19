@@ -10,17 +10,27 @@ permissions:
 
 # A new push to a PR supersedes its previous run. Pushes to master always finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  UV_FROZEN: "true"
+
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   frontend:
-    name: frontend-quality
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'frontend')
+    name: Frontend tests and build
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:
@@ -38,12 +48,23 @@ jobs:
         run: cd frontend && npm run lint
 
       - name: Run Vitest unit tests
-        run: cd frontend && npx vitest run
+        working-directory: frontend
+        run: npx vitest run --coverage --coverage.reporter=lcovonly --coverage.reportOnFailure --maxWorkers=2
+
+      - name: Report frontend coverage
+        if: github.event_name == 'pull_request'
+        working-directory: frontend
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          ENFORCE_COVERAGE: ${{ vars.ENFORCE_COVERAGE }}
+        run: python3 ../.github/ci/changed_coverage.py "$BASE" coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build frontend
         run: cd frontend && npm run build
 
   backend:
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'backend')
     name: backend-quality (${{ matrix.locale }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -99,6 +120,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -137,10 +160,15 @@ jobs:
             -c "CREATE DATABASE xlocale_test TEMPLATE template0"
 
       - name: Install dependencies
-        run: cd backend && uv sync --all-extras
+        run: cd backend && uv sync --frozen --all-extras
 
       - name: Lint with Ruff
-        run: cd backend && uv run ruff check
+        if: matrix.locale == 'en_US.UTF-8'
+        run: cd backend && uv lock --check && uv run ruff check
+
+      - name: Exercise required check outcomes
+        if: matrix.locale == 'en_US.UTF-8'
+        run: backend/.venv/bin/python .github/ci/verify_gates.py
 
       - name: Apply migrations and check for drift
         working-directory: backend
@@ -150,11 +178,29 @@ jobs:
 
       # Each xdist worker creates its own xl_test_{epoch}_{hex} database.
       - name: Run pytest
-        run: cd backend && uv run pytest -n auto
+        working-directory: backend
+        env:
+          LOCALE: ${{ matrix.locale }}
+        run: |
+          args=()
+          if [[ "$LOCALE" == en_US.UTF-8 ]]; then
+            args+=(--cov=app --cov-report=lcov:coverage/lcov.info)
+          fi
+          uv run pytest -n auto "${args[@]}"
+
+      - name: Report backend coverage
+        if: github.event_name == 'pull_request' && matrix.locale == 'en_US.UTF-8'
+        working-directory: backend
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          ENFORCE_COVERAGE: ${{ vars.ENFORCE_COVERAGE }}
+        run: python3 ../.github/ci/changed_coverage.py "$BASE" coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
 
   # The benchmark gates on statement counts, which do not depend on the locale,
   # so it runs once (ICU en-US) next to the matrix instead of inside every leg.
   backend-benchmark:
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'benchmark')
     name: backend-benchmark (icu-en-US)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -211,20 +257,159 @@ jobs:
             -c "CREATE DATABASE xlocale_test TEMPLATE template0"
 
       - name: Install dependencies
-        run: cd backend && uv sync --all-extras
+        run: cd backend && uv sync --frozen --all-extras
 
       - name: Benchmark 20k-key imports
         working-directory: backend
         run: uv run python -m benchmarks.imports --check
 
-  # Summary checks for the master ruleset, which matches exact check names.
-  # Matrix jobs report "backend-quality (C)" etc., never the plain name.
-  # always() matters: a skipped required check counts as passing.
+  policy:
+    name: Review changes
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the PR to include the event's base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git merge-base --is-ancestor "$BASE" "$HEAD" || {
+            echo "::error::Update your branch from the target branch and rerun CI."
+            exit 1
+          }
+      - name: Check documentation and workflow formatting
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git diff --check "$BASE...$HEAD" -- '*.md' '.github'
+      - name: Inspect changes using the base policy
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.number }}
+        run: |
+          if git cat-file -e "$BASE:.github/ci/policy.py"; then
+            git show "$BASE:.github/ci/policy.py" > "$RUNNER_TEMP/policy.py"
+          else
+            cp .github/ci/policy.py "$RUNNER_TEMP/policy.py"
+          fi
+          python3 -I "$RUNNER_TEMP/policy.py" >> "$GITHUB_STEP_SUMMARY"
+      - name: Scan introduced commits for secrets
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          curl --retry 3 -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz -o "$RUNNER_TEMP/leaks.tgz"
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  $RUNNER_TEMP/leaks.tgz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/leaks.tgz" gitleaks
+          cd "$RUNNER_TEMP"
+          echo 'title = "CI"' > ci.toml
+          printf '[extend]\nuseDefault = true\n' >> ci.toml
+          ./gitleaks git --config ci.toml --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow --redact --log-opts="$BASE..$HEAD" "$GITHUB_WORKSPACE"
+      - name: Reject new high or critical vulnerabilities
+        if: github.event_name == 'pull_request' && contains(needs.changes.outputs.suites, 'dependencies')
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+      - name: Test the selection and validation rules
+        run: python3 -m unittest discover -s .github/ci
+
+  contract:
+    name: API type drift
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'contract')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      AUTH_DEV_BYPASS: "true"
+      DATABASE_URL: postgresql+psycopg://localhost/xlocale
+      X_LOCALE_SECRET: test-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend --ignore-scripts
+      - name: Compare generated declarations with the committed contract
+        run: |
+          bash .github/ci/generate-api.sh
+          git diff --exit-code HEAD -- frontend/src/lib/api/openapi.d.ts
+          git ls-files --error-unmatch frontend/src/lib/api/openapi.d.ts
+
   backend-quality:
     name: backend-quality
-    needs: backend
+    needs: [changes, backend, backend-benchmark]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.backend.result }}" = success
+      - name: Verify required results
+        env:
+          SUITES: ${{ needs.changes.outputs.suites }}
+        run: |
+          set -euo pipefail
+          test "${{ needs.changes.result }}" = success
+          test -n "$SUITES"
+          expected=skipped
+          if [[ ",$SUITES," == *",backend,"* ]]; then expected=success; fi
+          test "${{ needs.backend.result }}" = "$expected"
+          test "${{ needs.backend-benchmark.result }}" = "$expected"
+      - name: Summarize backend checks
+        if: always()
+        run: |
+          {
+            echo '### Backend checks'
+            echo '| Check | Result |'
+            echo '| --- | --- |'
+            echo '| Migrations and four PostgreSQL locales | ${{ needs.backend.result }} |'
+            echo '| Import benchmark | ${{ needs.backend-benchmark.result }} |'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  frontend-quality:
+    name: frontend-quality
+    needs: [changes, frontend, policy, contract]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify required results
+        env:
+          SUITES: ${{ needs.changes.outputs.suites }}
+        run: |
+          set -euo pipefail
+          test "${{ needs.changes.result }}" = success
+          test -n "$SUITES"
+          expected=skipped
+          if [[ ",$SUITES," == *",frontend,"* ]]; then expected=success; fi
+          test "${{ needs.frontend.result }}" = "$expected"
+          test "${{ needs.policy.result }}" = success
+          contract=skipped
+          if [[ ",$SUITES," == *",contract,"* ]]; then contract=success; fi
+          test "${{ needs.contract.result }}" = "$contract"
+      - name: Summarize checks
+        if: always()
+        run: |
+          {
+            echo "### [PR checks]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            echo '| Check | Result |'
+            echo '| --- | --- |'
+            echo '| Security and test policy | ${{ needs.policy.result }} |'
+            echo '| API contract | ${{ needs.contract.result }} |'
+            echo '| Frontend | ${{ needs.frontend.result }} |'
+          } >> "$GITHUB_STEP_SUMMARY"

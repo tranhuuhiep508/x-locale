@@ -1,0 +1,12 @@
+# Require review of CI and test policy, including the ownership rules themselves.
+/.github/                        @tranhuuhiep508
+/**/conftest.py                  @tranhuuhiep508
+/**/package.json                 @tranhuuhiep508
+/**/tsconfig*.json               @tranhuuhiep508
+/backend/pyproject.toml          @tranhuuhiep508
+/backend/benchmarks/             @tranhuuhiep508
+/frontend/*config.*              @tranhuuhiep508
+/e2e/*config.*                   @tranhuuhiep508
+/e2e/global-*.ts                 @tranhuuhiep508
+/e2e/fixtures.ts                 @tranhuuhiep508
+/e2e/helpers/                    @tranhuuhiep508

@@ -32,7 +32,9 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   forbidOnly: Boolean(process.env.CI),
-  reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : [['list'], ['html']],
+  reporter: process.env.CI
+    ? [['github'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results/timing.json' }]]
+    : [['list'], ['html']],
   timeout: 60_000,
   expect: { timeout: 10_000 },
   use: {
