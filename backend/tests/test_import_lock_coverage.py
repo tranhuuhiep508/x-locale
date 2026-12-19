@@ -173,7 +173,8 @@ def test_rename_into_incoming_key_rejects_without_import_writes(
         )
         assert restored.status_code == 200, restored.text
         after_edit = catalog_state(session_factory, project)
-    status, result = import_result(client, project, kind)
+    reviewed = {"incoming/changed": "Before", "incoming/added": "Leave alone"}
+    status, result = import_result(client, project, kind, previous=reviewed)
     assert status == 200, result
     undone = client.post(f"{root}/activities/batch/{result['batch_id']}/revert")
     assert undone.status_code == 200, undone.text

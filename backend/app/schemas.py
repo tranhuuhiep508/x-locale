@@ -830,6 +830,24 @@ class ImportPayload(BaseModel):
     base_language: str | None = None
 
 
+class CheckedImportPayload(ImportPayload):
+    base_language: str
+    expected_sources: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None]
+
+    @model_validator(mode="after")
+    def check_sources(self):
+        if (self.strings is None) == (self.modules is None):
+            raise ValueError("Provide exactly one of strings or modules")
+        keys = set(self.strings or {})
+        for slug, locales in (self.modules or {}).items():
+            if slug != slug.strip() or set(locales) != {self.base_language}:
+                raise ValueError("Expected canonical module slugs and base-language strings only")
+            keys.update(f"{slug}/{key}" for key in locales[self.base_language])
+        if keys != self.expected_sources.keys():
+            raise ValueError("expected_sources must match the submitted keys exactly")
+        return self
+
+
 class ImportDiffItem(BaseModel):
     key: str
     source_text: str

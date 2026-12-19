@@ -20,7 +20,7 @@ from app.models import Activity, Module, StringEntry, Tag, User
 from app.routers import sync as sync_router
 from app.services import activities, imports, write_transactions
 from app.services.import_lock import acquire_import_lock
-from tests.helpers import json_upload, make_project, publish_strings
+from tests.helpers import checked_payload, json_upload, make_project, publish_strings
 from tests.test_project_members import _add_user
 from tests.test_write_transactions import database_error
 
@@ -71,13 +71,15 @@ def seed_import_project(client, session_factory):
     return project
 
 
-def import_request(project, kind, *, ref=None, module="incoming", dry_run=False):
+def import_request(project, kind, *, ref=None, module="incoming", dry_run=False, previous=None):
     root = f"/api/projects/{ref or project['id']}"
     values = {"changed": "Imported", "added": "Created"}
     params = {"dry_run": dry_run}
     if kind == "cli":
-        return f"{root}/strings/import", {
-            "json": {"modules": {module: {"vi": values}}},
+        return f"{root}/strings/import/checked", {
+            "json": checked_payload(
+                {"modules": {module: {"vi": values}}}, previous or {f"{module}/changed": "Before"}
+            ),
             "headers": {"X-API-Key": project["api_key"]},
             "params": params,
         }
@@ -262,7 +264,9 @@ def test_failed_import_rolls_back_partial_writes_and_releases_lock(
 
     path, kwargs = import_request(project, kind)
     with monkeypatch.context() as patch:
-        patch.setattr(imports, "import_json_data", fail_import)
+        patch.setattr(
+            imports, "import_modular_payload" if kind == "cli" else "import_json_data", fail_import
+        )
         assert client.post(path, **kwargs).status_code == 400
     assert catalog_state(session_factory, project) == before
     assert client.post(path, **kwargs).status_code == 200

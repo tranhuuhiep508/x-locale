@@ -83,7 +83,11 @@ class TestPush:
         assert keys == {"hello", "save"}
 
         write_json(locales_dir / "vi.json", {"hello": "Chào", "save": "Lưu", "new_key": "Mới"})
-        second = run_locale(workspace, "push")
+        rejected = run_locale(workspace, "push", "--force", "--json")
+        assert rejected.returncode == 5
+        with api_key_client(api_base_url, flat_project.api_key) as client:
+            assert list_string_keys(client, flat_project.id) == {"hello", "save"}
+        second = run_locale(workspace, "push", confirm_upload=True)
         assert second.returncode == 0, combined_output(second)
         assert "Updated" in second.stdout or "Created" in second.stdout
 

@@ -217,7 +217,7 @@ def test_push_respects_module_scoped_deleted_keys(
         publish_strings(admin_client, project.id, [home["id"]])
     admin_client.delete(f"{root}/strings/{home['id']}").raise_for_status()
     write_json(source, {"title": "Updated auth"})
-    result = run_locale(workspace, "push")
+    result = run_locale(workspace, "push", confirm_upload=True)
     assert result.returncode == 0, combined_output(result)
     saved = admin_client.get(f"{root}/strings/{auth['id']}")
     saved.raise_for_status()
@@ -256,7 +256,7 @@ def test_public_sync_preserves_draft_and_detects_concurrent_edits(
     assert preview.returncode == 0, combined_output(preview)
     assert not json.loads(preview.stdout)["pull"]["summary"]["base_touched"]
     assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Live"
-    sync = run_locale(workspace, "sync", "--stage", "public")
+    sync = run_locale(workspace, "sync", "--stage", "public", confirm_upload=True)
     assert sync.returncode == 0, combined_output(sync)
     assert json.loads(source.read_text())["title"] == "New draft"
     assert "Nothing to push" in run_locale(workspace, "push").stdout

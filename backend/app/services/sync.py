@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from app.helpers import content_hash, export_key, reject_nul, validate_module_slug
 from app.models import Module, Project, StringEntry, Tag, Translation, TranslationStatus
-from app.schemas import ImportResult, SyncStateOut
+from app.schemas import ImportPayload, ImportResult, SyncStateOut
 from app.services.catalog import owned_module, require_module_in_project
 from app.services.import_bulk import ImportRow, import_rows
 from app.services.key_policy import ambiguous_key
@@ -441,7 +441,7 @@ def import_flat_strings(
     tags: list[Tag] | None = None,
     report_orphans: bool = True,
     partial: bool = False,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     """CLI / source-locale import: `{ key: source_text }` stored as-is."""
     return import_locale_payload(
@@ -454,7 +454,7 @@ def import_flat_strings(
         tags=tags,
         report_orphans=report_orphans,
         partial=partial,
-        reject_deleted=reject_deleted,
+        cli_push=cli_push,
     )
 
 
@@ -502,7 +502,7 @@ def import_locale_payload(
     tags: list[Tag] | None = None,
     report_orphans: bool = True,
     partial: bool = False,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     return import_rows(
         db,
@@ -515,7 +515,7 @@ def import_locale_payload(
         status=status,
         report_orphans=report_orphans,
         partial=partial,
-        reject_deleted=reject_deleted,
+        cli_push=cli_push,
     )
 
 
@@ -530,7 +530,7 @@ def import_modular_payload(
     tags: list[Tag] | None = None,
     report_orphans: bool = True,
     partial: bool = False,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     rows, groups = [], []
     for slug, maps in modules.items():
@@ -555,7 +555,7 @@ def import_modular_payload(
         status=status,
         report_orphans=report_orphans,
         partial=partial,
-        reject_deleted=reject_deleted,
+        cli_push=cli_push,
     )
 
 
@@ -571,7 +571,6 @@ def import_json_data(
     tag_ids: list[UUID] | None = None,
     report_orphans: bool | None = None,
     partial: bool = False,
-    reject_deleted: bool = False,
 ) -> ImportResult:
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="JSON import must be an object")
@@ -593,7 +592,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     strings = data.get("strings")
@@ -609,7 +607,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     if _is_locale_maps(data) and set(data).issubset(project_locales(project)):
@@ -625,7 +622,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     if _is_str_map(data):
@@ -649,7 +645,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     if any(not isinstance(value, str) for value in data.values()):

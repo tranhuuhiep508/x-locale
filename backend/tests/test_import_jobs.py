@@ -189,7 +189,9 @@ def test_small_or_not_opted_in_imports_stay_sync(client, project, monkeypatch, k
     assert response.json()["created"] == 1
 
     monkeypatch.setattr(settings, "import_async_threshold", 1000)
-    path, kwargs = async_request(project, kind)
+    path, kwargs = async_request(
+        project, kind, previous={"incoming/changed": "Imported", "incoming/added": "Created"}
+    )
     response = client.post(path, **kwargs)
     assert response.status_code == 200, response.text
     assert "job_id" not in response.json()
@@ -262,7 +264,9 @@ def test_failed_job_stores_error_and_rolls_back(
     path, kwargs = async_request(project, kind)
     with monkeypatch.context() as patch:
         # The worker runs after the response, so the patch must outlive post().
-        patch.setattr(imports, "import_json_data", fail_import)
+        patch.setattr(
+            imports, "import_modular_payload" if kind == "cli" else "import_json_data", fail_import
+        )
         accepted = client.post(path, **kwargs)
         assert accepted.status_code == 202, accepted.text
         job = poll(client, project, kind, accepted.json()["job_id"])

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.models import Project, TranslationStatus
 from app.schemas import ImportPayload, ImportResult
 from app.services.job_progress import report_progress
-from app.services.sync import import_flat_strings, import_json_data
+from app.services.sync import import_flat_strings, import_json_data, import_modular_payload
 
 
 @dataclass(frozen=True)
@@ -91,14 +91,17 @@ def import_payload(
     db: Session, project: Project, payload: ImportPayload, *, dry_run: bool, partial: bool
 ) -> ImportResult:
     """JSON-body import used by the CLI push command."""
+    validate_import_base_language(project, payload)
     if payload.modules:
-        return import_json_data(
+        return import_modular_payload(
             db,
             project,
-            {"modules": payload.modules},
+            payload.modules,
+            None,
+            report_orphans=not partial,
             dry_run=dry_run,
             partial=partial,
-            reject_deleted=True,
+            cli_push=payload,
         )
     if payload.strings is not None:
         return import_flat_strings(
@@ -108,7 +111,7 @@ def import_payload(
             dry_run=dry_run,
             report_orphans=not partial,
             partial=partial,
-            reject_deleted=True,
+            cli_push=payload,
         )
     raise HTTPException(status_code=400, detail="strings required")
 

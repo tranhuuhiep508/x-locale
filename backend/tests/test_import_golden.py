@@ -12,7 +12,7 @@ from sqlalchemy import select, update
 
 from app.models import Activity, ApiKey, Module, StringEntry, StringTag, Tag, Translation, User
 from app.services.activity_events import classify_event
-from tests.helpers import json_upload, make_project, publish_strings
+from tests.helpers import checked_payload, json_upload, make_project, publish_strings
 
 FIXTURE = Path(__file__).parent / "fixtures/import_golden.json"
 
@@ -165,6 +165,7 @@ def test_frozen_import_state_and_audit(client, session_factory, kind, layout):
         api_key = client.post(f"{root}/api-keys", json={"name": "Golden CLI"}).json()["key"]
         headers = {"X-API-Key": api_key}
     observed = []
+    previous = {("stable/" if layout == "modular" else "") + key: f"Original {key}" for key in ids}
     for stage in ("fresh", "changed", "unchanged", "partial", "overlay"):
         if (
             kind == "xlsx"
@@ -193,8 +194,16 @@ def test_frozen_import_state_and_audit(client, session_factory, kind, layout):
                 else {"strings": values}
             )
             response = client.post(
-                f"{root}/strings/import", json=payload, params=params, headers=headers
+                f"{root}/strings/import/checked",
+                json=checked_payload(payload, previous),
+                params=params,
+                headers=headers,
             )
+            if layout == "flat":
+                previous.update(values)
+            else:
+                for slug, maps in payload["modules"].items():
+                    previous.update({f"{slug}/{key}": value for key, value in maps["vi"].items()})
         elif kind == "json":
 
             def maps(mapping):

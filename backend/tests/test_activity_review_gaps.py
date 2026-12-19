@@ -10,6 +10,7 @@ from app.database import get_db
 from app.main import app
 from app.models import Activity
 from app.services.activities import _sort_feed_rows
+from tests.helpers import checked_payload
 from tests.test_activity_restore_regressions import edit_batch, setup_string
 
 
@@ -71,7 +72,11 @@ def test_invalid_timestamp_outside_preview_cap_rolls_back_all_steps(client):
     _, sid, root, _ = setup_string(client)
     client.post(f"{root}/strings/import", json={"strings": {f"k{i}": "Before" for i in range(25)}})
     batch = client.post(
-        f"{root}/strings/import", json={"strings": {f"k{i}": "After" for i in range(25)}}
+        f"{root}/strings/import/checked",
+        json=checked_payload(
+            {"strings": {f"k{i}": "After" for i in range(25)}},
+            {f"k{i}": "Before" for i in range(25)},
+        ),
     ).json()["batch_id"]
     generator = app.dependency_overrides[get_db]()
     db = next(generator)
@@ -122,7 +127,10 @@ def test_preview_and_execution_follow_same_order_for_repeated_edits(client, monk
         pytest.skip("tzset is unavailable")
     _, sid, root, _ = setup_string(client)
     batch = edit_batch(client, root)
-    second = client.post(f"{root}/strings/import", json={"strings": {"a": "A3"}}).json()["batch_id"]
+    second = client.post(
+        f"{root}/strings/import/checked",
+        json=checked_payload({"strings": {"a": "A3"}}, {"a": "A2"}),
+    ).json()["batch_id"]
     generator = app.dependency_overrides[get_db]()
     db = next(generator)
     try:

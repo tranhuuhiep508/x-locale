@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+
+
+def checked_payload(payload, previous):
+    """Build the CLI request from the draft values reviewed by a test."""
+    keys = list(payload.get("strings", {}))
+    for slug, maps in payload.get("modules", {}).items():
+        keys.extend(f"{slug}/{key}" for key in maps["vi"])
+    return {
+        **payload,
+        "base_language": "vi",
+        "expected_sources": {
+            key: hashlib.sha256(previous[key].encode()).hexdigest() if key in previous else None
+            for key in keys
+        },
+    }
 
 
 def make_project(client, name="Test Project", targets=None, layout="modular"):

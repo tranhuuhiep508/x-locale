@@ -15,7 +15,13 @@ from app.auth import ProjectAccess
 from app.database import DbSession
 from app.limits import IMPORT_MAX_BYTES
 from app.models import Project, TranslationStatus
-from app.schemas import ImportPayload, ImportResult, JobAcceptedOut, SyncStateOut
+from app.schemas import (
+    CheckedImportPayload,
+    ImportPayload,
+    ImportResult,
+    JobAcceptedOut,
+    SyncStateOut,
+)
 from app.services.import_lock import acquire_import_lock
 from app.services.imports import (
     FileImportOptions,
@@ -246,11 +252,22 @@ router.add_api_route(
 )
 
 
+def import_strings_checked(
+    payload: CheckedImportPayload,
+    project: ProjectAccess,
+    db: DbSession,
+    dry_run: Annotated[bool, Query()] = False,
+    partial: Annotated[bool, Query()] = False,
+    prefer: Annotated[str | None, Header()] = None,
+):
+    """Compare the reviewed draft sources under the import locks before writing."""
+    return import_strings_compat(payload, project, db, dry_run, partial, prefer)
+
+
 def import_strings_compat(
     payload: ImportPayload,
     project: ProjectAccess,
     db: DbSession,
-    background_tasks: BackgroundTasks,
     dry_run: Annotated[bool, Query()] = False,
     partial: Annotated[bool, Query()] = False,
     prefer: Annotated[str | None, Header()] = None,
@@ -291,6 +308,16 @@ def import_strings_compat(
 router.add_api_route(
     "/strings/import",
     import_strings_compat,
+    methods=["POST"],
+    response_model=ImportResult,
+    responses=IMPORT_RESPONSES,
+    route_class_override=LimitedImportRoute,
+)
+
+
+router.add_api_route(
+    "/strings/import/checked",
+    import_strings_checked,
     methods=["POST"],
     response_model=ImportResult,
     responses=IMPORT_RESPONSES,

@@ -9,10 +9,11 @@ import {
   type Values,
   type LocaleMaps,
 } from './types.js';
-import { flatten, localCatalog, remoteCatalog } from './catalog.js';
+import { compare, flatten, localCatalog, remoteCatalog } from './catalog.js';
 import { projectRequest, waitForJob } from './client.js';
 import { validateState, validateExport, validateResult, rejectDeleted } from './validation.js';
 import {
+  digest,
   preparePush,
   previous,
   markPending,
@@ -22,8 +23,8 @@ import {
   type PushPlan,
 } from './push-index.js';
 import { planPull, applyPull, preview, fingerprints, checkUnchanged, type FileChange } from './pull.js';
-import { pushReport, pullReport, statusReport } from './report.js';
-import { differences, remember, type Difference } from './comparison.js';
+import { uploadReview, pushReport, pullReport, statusReport } from './report.js';
+import { comparator, differences, remember, type Difference } from './comparison.js';
 import { CliError, consent, line, outcome, progress, result, success, warn } from './output.js';
 
 async function syncState(config: Config) {
@@ -81,6 +82,7 @@ async function prepareUpload(config: Config, opts: PushOptions, syncDraft = fals
   const index = previous(config, true);
   const plan = preparePush(config, modules, local, opts.full ? null : index);
   const risks: Difference[] = [];
+  const expected: Record<string, string | null> = Object.create(null);
   // Never project an upload over a second, unchecked draft read.
   const selection = syncDraft ? select(config, state, opts.targetsOnly) : [];
   const shared = selection.includes(config.base_language)
@@ -89,33 +91,31 @@ async function prepareUpload(config: Config, opts: PushOptions, syncDraft = fals
   if (plan.count) {
     const snapshot = shared ?? (await download(config, state, [config.base_language]));
     const remote = flatten(remoteCatalog(config, snapshot.data, false));
-    const { changes } = differences(config, state, config.base_language, local, remote, index);
-    for (const d of changes) if (plan.changed.has(d.key) && d.kind !== 'push') risks.push(d);
+    const check = comparator(config, state, config.base_language, index);
+    // The index selects candidates. Only this reviewed draft can authorize a write.
+    for (const key of [...plan.changed].sort(compare)) {
+      const text = remote.get(key);
+      expected[key] = text === undefined ? null : digest(text);
+      const change = check(key, local.get(key), text);
+      // Only a genuinely new key may be sent without review. Keep existing
+      // safeguards for missing remote keys and public-only snapshots.
+      if (change && (text !== undefined || change.kind !== 'push')) risks.push(change);
+    }
   }
   if (risks.length) {
-    result.overwrites = risks.map(({ kind, key }) => ({ kind, key }));
-    const conflict = risks.some((d) => d.kind === 'conflict');
-    const reason =
-      (conflict ? 'Conflict with remote edits' : 'Overwrite unverified or newer draft values') +
-      ': ' +
-      risks
-        .slice(0, 30)
-        .map((d) => d.key)
-        .join(', ');
+    const reason = uploadReview(risks, expected, local.size);
     if (opts.dryRun) {
       warn(reason);
-      if (conflict) outcome(5);
-    } else if (conflict && !opts.force)
-      throw new CliError(5, reason + '. Inspect loc diff or use --force to choose local text.');
-    else await consent(reason, opts.force);
+      if (risks.some((d) => d.kind === 'conflict')) outcome(5);
+    } else await consent(reason, 'upload');
   }
-  return { plan, local, start, shared };
+  return { plan, local, start, shared, expected };
 }
 
 async function upload(
   config: Config,
   opts: PushOptions,
-  { plan, local, start }: Awaited<ReturnType<typeof prepareUpload>>,
+  { plan, local, start, expected }: Awaited<ReturnType<typeof prepareUpload>>,
 ) {
   const dryRun = !!opts.dryRun;
   const ready = performance.now();
@@ -126,7 +126,10 @@ async function upload(
     const created = !dryRun && markPending();
     const indicator = progress(dryRun ? 'Checking upload' : 'Uploading changes');
     try {
-      let data = await projectRequest(config, 'strings/import', 'Push', query, plan.payload);
+      let data = await projectRequest(config, 'strings/import/checked', 'Push', query, {
+        ...plan.payload,
+        expected_sources: expected,
+      });
       if (
         isObject(data) &&
         typeof data.job_id === 'string' &&
@@ -138,6 +141,11 @@ async function upload(
       response = data;
     } catch (error) {
       clearRejected(created, error);
+      if (isObject(error) && (error.status === 404 || error.status === 405))
+        throw new CliError(
+          4,
+          'Checked push unavailable. Check the project and upgrade the backend.',
+        );
       throw error;
     } finally {
       indicator.stop();
@@ -218,7 +226,8 @@ async function approve(files: FileChange[], opts: PushOptions, approved: string[
   const risks = hazards(files).filter((r) => !prior.has(r));
   if (!risks.length || opts.dryRun) return;
   result.risks = risks;
-  await consent('Pull would overwrite local data:\n' + risks.slice(0, 20).join('\n'), opts.force);
+  if (!opts.force)
+    await consent('Pull would overwrite local data:\n' + risks.slice(0, 20).join('\n'), 'download');
 }
 
 function writeDownload(

@@ -12,7 +12,7 @@ from app.models import Activity, Job, JobStatus, Project, StringEntry, Translati
 from app.schemas import BatchFilter
 from app.services import translate
 from app.services.strings import filtered_string_query
-from tests.helpers import json_upload, make_project, publish_strings
+from tests.helpers import checked_payload, json_upload, make_project, publish_strings
 
 ERROR = "Base language 'vi' must be edited through source_text."
 
@@ -136,7 +136,10 @@ def test_source_imports_work_with_legacy_targets_without_creating_base_rows(clie
     _, root, old_row = catalog
     values = {"save": "Lưu", "imported": "Mới"}
     if kind == "cli":
-        response = client.post(f"{root}/strings/import", json={"strings": values, "base_language": "vi"})
+        response = client.post(
+            f"{root}/strings/import/checked",
+            json=checked_payload({"strings": values, "base_language": "vi"}, {"save": "Save"}),
+        )
     elif kind == "json":
         response = client.post(f"{root}/import", files=json_upload({"vi": values}))
     else:

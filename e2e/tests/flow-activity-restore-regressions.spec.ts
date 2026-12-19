@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { test, expect, type Page } from '../fixtures'
 import { openStringEditor } from '../helpers/strings'
 
@@ -25,8 +26,12 @@ async function create(page: Page, root: string, key = 'restore_demo') {
 }
 
 async function updateImport(page: Page, root: string) {
-  const response = await page.request.post(`${root}/strings/import`, {
-    data: { strings: { restore_demo: 'A2' } },
+  const response = await page.request.post(`${root}/strings/import/checked`, {
+    data: {
+      base_language: 'vi',
+      strings: { restore_demo: 'A2' },
+      expected_sources: { restore_demo: createHash('sha256').update('A1').digest('hex') },
+    },
   })
   expect(response).toBeOK()
   return (await response.json()).batch_id as string

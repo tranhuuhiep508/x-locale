@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import {
@@ -72,7 +72,7 @@ async function workspace(t, layout = 'flat') {
           },
         };
       }
-    } else if (url.pathname === project + 'strings/import') {
+    } else if (url.pathname === project + 'strings/import/checked') {
       api.onImport?.();
       if (
         !api.skipImport &&
@@ -107,7 +107,26 @@ async function workspace(t, layout = 'flat') {
   }
   await run(0, 'init', '-u', url, '-y');
   mkdirSync(file('locales'));
-  return { api, run, file, read, write, env, url };
+  async function answer(code, reply, ...args) {
+    const terminal = fileURLToPath(new URL('../e2e/terminal.cjs', import.meta.url));
+    const child = spawn(process.execPath, ['--require', terminal, bin, ...args], {
+      cwd,
+      env,
+      timeout: 6000,
+    });
+    let out = '';
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      if (String(chunk).includes('[y/N]')) child.stdin.write(reply + '\n');
+    });
+    child.stderr.on('data', (chunk) => { out += chunk; });
+    const exit = await new Promise((resolve) => child.on('close', resolve));
+    assert.match(out, args[0] === 'pull' ? /Continue/ : /Apply these changes to the remote draft/);
+    assert.doesNotMatch(out, /\x1b\[3[0-9]m/);
+    assert.equal(exit, code, out);
+    return out;
+  }
+  return { api, run, answer, file, read, write, env, url };
 }
 
 const config = '.x-locale/config.yaml';
@@ -127,7 +146,8 @@ for (const layout of ['flat', 'modular']) {
     write(source, '{"title":"Source"}');
     write(other, '{"title":"Unrelated"}');
     const dir = 'app/../locales';
-    await run(0, 'push', '--output-dir', dir, '--force');
+    if (layout === 'flat') api.data.en = {};
+    await run(0, 'push', '--output-dir', dir);
     const body = api.calls.at(-1).body;
     assert.deepEqual(layout === 'flat' ? body.strings : body.modules.home.en, { title: 'Source' });
     assert.equal(JSON.parse(read(index)).output_dir, realpathSync(file('shared/locales')));
@@ -235,7 +255,7 @@ test('bootstrap, protected config, environment key and overwrite rules', async (
 });
 
 test('delta push uses v2 push index, preserves strings, checks draft and never deletes orphans', async (t) => {
-  const { api, run, file, write, read, url } = await workspace(t);
+  const { answer, api, run, file, write, read, url } = await workspace(t);
   write('locales/en.json', '{"title":"Hello","__proto__":"  ,}", "empty":"",}');
   await run(0, 'push', '--dry-run');
   assert.equal(existsSync(file(index)), false);
@@ -249,8 +269,12 @@ test('delta push uses v2 push index, preserves strings, checks draft and never d
   assert.match(await run(0, 'push'), /Nothing to push/);
   assert.equal(api.calls.at(-1).query.stage, 'draft');
   write('locales/en.json', '{"title":"New"}');
-  assert.match(await run(0, 'push'), /Removed locally/);
-  assert.deepEqual(api.calls.at(-1).body, { strings: { title: 'New' }, base_language: 'en' });
+  assert.match(await answer(0, 'y', 'push'), /Removed locally/);
+  assert.deepEqual(api.calls.at(-1).body, {
+    strings: { title: 'New' },
+    base_language: 'en',
+    expected_sources: { title: stored.entries.title },
+  });
   assert.equal(api.calls.at(-1).query.partial, 'true');
   assert.equal(JSON.parse(read(index)).entries.empty, stored.entries.empty);
   api.state.pending_remove = ['title'];
@@ -280,7 +304,7 @@ test('async failure, timeout, recovery and successful polling', async (t) => {
 });
 
 test('pull scope, index, status, sync and incomplete exports', async (t) => {
-  const { api, run, file, read, write } = await workspace(t);
+  const { answer, api, run, file, read, write } = await workspace(t);
   await run(0, 'pull');
   const before = read(index);
   assert.equal(read('locales/en.json'), '{\n  "title": "Hello"\n}\n');
@@ -294,7 +318,7 @@ test('pull scope, index, status, sync and incomplete exports', async (t) => {
   assert.match(await run(1, 'pull'), /Invalid server response/);
   assert.match(read('locales/en.json'), /Edited/);
   api.data.ja = {};
-  assert.match(await run(0, 'sync'), /Sync summary/);
+  assert.match(await answer(0, 'y', 'sync'), /Sync summary/);
   await run(0, 'pull', '--stage', 'public', '--force');
   assert.ok(!existsSync(file(index)));
 });
@@ -365,18 +389,18 @@ test('rejects invalid input before HTTP, including unsafe config overrides', asy
 });
 
 test('invalid import responses force full recovery and explicit rejections leave previous marker alone', async (t) => {
-  const { run, write, file, api, read } = await workspace(t);
+  const { answer, run, write, file, api, read } = await workspace(t);
   api.data.en = {};
   write('locales/en.json', '{"title":"One"}');
   await run(0, 'push');
   const before = read(index);
   write('locales/en.json', '{"title":"Two"}');
   api.result = { created: true, updated: 0 };
-  assert.match(await run(1, 'push'), /invalid import result/);
+  assert.match(await answer(1, 'y', 'push'), /invalid import result/);
   assert.ok(existsSync(file(pending)));
   api.code = 409;
   api.result = { detail: { message: 'conflict', tombstones: ['title'] } };
-  assert.match(await run(1, 'push', '--force'), /Tombstones: title/);
+  assert.match(await answer(1, 'y', 'push'), /Tombstones: title/);
   assert.ok(existsSync(file(pending)));
   assert.equal(read(index), before);
   assert.equal(api.calls.at(-1).query.partial, undefined);
@@ -396,10 +420,10 @@ test('canonical pull sorts numeric and astral keys and rejects a malformed later
 });
 
 test('a partial sync compares the base locale separately and leaves source intact', async (t) => {
-  const { api, run, read, write } = await workspace(t);
+  const { answer, api, read, write } = await workspace(t);
   write('locales/en.json', '{"title":"Different"}');
   api.skipImport = true;
-  const summary = await run(1, 'sync', '--locales', 'ja', '--force');
+  const summary = await answer(1, 'y', 'sync', '--locales', 'ja');
   assert.match(summary, /Source text differs/);
   assert.match(read('locales/en.json'), /Different/);
   assert.deepEqual(
@@ -409,15 +433,15 @@ test('a partial sync compares the base locale separately and leaves source intac
 });
 
 test('failed sync verification protects local edits on subsequent sync and pull', async (t) => {
-  const { api, run, read, write, file } = await workspace(t);
+  const { answer, api, run, read, write, file } = await workspace(t);
   await run(0, 'pull');
   const before = read(index);
   const edit = '{"title":"Edited locally"}';
   write('locales/en.json', edit);
   api.skipImport = true;
-  const failed = JSON.parse(await run(5, 'sync', '--json'));
-  assert.equal(failed.partial, true);
-  assert.match(failed.error.message, /differs after upload/);
+  const failed = await answer(5, 'y', 'sync', '--detailed-exit-codes');
+  assert.match(failed, /differs after upload/);
+  assert.match(failed, /Push completed/);
   api.skipImport = false;
   await run(5, 'sync', '--json');
   await run(5, 'pull', '--json');
@@ -425,19 +449,19 @@ test('failed sync verification protects local edits on subsequent sync and pull'
   assert.equal(read(index), before);
   assert.ok(existsSync(file(pending)));
   assert.equal(api.data.en.title, 'Hello');
-  await run(0, 'sync', '--force');
+  await answer(0, 'y', 'sync', '--force');
   assert.equal(api.data.en.title, 'Edited locally');
   assert.ok(!existsSync(file(pending)));
   assert.match(await run(0, 'push'), /Nothing to push/);
 });
 
 test('sync can still download unrelated remote edits while verifying an upload', async (t) => {
-  const { api, run, read, write } = await workspace(t);
+  const { answer, api, run, read, write } = await workspace(t);
   api.data.en.other = 'Original';
   await run(0, 'pull');
   write('locales/en.json', '{"title":"Edited locally","other":"Original"}');
   api.data.en.other = 'Remote edit';
-  await run(0, 'sync');
+  await answer(0, 'y', 'sync');
   assert.deepEqual(JSON.parse(read('locales/en.json')), {
     title: 'Edited locally',
     other: 'Remote edit',
@@ -464,7 +488,7 @@ test('noncanonical module names cannot bypass draft overwrite checks', async (t)
 });
 
 test('duplicate JSON keys block uploads and make pulls require consent', async (t) => {
-  const { api, run, read, write } = await workspace(t);
+  const { answer, api, run, read, write } = await workspace(t);
   for (const key of ['title', 'ti\\u0074le']) {
     const text = '{"title":"Unsaved","' + key + '":"Hello",}';
     write('locales/en.json', text);
@@ -480,7 +504,7 @@ test('duplicate JSON keys block uploads and make pulls require consent', async (
   assert.deepEqual(JSON.parse(read('locales/en.json')), api.data.en);
   const valid = { title: '"title": "value", }', 'quoted"key': 'title', other: 'title' };
   write('locales/en.json', JSON.stringify(valid).slice(0, -1) + ',}');
-  await run(0, 'push');
+  await answer(0, 'y', 'push');
   assert.deepEqual(api.data.en, valid);
 });
 
@@ -804,11 +828,11 @@ test('empty selections and irrelevant push flags fail before HTTP or locking', a
 });
 
 test('public sync protects drafts through the next push and public pull needs consent', async (t) => {
-  const { api, run, read, write } = await workspace(t);
+  const { answer, api, run, read, write } = await workspace(t);
   await run(0, 'pull');
   api.published = structuredClone(api.data);
   write('locales/en.json', '{"title":"New draft"}');
-  await run(0, 'sync', '--stage', 'public', '--force');
+  await answer(0, 'y', 'sync', '--stage', 'public', '--force');
   assert.equal(JSON.parse(read('locales/en.json')).title, 'New draft');
   assert.equal(api.data.en.title, 'New draft');
   assert.match(await run(0, 'push'), /Nothing to push/);
@@ -817,7 +841,7 @@ test('public sync protects drafts through the next push and public pull needs co
   assert.equal(JSON.parse(read('locales/en.json')).title, 'New draft');
   await run(0, 'pull', '--stage', 'public', '--force');
   assert.equal(JSON.parse(read('locales/en.json')).title, 'Hello');
-  assert.match(await run(1, 'push'), /--force/);
+  assert.match(await run(1, 'push'), /interactive terminal/);
   assert.equal(api.data.en.title, 'New draft');
 });
 
@@ -836,7 +860,7 @@ test('retired locales are pruned consistently, empty target selection never wide
 });
 
 test('three-way status, diff, conflict safety, convergence and target-only differences', async (t) => {
-  const { run, api, write, read } = await workspace(t);
+  const { answer, run, api, write, read } = await workspace(t);
   await run(0, 'pull');
   api.data.en.title = 'Remote';
   const status = JSON.parse(await run(1, 'status', '--json'));
@@ -847,9 +871,10 @@ test('three-way status, diff, conflict safety, convergence and target-only diffe
   assert.equal(diff.changes[0].previous, 'Hello');
   assert.equal(diff.changes[0].local, 'Local');
   assert.equal(diff.changes[0].remote, 'Remote');
-  for (const cmd of ['push', 'sync']) assert.match(await run(1, cmd), /[Cc]onflict.*|--force/);
+  for (const cmd of ['push', 'sync']) assert.match(await run(1, cmd), /Conflict/);
   assert.ok(!api.calls.some((c) => c.body));
-  await run(0, 'push', '--force');
+  await run(1, 'push', '--force');
+  await answer(0, 'y', 'push');
   assert.equal(api.data.en.title, 'Local');
   write('locales/ja.json', '{"title":"Edited"}');
   await run(0, 'status');
@@ -881,11 +906,12 @@ test('previews protect malformed files, project the upload and never write state
 });
 
 test('first upload requires consent for uncertain text and full upload protects remote edits', async (t) => {
-  const { run, api, write } = await workspace(t);
+  const { answer, run, api, write } = await workspace(t);
   write('locales/en.json', '{"title":"Local"}');
-  assert.match(await run(5, 'push', '--detailed-exit-codes'), /--force/);
+  assert.match(await run(5, 'push', '--detailed-exit-codes'), /interactive terminal/);
   assert.ok(!api.calls.some((c) => c.body));
-  await run(0, 'push', '--force');
+  await run(1, 'push', '--force');
+  await answer(0, 'y', 'push');
   api.data.en.title = 'Changed elsewhere';
   await run(1, 'push', '--full');
   assert.equal(api.data.en.title, 'Changed elsewhere');
@@ -974,32 +1000,11 @@ test('a separate production export preserves history and hash-only diffs omit pr
 });
 
 test('interactive overwrite prompts default to no and accept explicit confirmation', async (t) => {
-  const { read, write, file, env } = await workspace(t);
+  const { read, write, answer } = await workspace(t);
   write('locales/en.json', '{"title":"Edited"}');
-  write(
-    'tty.cjs',
-    "for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,'isTTY',{value:true});",
-  );
-  const { spawn } = await import('node:child_process');
-  async function answer(reply) {
-    const child = spawn(process.execPath, [bin, 'pull', '--stage', 'public'], {
-      cwd: file('.'),
-      env: { ...env, NO_COLOR: '1', NODE_OPTIONS: '--require ./tty.cjs' },
-      timeout: 6000,
-    });
-    let out = '';
-    child.stdout.on('data', (chunk) => {
-      out += chunk;
-      if (String(chunk).includes('[y/N]')) child.stdin.write(reply + '\n');
-    });
-    const exit = await new Promise((resolve) => child.on('close', resolve));
-    assert.match(out, /Continue/);
-    assert.doesNotMatch(out, /\x1b\[3[0-9]m/);
-    return exit;
-  }
-  assert.equal(await answer(''), 1);
+  await answer(1, '', 'pull', '--stage', 'public');
   assert.match(read('locales/en.json'), /Edited/);
-  assert.equal(await answer('y'), 0);
+  await answer(0, 'y', 'pull', '--stage', 'public');
   assert.match(read('locales/en.json'), /Hello/);
 });
 
@@ -1019,7 +1024,7 @@ test('public-only keys are never silently recreated in the draft after a public 
   const { api, run } = await workspace(t);
   api.published = { en: { old_name: 'Live' }, ja: {} };
   await run(0, 'pull', '--stage', 'public');
-  assert.match(await run(1, 'push'), /--force/);
+  assert.match(await run(1, 'push'), /interactive terminal/);
   assert.ok(!api.calls.some((c) => c.body));
 });
 
@@ -1061,15 +1066,15 @@ test('sync shares a draft snapshot for conflict checks and pull projection', asy
 test('an edit during upload invalidates consent before any download writes', async (t) => {
   const { api, run, write, read } = await workspace(t);
   await run(0, 'pull');
-  write('locales/en.json', '{"title":"Source upload"}');
+  write('locales/en.json', '{"title":"Hello","added":"Source upload"}');
   write('locales/ja.json', '{first broken file');
   api.onImport = () => write('locales/ja.json', '{second broken file');
   const output = JSON.parse(await run(5, 'sync', '--force', '--json'));
   assert.equal(output.partial, true);
   assert.match(output.error.message, /changed.*ja.json/);
-  assert.equal(api.data.en.title, 'Source upload');
+  assert.equal(api.data.en.added, 'Source upload');
   assert.equal(read('locales/ja.json'), '{second broken file');
-  assert.equal(read('locales/en.json'), '{"title":"Source upload"}');
+  assert.equal(read('locales/en.json'), '{"title":"Hello","added":"Source upload"}');
 });
 
 test('bare invocation shows usage instead of an internal Commander error', async () => {
@@ -1077,4 +1082,76 @@ test('bare invocation shows usage instead of an internal Commander error', async
   assert.equal(result.code, 2);
   assert.match(result.stderr, /Usage: loc/);
   assert.doesNotMatch(result.stderr, /outputHelp/);
+});
+
+test('restoring an older branch requires review even when the index matches the remote', async (t) => {
+  const { run, api, answer, read, write, file } = await workspace(t);
+  await run(0, 'pull');
+  const before = read(index);
+  write('locales/en.json', '{"title":"Old branch","new":"New"}');
+  for (const args of [['push'], ['push', '--full'], ['sync', '--force']]) {
+    const blocked = JSON.parse(await run(5, ...args, '--json'));
+    assert.equal(blocked.overwrites[0].remote, 'Hello');
+    assert.equal(blocked.overwrites[0].local, 'Old branch');
+  }
+  const cancelled = await answer(1, '', 'push');
+  assert.match(cancelled, /Remote\s+"Hello"/);
+  assert.match(cancelled, /Local\s+"Old branch"/);
+  assert.equal(read(index), before);
+  assert.ok(!existsSync(file(pending)));
+  assert.ok(!api.calls.some((call) => call.body));
+  await answer(0, 'yes', 'push');
+  assert.deepEqual(api.calls.at(-1).body.expected_sources, {
+    title: JSON.parse(before).entries.title,
+    new: null,
+  });
+  assert.deepEqual(api.data.en, { title: 'Old branch', new: 'New' });
+});
+
+test('a reviewed conflict uses the live draft hash and rejects races without writing files', async (t) => {
+  const { api, run, answer, write, read, file } = await workspace(t);
+  await run(0, 'pull');
+  const before = read(index);
+  api.data.en.title = 'New remote';
+  write('locales/en.json', '{"title":"Local"}');
+  api.code = 409;
+  api.result = { detail: { message: 'Draft changed', conflicts: [{ key: 'title' }] } };
+  const output = await answer(5, 'y', 'sync', '--detailed-exit-codes');
+  assert.match(output, /Previous\s+"Hello"/);
+  assert.match(output, /Conflict: "title"/);
+  const { createHash } = await import('node:crypto');
+  assert.equal(
+    api.calls.at(-1).body.expected_sources.title,
+    createHash('sha256').update('New remote').digest('hex'),
+  );
+  assert.equal(read(index), before);
+  assert.equal(read('locales/en.json'), '{"title":"Local"}');
+  assert.ok(!existsSync(file(pending)));
+});
+
+test('unsupported checked imports never fall back to a legacy write', async (t) => {
+  const { api, run, write, file } = await workspace(t);
+  api.code = 404;
+  write('locales/en.json', '{"new":"New"}');
+  assert.match(await run(4, 'push', '--json'), /upgrade the backend/);
+  assert.deepEqual(
+    api.calls.filter((call) => call.body).map((call) => call.path),
+    ['/api/projects/demo/strings/import/checked'],
+  );
+  assert.ok(!existsSync(file(index)));
+  assert.ok(!existsSync(file(pending)));
+});
+
+test('container pull downloads every project locale and force only replaces local files', async (t) => {
+  const { api, run, write, read } = await workspace(t);
+  api.state.locales.push('fr');
+  api.data.fr = { title: 'Bonjour' };
+  write(config, read(config).replace(/^locales:.*(?:\n  - .*)*/m, 'locales: []'));
+  await run(0, 'pull');
+  for (const [locale, data] of Object.entries(api.data))
+    assert.deepEqual(JSON.parse(read('locales/' + locale + '.json')), data);
+  write('locales/fr.json', '{"title":"Old"}');
+  await run(0, 'pull', '--force');
+  assert.deepEqual(JSON.parse(read('locales/fr.json')), api.data.fr);
+  assert.ok(!api.calls.some((call) => call.body));
 });

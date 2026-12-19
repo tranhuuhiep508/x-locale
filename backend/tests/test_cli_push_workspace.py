@@ -6,12 +6,14 @@ import uuid
 import pytest
 
 from app.config import settings
-from tests.helpers import json_upload, make_project, publish_strings
+from tests.helpers import checked_payload, json_upload, make_project, publish_strings
 
 
-def push(client, pid, strings, **kwargs):
+def push(client, pid, strings, *, previous=None, **kwargs):
     response = client.post(
-        f"/api/projects/{pid}/strings/import", json={"strings": strings}, **kwargs
+        f"/api/projects/{pid}/strings/import/checked",
+        json=checked_payload({"strings": strings}, previous or {}),
+        **kwargs,
     )
     assert response.status_code in (200, 202), response.text
     result = response.json()
@@ -152,6 +154,7 @@ def test_cli_batch_metadata_scope_and_publication(client, monkeypatch, backgroun
         client,
         pid,
         {"changed": "Mới", "new": "Xin chào"},
+        previous={"changed": "Cũ"},
         headers={"Prefer": "respond-async"} if background else {},
     )
     batch = workspace(client, pid, result["batch_id"])
@@ -221,7 +224,7 @@ def test_noop_and_dry_run_pushes_have_no_workspace(client):
     pid = make_project(client)["id"]
     push(client, pid, {"a": "A"})
     for params in ({}, {"dry_run": True}):
-        result = push(client, pid, {"a": "A"}, params=params)
+        result = push(client, pid, {"a": "A"}, previous={"a": "A"}, params=params)
         assert (
             client.get(f"/api/projects/{pid}/cli-push-batches/{result['batch_id']}").status_code
             == 404
@@ -534,7 +537,9 @@ def test_save_draft_keeps_public_snapshots_and_can_be_undone(client):
             "status": "public",
         },
     )
-    pushed = push(client, pid, {"existing": "New source", "new": "New"})
+    pushed = push(
+        client, pid, {"existing": "New source", "new": "New"}, previous={"existing": "Old source"}
+    )
     before = workspace(client, pid, pushed["batch_id"])
     public_before = client.get(f"{root}/export", params={"stage": "public"}).json()
     saved = client.post(

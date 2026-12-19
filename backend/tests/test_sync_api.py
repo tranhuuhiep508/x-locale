@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 
-from tests.helpers import _json_upload, _make_project, publish_strings
+from tests.helpers import _json_upload, _make_project, checked_payload, publish_strings
 
 
 def test_export_stage_all_and_locale_filter(client):
@@ -137,8 +137,11 @@ def test_strings_import_modules_payload_keeps_key_and_module(client):
     )
 
     r = client.post(
-        f"/api/projects/{pid}/strings/import",
-        json={"modules": {"auth": {"vi": {"auth.email": "Địa chỉ email", "password": "Mật khẩu"}}}},
+        f"/api/projects/{pid}/strings/import/checked",
+        json=checked_payload(
+            {"modules": {"auth": {"vi": {"auth.email": "Địa chỉ email", "password": "Mật khẩu"}}}},
+            {"auth/auth.email": "Email"},
+        ),
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -167,8 +170,8 @@ def test_strings_import_partial_skips_orphans(client):
         json={"strings": {"keep": "A", "other": "B"}},
     )
     r = client.post(
-        f"/api/projects/{pid}/strings/import",
-        json={"strings": {"keep": "A2"}},
+        f"/api/projects/{pid}/strings/import/checked",
+        json=checked_payload({"strings": {"keep": "A2"}}, {"keep": "A"}),
         params={"partial": True},
     )
     assert r.status_code == 200, r.text
@@ -193,8 +196,8 @@ def test_strings_import_partial_modular_one_key(client):
         },
     )
     r = client.post(
-        f"/api/projects/{pid}/strings/import",
-        json={"modules": {"auth": {"vi": {"a": "1-up"}}}},
+        f"/api/projects/{pid}/strings/import/checked",
+        json=checked_payload({"modules": {"auth": {"vi": {"a": "1-up"}}}}, {"auth/a": "1"}),
         params={"partial": True},
     )
     assert r.status_code == 200, r.text

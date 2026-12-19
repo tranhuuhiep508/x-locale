@@ -100,11 +100,22 @@ Project setting chooses the default; export query param overrides.
 5. Deleting a currently public string sets `pending_delete`. Public export still ships the snapshot until you publish that delete. Publishing the delete sets `deleted_at` (soft tombstone) rather than hard-deleting. Deleting any draft sets `deleted_at` immediately, including drafts with a historical snapshot. **Restore** revives a tombstone as a draft, preserving working content and the historical published snapshot; it stays out of public export until explicitly published. Canceling a pending deletion preserves publication status and the current public snapshot. **Discard delete** only cancels pending removals. The same key can be created again while a tombstone exists. Default JSON and Excel file imports also revive tombstones as drafts; an explicit `status=public` import publishes the imported working copy with the usual published-key collision checks.
 6. Default imports update working content without publishing live strings. JSON / Excel `status=public` explicitly publishes the final imported working copy, including newly created or revived strings, with the usual published-key collision checks.
 
-CLI `POST /strings/import` rejects an entire request containing a pending-delete
+CLI 0.2.0 uses `POST /strings/import/checked` with `base_language` and a complete
+`expected_sources` map. Each flat key or modular `slug/key` maps to the lowercase
+SHA-256 hex digest of the reviewed UTF-8 draft source, or `null` for a new key.
+An empty string has its own digest. Checked uploads accept base language text
+only. Missing or extra expectations return HTTP 422. Both immediate and queued
+writes compare all expectations under row locks in the import transaction.
+A mismatch rejects the batch with HTTP 409 `stale_cli_push` and a list of
+`conflicts`. This comparison tracks text, so a change back to the same text
+passes. The legacy `POST /strings/import` allows previews, creates and unchanged
+values. Any update rejects the whole write with HTTP 409 `cli_upgrade_required`.
+
+Both CLI endpoints reject an entire request containing a pending-delete
 key or a tombstoned key without a live replacement (HTTP 409,
-`push_deleted_keys`). It never implicitly restores strings; general JSON upload
-imports retain restoration behavior. CLI payloads may provide `base_language`;
-a mismatch returns HTTP 409, `base_language_mismatch`, before content writes.
+`push_deleted_keys`). General JSON uploads retain restoration behavior.
+A mismatched `base_language` returns HTTP 409 `base_language_mismatch` before
+content writes.
 `GET /sync-state` includes all project `locales` and omits tombstones shadowed by
 live replacement keys. Explicitly empty source values in JSON imports remain
 empty; a newly imported target-only key still uses the key as its initial source.

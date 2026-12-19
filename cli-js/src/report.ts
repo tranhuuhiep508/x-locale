@@ -15,6 +15,36 @@ function section(title: string, items: string[], total = items.length, code = 0)
     line('  … and ' + (total - Math.min(limit, items.length)) + ' more');
 }
 
+export function uploadReview(
+  risks: Difference[],
+  expected: Record<string, string | null>,
+  total: number,
+) {
+  result.overwrites = risks;
+  const creates = Object.values(expected).filter((hash) => hash === null).length;
+  const updates = risks.filter((d) => d.remote !== undefined).length;
+  const conflicts = risks.filter((d) => d.kind === 'conflict').length;
+  const lines = [
+    'Draft upload · ' +
+      creates +
+      ' new · ' +
+      updates +
+      ' to overwrite · ' +
+      (total - creates - updates) +
+      ' skipped or identical',
+  ];
+  if (conflicts) lines.push('Conflicts requiring review · ' + conflicts);
+  for (const d of risks) {
+    const label =
+      d.kind === 'conflict' ? 'Conflict' : d.remote === undefined ? 'Recreate' : 'Overwrite';
+    lines.push('  ' + label + ' ' + JSON.stringify(d.key));
+    if (d.previous !== undefined) lines.push('    Previous  ' + JSON.stringify(d.previous));
+    lines.push('    Remote    ' + (JSON.stringify(d.remote) ?? '(missing)'));
+    lines.push('    Local     ' + JSON.stringify(d.local));
+  }
+  return lines.join('\n');
+}
+
 export function pushReport(
   config: Config,
   plan: PushPlan,

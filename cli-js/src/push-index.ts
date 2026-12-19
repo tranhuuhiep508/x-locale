@@ -14,7 +14,7 @@ import { readText, atomicWrite } from './workspace.js';
 
 const index = '.x-locale/push-index.json';
 const pending = '.x-locale/push-index.pending';
-const rejected = new Set([400, 401, 403, 404, 409, 413, 415, 422]);
+const rejected = new Set([400, 401, 403, 404, 405, 409, 413, 415, 422]);
 
 export function scope(config: Config) {
   return {

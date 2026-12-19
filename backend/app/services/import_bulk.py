@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,12 +27,20 @@ from app.models import (
     Translation,
     TranslationStatus,
 )
-from app.schemas import ImportDiff, ImportDiffItem, ImportResult
+from app.schemas import (
+    CheckedImportPayload,
+    ImportDiff,
+    ImportDiffItem,
+    ImportPayload,
+    ImportResult,
+)
 from app.services.activity_bulk import insert_rows, update_rows
 from app.services.activity_events import classify_event
 from app.services.job_progress import report_progress
 from app.services.key_policy import ambiguous_key
 from app.services.write_transactions import retryable_write_conflict
+
+logger = logging.getLogger(__name__)
 
 IMPORT_DIFF_SAMPLE = 100
 # Strings and translations, tag links, activities.
@@ -327,6 +337,67 @@ def _validate(
                 )
 
 
+def _check_push_sources(
+    catalog: _Catalog, rows: list[ImportRow], project: Project, payload: ImportPayload
+) -> None:
+    """Use the same locked catalog as the write, including in background jobs."""
+    modules = _module_ids(catalog)
+    checked = isinstance(payload, CheckedImportPayload)
+    conflicts = []
+    for row in rows:
+        # An unknown module is a new scope, never the unassigned scope.
+        if isinstance(row.module, str) and row.module not in modules:
+            entry = None
+        else:
+            mid = modules[row.module] if isinstance(row.module, str) else row.module
+            entry = _lookup(
+                catalog,
+                row.key,
+                mid,
+                scoped=row.scoped,
+                allow_duplicates=project.allow_duplicate_keys,
+            )
+        label = row.label if row.label is not None else row.key
+        if checked:
+            actual = hashlib.sha256(entry["source_text"].encode()).hexdigest() if entry else None
+            if payload.expected_sources[label] == actual:
+                continue
+            reason = "source_changed" if entry else "source_missing"
+        else:
+            if not entry:
+                continue
+            translations = catalog.translations.get(entry["id"], {})
+            if all(
+                value
+                == (
+                    entry["source_text"]
+                    if locale == project.base_language
+                    else translations.get(locale, {}).get("value", "")
+                )
+                for locale, value in row.values.items()
+            ):
+                continue
+            reason = "unchecked_update"
+        conflicts.append({"key": label, "reason": reason})
+    if conflicts:
+        code = "stale_cli_push" if checked else "cli_upgrade_required"
+        logger.warning(
+            "CLI push rejected code=%s project_id=%s conflicts=%s", code, project.id, len(conflicts)
+        )
+        raise HTTPException(
+            409,
+            detail={
+                "code": code,
+                "message": (
+                    "Remote draft changed since review. Run loc diff --stage draft and retry."
+                    if checked
+                    else "Upgrade to loc 0.2.0 or later to update existing draft values."
+                ),
+                "conflicts": conflicts,
+            },
+        )
+
+
 def _create_references(
     db: Session,
     project: Project,
@@ -426,7 +497,7 @@ def import_rows(
     status: TranslationStatus = TranslationStatus.draft,
     partial: bool = False,
     report_orphans: bool = True,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     if status == TranslationStatus.public:
         from app.services.strings import lock_publication
@@ -446,8 +517,13 @@ def import_rows(
         _check_import_locks(catalog, set(keys), refs, locked_entries, locked_modules)
     report_progress(db, "validating")
     _validate(
-        catalog, rows, reject_deleted=reject_deleted, allow_duplicates=project.allow_duplicate_keys
+        catalog,
+        rows,
+        reject_deleted=cli_push is not None,
+        allow_duplicates=project.allow_duplicate_keys,
     )
+    if cli_push is not None and (not dry_run or isinstance(cli_push, CheckedImportPayload)):
+        _check_push_sources(catalog, rows, project, cli_push)
     modules = _create_references(
         db,
         project,

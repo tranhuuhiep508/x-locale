@@ -7,7 +7,7 @@ import io
 from openpyxl import Workbook
 
 from app.excel import FLAT_SHEET, UNASSIGNED_SHEET
-from tests.helpers import json_upload, make_project, publish_strings
+from tests.helpers import checked_payload, json_upload, make_project, publish_strings
 
 
 def _modules(client, pid):
@@ -244,8 +244,8 @@ def test_flat_import_updates_existing_key_without_moving_module(client):
         json={"key": "save", "source_text": "Lưu", "module_id": auth["id"]},
     )
     imported = client.post(
-        f"/api/projects/{pid}/strings/import",
-        json={"strings": {"save": "Đã lưu"}},
+        f"/api/projects/{pid}/strings/import/checked",
+        json=checked_payload({"strings": {"save": "Đã lưu"}}, {"save": "Lưu"}),
     )
     assert imported.status_code == 200, imported.text
     assert imported.json()["updated"] == 1

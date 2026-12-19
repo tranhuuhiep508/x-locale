@@ -99,7 +99,9 @@ for (const [name, description] of Object.entries(commands)) {
   if (writes)
     cmd
       .option('--dry-run', 'Preview without changing translations or local state')
-      .option('--force', 'Accept overwrites and choose local text for upload conflicts');
+      .option('--force', name === 'push'
+        ? 'Deprecated. Uploads still require interactive confirmation'
+        : 'Accept local file overwrites during download only');
   cmd.action(async (opts: Overrides & PushOptions) => {
     result.command = name;
     const config = loadConfig(opts);
