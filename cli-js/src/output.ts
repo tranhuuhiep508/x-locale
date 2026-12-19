@@ -73,21 +73,16 @@ export function fail(error: unknown) {
   else outcome(code);
 }
 
-export async function consent(reason: string, direction: 'upload' | 'download') {
+export async function consent(reason: string) {
   if (interactive) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try {
-      const prompt =
-        direction === 'upload' ? 'Apply these changes to the remote draft?' : 'Continue?';
-      if (/^y(es)?$/i.test((await rl.question(reason + '\n' + prompt + ' [y/N] ')).trim())) return;
+      if (/^y(es)?$/i.test((await rl.question(reason + '\nContinue? [y/N] ')).trim())) return;
     } finally {
       rl.close();
     }
   }
-  const hint =
-    direction === 'upload'
-      ? 'Upload cancelled. Review with loc diff --stage draft and confirm in an interactive terminal.'
-      : 'Review with --dry-run or use --force to accept this overwrite.';
+  const hint = 'Review with --dry-run or use --force to accept this overwrite.';
   throw new CliError(5, interactive ? hint : reason + '\n' + hint);
 }
 

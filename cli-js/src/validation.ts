@@ -4,14 +4,13 @@ import {
   type Config,
   type SyncState,
   type Stage,
-  type Values,
   type CatalogExport,
   type LocaleMaps,
   type Manifest,
   type ImportResult,
 } from './types.js';
 import { localeCode } from './config.js';
-import { compare, moduleSlug } from './catalog.js';
+import { moduleSlug } from './catalog.js';
 
 function requireField(valid: boolean, field: string, expected: string): asserts valid {
   if (!valid)
@@ -67,26 +66,6 @@ export function validateState(config: Config, state: unknown, stage: Stage): ass
         "'. Refresh config with loc init.",
     );
   }
-}
-
-export function rejectDeleted(config: Config, state: SyncState, local: Values) {
-  const identity = (key: string) =>
-    config.layout === 'modular' && !state.allow_duplicate_keys ? key.slice(key.indexOf('/') + 1) : key;
-  const wanted = new Set(Array.from(local.keys(), identity));
-  const lines = [];
-  for (const [list, label] of [
-    [state.pending_remove, 'Pending remove'],
-    [state.tombstones, 'Tombstones'],
-  ] as const) {
-    const blocked = list.filter((key) => wanted.has(identity(key))).sort(compare);
-    if (blocked.length) lines.push(label + ': ' + blocked.join(', '));
-  }
-  if (lines.length)
-    throw new CliError(
-      5,
-      'Push includes keys removed on x-locale. Restore them in x-locale or remove them from local source files before pushing.\n' +
-        lines.join('\n'),
-    );
 }
 
 export function validateResult(result: unknown, dryRun: boolean): asserts result is ImportResult {

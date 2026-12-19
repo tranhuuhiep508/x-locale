@@ -77,17 +77,27 @@ loc push --dry-run             # Preview the batch without saving it
 loc push                       # Review and confirm in a terminal
 ```
 
-`push` and the upload step of `sync` check the draft even when your configured
-download stage is public. New keys upload automatically. If any existing value
-would change, the CLI shows the remote and local text, plus the previous text
-when available. This includes switching to a branch with older local files.
-Press Enter to cancel the entire batch or type `y` to accept it. To keep the
-remote text, cancel and review `loc pull --stage draft --dry-run`.
+Every push compares local source files with the live draft, even when the
+configured download stage is public. The index records the last agreed text
+for each key. It cannot authorize an overwrite, including after a branch switch.
 
-A changed draft between review and upload rejects the whole batch. Run the
-comparison again before retrying. Non-interactive runs, `--quiet` and `--json`
-cannot approve uploads. The deprecated `loc push --force` flag no longer grants
-approval. On `sync`, `--force` applies only to the download.
+1. New keys are included automatically. Identical values are skipped. When
+   only the remote text changed, push preserves it and suggests a pull.
+2. Review the numbered list of local edits. Choose `a` for all, enter numbers
+   or ranges such as `1,3-5`, or press Enter or `s` to skip the group. Differences
+   without a trusted baseline appear in a separate list with the same controls.
+3. Resolve each conflict separately. Choose `l` to upload the local text or
+   Enter or `s` to defer it. Push never edits your source files. To take the
+   remote version, edit manually or preview `loc pull --stage draft --dry-run`.
+4. Confirm selected overwrites once with `y`. Enter at the final prompt cancels
+   the entire batch, including new keys. Use `q` at any prompt to cancel. If
+   only new keys remain, they upload without a final prompt.
+
+If a selected draft changes during review, the server rejects the entire
+selected batch with HTTP 409. Run the comparison again. An edit to a skipped
+key does not invalidate the selected batch. Non-interactive runs, `--quiet`
+and `--json` stop before uploading anything when a decision is required.
+`--force` never approves uploads. On `sync` it applies only to the download.
 
 ### Understand differences
 
@@ -99,7 +109,7 @@ the working copy. A public comparison only describes the published snapshot.
 - **Ready to push** means the local source changed. A push only uploads base
   strings. It never publishes, deletes remote keys or uploads `_unassigned`.
 - **Ready to pull** includes remote edits when local source still matches the
-  last successful upload or draft download. An ordinary incremental push skips
+  last successful upload or draft download. Every push skips
   these keys. A missing local key can be restored with a pull.
 - **Conflicts** mean both sides changed differently. Inspect `loc diff --stage draft`
   and resolve the text before confirming an upload. `loc pull --force` replaces
@@ -107,11 +117,13 @@ the working copy. A public comparison only describes the published snapshot.
 - **Unverified differences** occur when the CLI cannot establish a common
   baseline. Review the values before accepting an overwrite. Local edits to
   target translations cannot be uploaded by this CLI.
-- **Pending removals and tombstones** block source uploads. Restore the string on x-locale or remove it from local source.
+- **Pending removals, tombstones and previously tracked keys missing from
+  the draft** block only the affected keys. Restore the string on x-locale or
+  remove it from local source. Deleting a local key never deletes its remote value.
 
-The version 2 push index selects candidate keys for incremental uploads.
-A missing, invalid or interrupted index triggers a full comparison. Every
-overwrite still requires review. The CLI keeps previous translation
+The version 2 push index advances only for successful uploads and verified
+matches. Skipped, deferred and blocked keys remain visible on subsequent runs.
+A missing, invalid or interrupted index requires fresh review of differences. The CLI keeps previous translation
 text in private, Git-ignored files under `.x-locale/history/`. Removing that
 directory loses previous text and may cause more confirmation prompts. Historical
 source text is shown only when its hash matches the applicable push index.
@@ -135,6 +147,11 @@ loc sync --stage public                       # Push draft source, pull publishe
 loc pull --stage public --output-dir ./build/locales  # Separate production export
 ```
 
+If you skip edits, defer conflicts, remove local keys or encounter blocked
+keys, `sync` preserves source files and downloads only the selected targets.
+With no targets selected it skips the download. A rejected upload stops sync
+before any locale files are written.
+
 Public sync always excludes source files from the download, even with
 `--force`. A public pull into existing source requires confirmation. After a
 public source download, pushing different text over a draft also requires
@@ -151,10 +168,10 @@ overwrite. Module folders must start with a lowercase letter and contain only
 lowercase letters, digits, underscores and hyphens. Rename folders with
 leading or trailing spaces before pushing.
 
-`--full` sends the whole source catalog and checks for overwrites. Push no
+`--full` keeps the default live comparison and selective upload. Push no
 longer accepts `--stage` or `--locales`. Both flags on sync affect its download.
 Dry runs leave local files and history unchanged. Upload previews use the
-server's dry-run import. Sync rechecks the export after uploading. Another
+server's dry-run import for all eligible changes, including possible overwrites. Sync rechecks the export after uploading. Another
 writer can still change server data between requests. If the download fails
 after an upload, inspect `loc status --all --stage draft` before retrying.
 If sync cannot verify the uploaded draft, the upload stays pending. Inspect
@@ -169,6 +186,12 @@ and `pull` separately. JSON and `--quiet` disable prompts. Use `--verbose` for
 timings and longer key lists. Piped reports are plain text. `NO_COLOR` and
 `--no-color` disable colors.
 
+Check `selection.uploaded` for the keys actually saved. The same JSON object
+lists `selected`, `skipped`, `deferred`, `blocked`, `remote_only`, `removed_locally`
+and `orphans`. Dry runs report candidates in `changes` and leave `uploaded` empty.
+Skipping ordinary edits is successful. Unresolved conflicts and blocked keys
+return 1 (5 with detailed codes), even if other keys uploaded successfully.
+
 The default exit codes remain 0 for success, 1 for differences or operational
 errors, and 2 for command usage errors. Both `--json` and `--detailed-exit-codes`
 opt in to this mapping.
@@ -182,7 +205,8 @@ opt in to this mapping.
 | 4 | Network, server or invalid response failure |
 | 5 | Conflict or unsafe operation |
 
-For CI, set `X_LOCALE_API_KEY` and run `loc init -y -u https://your-server`.
+For CI, set `X_LOCALE_API_KEY`, initialize the config if needed with
+`loc init -y -u https://your-server`, and run `loc pull` to populate the container.
 Environment keys stay out of the config. A saved key takes precedence on later
 commands. Reinitializing the same project preserves existing settings unless
 overridden. Changing servers requires a fresh credential or an environment key.

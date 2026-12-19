@@ -37,7 +37,7 @@ async function workspace(t, layout = 'flat') {
     state,
     calls: [],
     data: { en: { title: 'Hello' }, ja: { title: 'こんにちは' } },
-    result: { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['title'] } },
+    result: undefined,
   };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -74,18 +74,21 @@ async function workspace(t, layout = 'flat') {
       }
     } else if (url.pathname === project + 'strings/import/checked') {
       api.onImport?.();
+      const expected = Object.values(JSON.parse(raw).expected_sources);
+      const created = expected.filter((hash) => hash === null).length;
+      const result = api.result ?? { created, updated: expected.length - created, batch_id: 'batch' };
       if (
         !api.skipImport &&
         layout === 'flat' &&
         query.dry_run === 'false' &&
         !api.code &&
         !api.job &&
-        api.result.dry_run === undefined &&
-        typeof api.result.created === 'number'
+        result.dry_run === undefined &&
+        typeof result.created === 'number'
       )
         api.data.en = { ...api.data.en, ...JSON.parse(raw).strings };
       res.statusCode = api.code ?? 200;
-      body = api.job ? { job_id: 'job' } : { dry_run: query.dry_run === 'true', ...api.result };
+      body = api.job ? { job_id: 'job' } : { dry_run: query.dry_run === 'true', ...result };
     } else if (url.pathname === '/api/jobs/job') body = api.job;
     else res.statusCode = 404;
     res.end(JSON.stringify(body || {}));
@@ -115,13 +118,19 @@ async function workspace(t, layout = 'flat') {
       timeout: 6000,
     });
     let out = '';
+    const responses = Array.isArray(reply) ? [...reply] : undefined;
     child.stdout.on('data', (chunk) => {
       out += chunk;
-      if (String(chunk).includes('[y/N]')) child.stdin.write(reply + '\n');
+      const question = String(chunk);
+      if (!question.includes('[y/N]') && !question.includes('[s] ')) return;
+      const next = responses ? responses.shift()
+        : question.includes('[y/N]') ? reply : question.includes('Resolve with') ? 'l' : 'a';
+      if (next === undefined) child.stdin.end();
+      else child.stdin.write(next + '\n');
     });
     child.stderr.on('data', (chunk) => { out += chunk; });
     const exit = await new Promise((resolve) => child.on('close', resolve));
-    assert.match(out, args[0] === 'pull' ? /Continue/ : /Apply these changes to the remote draft/);
+    if (!responses) assert.match(out, args[0] === 'pull' ? /Continue/ : /Apply these changes to the remote draft/);
     assert.doesNotMatch(out, /\x1b\[3[0-9]m/);
     assert.equal(exit, code, out);
     return out;
@@ -279,7 +288,7 @@ test('delta push uses v2 push index, preserves strings, checks draft and never d
   assert.equal(JSON.parse(read(index)).entries.empty, stored.entries.empty);
   api.state.pending_remove = ['title'];
   assert.match(await run(1, 'sync'), /Restore them/);
-  assert.match(api.calls.at(-1).path, /sync-state$/);
+  assert.match(api.calls.at(-1).path, /export$/);
   assert.match(await run(1, 'push', '--full'), /Pending remove/);
 });
 
@@ -297,8 +306,8 @@ test('async failure, timeout, recovery and successful polling', async (t) => {
   api.job = { status: 'running' };
   assert.match(await run(1, 'push'), /still running/);
   assert.ok(existsSync(file(pending)));
-  api.job = { status: 'completed', result: { ...api.result, dry_run: false } };
-  assert.match(await run(0, 'push'), /full push/);
+  api.job = { status: 'completed', result: { created: 1, updated: 0, dry_run: false } };
+  assert.match(await run(0, 'push'), /live draft/);
   assert.ok(!existsSync(file(pending)));
   assert.ok(existsSync(file(index)));
 });
@@ -403,7 +412,7 @@ test('invalid import responses force full recovery and explicit rejections leave
   assert.match(await answer(1, 'y', 'push'), /Tombstones: title/);
   assert.ok(existsSync(file(pending)));
   assert.equal(read(index), before);
-  assert.equal(api.calls.at(-1).query.partial, undefined);
+  assert.equal(api.calls.at(-1).query.partial, 'true');
 });
 
 test('canonical pull sorts numeric and astral keys and rejects a malformed later map', async (t) => {
@@ -662,16 +671,15 @@ test('existing YAML supports merge defaults and secret keys never appear in erro
   assert.doesNotMatch(message, /explicit|private/);
 });
 
-test('an old index forces a full import, including an empty modular catalog', async (t) => {
+test('an old index triggers live comparison without uploading an empty modular catalog', async (t) => {
   const { run, file, write, api, read } = await workspace(t, 'modular');
   mkdirSync(file('locales/auth'));
   write('locales/auth/en.json', '{}');
   write(index, '{"version":1,"entries":{}}');
   await run(0, 'push');
-  const call = api.calls.at(-1);
-  assert.equal(call.query.partial, undefined);
-  assert.deepEqual(call.body.modules, { auth: { en: {} } });
-  assert.equal(JSON.parse(read(index)).version, 2);
+  assert.match(api.calls.at(-1).path, /export$/);
+  assert.ok(!api.calls.some(c => c.body));
+  assert.equal(JSON.parse(read(index)).version, 1);
   assert.match(await run(0, 'push'), /Nothing to push/);
 });
 
@@ -913,7 +921,7 @@ test('first upload requires consent for uncertain text and full upload protects 
   await run(1, 'push', '--force');
   await answer(0, 'y', 'push');
   api.data.en.title = 'Changed elsewhere';
-  await run(1, 'push', '--full');
+  assert.match(await run(0, 'push', '--full'), /loc pull/);
   assert.equal(api.data.en.title, 'Changed elsewhere');
 });
 
@@ -1021,11 +1029,16 @@ test('a locally deleted key with a newer remote edit is a conflict even with has
 });
 
 test('public-only keys are never silently recreated in the draft after a public pull', async (t) => {
-  const { api, run } = await workspace(t);
+  const { api, run, write } = await workspace(t);
   api.published = { en: { old_name: 'Live' }, ja: {} };
   await run(0, 'pull', '--stage', 'public');
-  assert.match(await run(1, 'push'), /interactive terminal/);
+  assert.match(await run(1, 'push'), /Missing on draft/);
   assert.ok(!api.calls.some((c) => c.body));
+  write('locales/en.json', '{"old_name":"Live","new":"New"}');
+  const result = JSON.parse(await run(5, 'push', '--json'));
+  assert.deepEqual(result.selection.uploaded, ['new']);
+  assert.deepEqual(JSON.parse(await run(5, 'push', '--json')).selection.blocked, ['old_name']);
+  assert.deepEqual(api.data.en, { title: 'Hello', new: 'New' });
 });
 
 test('config hides credentials in invalid review URLs and uses the effective environment override', async (t) => {
@@ -1154,4 +1167,180 @@ test('container pull downloads every project locale and force only replaces loca
   await run(0, 'pull', '--force');
   assert.deepEqual(JSON.parse(read('locales/fr.json')), api.data.fr);
   assert.ok(!api.calls.some((call) => call.body));
+});
+
+test('approve two of five edits, reject bad ranges, and review skipped edits again', async (t) => {
+  const { api, run, write, read, answer } = await workspace(t);
+  api.data.en = { e: 'E', b: 'B', a: 'A', c: 'C', d: 'D' };
+  await run(0, 'pull');
+  const before = JSON.parse(read(index)).entries;
+  const local = '{"e":"5","b":"2","a":"1","c":"3","d":"4"}';
+  write('locales/en.json', local);
+  const output = await answer(0, ['0', '6', '3-1', '1,', '1,4', 'y'], 'push');
+  assert.equal(output.match(/Invalid selection/g).length, 4);
+  assert.equal(output.match(/Apply these changes/g).length, 1);
+  assert.match(output, /1\. Overwrite "a"/);
+  const call = api.calls.at(-1);
+  assert.deepEqual(call.body.strings, { a: '1', d: '4' });
+  assert.deepEqual(call.body.expected_sources, { a: before.a, d: before.d });
+  assert.equal(read('locales/en.json'), local);
+  const diff = JSON.parse(await run(1, 'diff', '--json'));
+  assert.deepEqual(diff.changes.map((d) => d.key), ['b', 'c', 'e']);
+  assert.deepEqual(diff.changes.map((d) => d.previous), ['B', 'C', 'E']);
+  assert.ok(diff.changes.every((d) => d.classification === 'local_changed'));
+  await answer(0, ['1-2,3', 'yes'], 'push');
+  assert.deepEqual(api.calls.at(-1).body.strings, { b: '2', c: '3', e: '5' });
+  await run(0, 'status');
+});
+
+test('default skip uploads new keys only, skip all without creates sends no request', async (t) => {
+  const { api, run, write, answer } = await workspace(t);
+  await run(0, 'pull');
+  write('locales/en.json', '{"title":"Edit","new":"New"}');
+  const output = await answer(0, [''], 'push');
+  assert.doesNotMatch(output, /Apply these changes/);
+  assert.deepEqual(api.calls.at(-1).body.expected_sources, { new: null });
+  assert.deepEqual(api.data.en, { title: 'Hello', new: 'New' });
+  await answer(0, ['s'], 'push');
+  assert.equal(api.calls.filter(c => c.body).length, 1);
+});
+
+test('bulk approval never includes conflicts, and deferral preserves their baseline', async (t) => {
+  const { api, run, write, read, answer, file } = await workspace(t);
+  api.data.en = { a: 'A', b: 'B', c: 'C' };
+  await run(0, 'pull');
+  const before = read(index);
+  api.data.en.b = 'Remote B';
+  api.data.en.c = 'Remote C';
+  const local = '{"a":"1","b":"2","c":"3","new":"New"}';
+  write('locales/en.json', local);
+  for (const replies of [['q'], ['a', 'q'], ['a', 'l', ''], ['a', 'l', '', 'n']]) {
+    await answer(5, replies, 'push', '--detailed-exit-codes');
+    assert.equal(read(index), before);
+    assert.ok(!existsSync(file(pending)));
+    assert.ok(!api.calls.some(c => c.body));
+  }
+  const output = await answer(5, ['a', 'a', 'l', '', 'y'], 'push', '--detailed-exit-codes');
+  assert.equal(output.match(/Resolve with/g).length, 3);
+  assert.match(output, /Deferred conflicts/);
+  assert.deepEqual(api.data.en, { a: '1', b: '2', c: 'Remote C', new: 'New' });
+  assert.equal(read('locales/en.json'), local);
+  const diff = JSON.parse(await run(5, 'diff', '--json'));
+  assert.deepEqual(diff.changes.map(d => [d.key, d.previous, d.classification]), [['c', 'C', 'conflict']]);
+});
+
+test('mixed known and unverified edits require separate selections after recovery', async (t) => {
+  const { api, run, write, read, answer, file } = await workspace(t);
+  api.data.en.same = 'Equal';
+  await run(0, 'pull');
+  write(index, '{broken');
+  write('locales/en.json', '{"title":"New","same":"Equal"}');
+  const first = await answer(0, ['s'], 'push');
+  assert.match(first, /Unverified differences/);
+  assert.doesNotMatch(first, /Previous/);
+  assert.deepEqual(Object.keys(JSON.parse(read(index)).entries), ['same']);
+  write('locales/en.json', '{"title":"New","same":"Changed"}');
+  await answer(0, ['a', 's', 'y'], 'push');
+  assert.deepEqual(api.calls.at(-1).body.strings, { same: 'Changed' });
+  write(pending, '');
+  api.data.en.title = 'New';
+  const imports = api.calls.filter(c => c.body).length;
+  await run(0, 'push');
+  assert.ok(!existsSync(file(pending)));
+  assert.equal(api.calls.filter(c => c.body).length, imports);
+  await run(0, 'status');
+});
+
+test('block pending, tombstoned and missing keys while preserving remote edits and local deletions', async (t) => {
+  const { api, run, write, read } = await workspace(t);
+  api.data.en = { a: 'A', b: 'B', c: 'C', d: 'D', e: 'E' };
+  await run(0, 'pull');
+  const before = read(index);
+  api.data.en = { d: 'New D', e: 'E' };
+  api.state.pending_remove = ['a'];
+  api.state.tombstones = ['b'];
+  write('locales/en.json', '{"a":"Edit","b":"B","c":"Edit","d":"D","f":"F"}');
+  const preview = JSON.parse(await run(5, 'push', '--dry-run', '--json'));
+  assert.deepEqual(preview.selection.uploaded, []);
+  assert.equal(read(index), before);
+  const pushed = JSON.parse(await run(5, 'push', '--json'));
+  assert.deepEqual(pushed.selection.blocked, ['a', 'b', 'c']);
+  assert.deepEqual(pushed.selection.remote_only, ['d']);
+  assert.deepEqual(pushed.selection.removed_locally, ['e']);
+  assert.deepEqual(pushed.selection.uploaded, ['f']);
+  assert.deepEqual(api.data.en, { d: 'New D', e: 'E', f: 'F' });
+  assert.deepEqual(api.calls.at(-1).body.expected_sources, { f: null });
+  const after = JSON.parse(read(index)).entries;
+  delete after.f;
+  assert.deepEqual(after, JSON.parse(before).entries);
+  const status = JSON.parse(await run(5, 'status', '--json'));
+  assert.deepEqual(status.changes.map(d => d.classification),
+    ['pending_remove', 'tombstone', 'remote_deleted', 'remote_changed', 'local_deleted']);
+});
+
+test('sync downloads targets only when edits are skipped even with force or source-only scope', async (t) => {
+  const { api, run, write, read, answer } = await workspace(t);
+  await run(0, 'pull');
+  api.data.ja.title = 'Updated';
+  const local = '{"title":"Not selected","new":"New"}';
+  write('locales/en.json', local);
+  assert.match(await answer(0, ['s'], 'sync', '--force'), /targets only/);
+  assert.equal(read('locales/en.json'), local);
+  assert.equal(JSON.parse(read('locales/ja.json')).title, 'Updated');
+  assert.equal(api.data.en.title, 'Hello');
+  assert.equal(api.data.en.new, 'New');
+  api.data.ja.title = 'Again';
+  assert.match(await answer(0, ['s'], 'sync', '--locales', 'en'), /Skipping download/);
+  assert.equal(JSON.parse(read('locales/ja.json')).title, 'Updated');
+  api.data.en.title = 'Remote';
+  await answer(5, ['s'], 'sync', '--force', '--detailed-exit-codes');
+  assert.equal(read('locales/en.json'), local);
+  assert.equal(JSON.parse(read('locales/ja.json')).title, 'Again');
+});
+
+test('module-scoped blocks follow duplicate policy and preserve slash-containing keys', async (t) => {
+  const { api, run, write, file } = await workspace(t, 'modular');
+  mkdirSync(file('locales/auth'));
+  api.state.pending_remove = ['home/menu/title'];
+  api.state.tombstones = ['auth/old'];
+  write('locales/auth/en.json', '{"menu/title":"Other","old":"Old","ok":"Safe"}');
+  const preview = JSON.parse(await run(5, 'push', '--dry-run', '--json'));
+  assert.deepEqual(preview.selection.blocked, ['auth/menu/title', 'auth/old']);
+  assert.deepEqual(api.calls.at(-1).body.modules, { auth: { en: { ok: 'Safe' } } });
+  api.state.allow_duplicate_keys = true;
+  const result = JSON.parse(await run(5, 'push', '--json'));
+  assert.deepEqual(result.selection.blocked, ['auth/old']);
+  assert.deepEqual(api.calls.at(-1).body.expected_sources, { 'auth/menu/title': null, 'auth/ok': null });
+});
+
+test('unexpected success counts leave the index pending for live reconciliation', async (t) => {
+  const { api, run, read, file, write } = await workspace(t);
+  await run(0, 'pull');
+  const before = read(index);
+  api.result = { created: 0, updated: 0 };
+  write('locales/en.json', '{"title":"Hello","extra":"Extra"}');
+  const result = JSON.parse(await run(4, 'push', '--json'));
+  assert.deepEqual(result.selection.uploaded, []);
+  assert.equal(read(index), before);
+  assert.ok(existsSync(file(pending)));
+  await run(0, 'push');
+  assert.ok(!existsSync(file(pending)));
+  assert.equal(api.calls.filter(c => c.body).length, 1);
+});
+
+test('interruption recovery retains deletion evidence when private history is missing', async (t) => {
+  const { api, run, write, read, file } = await workspace(t);
+  await run(0, 'pull');
+  const prior = JSON.parse(read(index)).entries.title;
+  rmSync(file('.x-locale/history'), { recursive: true });
+  write(pending, '');
+  api.data.en = {};
+  write('locales/en.json', '{"title":"Earlier branch","new":"New"}');
+  await run(5, 'push', '--json');
+  assert.equal(JSON.parse(read(index)).entries.title, prior);
+  assert.ok(!existsSync(file(pending)));
+  const retry = JSON.parse(await run(5, 'push', '--json'));
+  assert.deepEqual(retry.selection.blocked, ['title']);
+  assert.deepEqual(api.data.en, { new: 'New' });
+  assert.equal(api.calls.filter(c => c.body).length, 1);
 });

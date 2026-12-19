@@ -488,7 +488,7 @@ def run_locale(
         command[1:1] = ["--require", str(Path(__file__).with_name("terminal.cjs"))]
     completed = subprocess.run(
         command,
-        input="yes\n" if confirm_upload else None,
+        input="a\nyes\n" if confirm_upload else None,
         cwd=cwd,
         env=merged,
         check=False,

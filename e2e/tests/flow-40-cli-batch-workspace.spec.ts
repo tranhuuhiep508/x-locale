@@ -81,7 +81,7 @@ test("real CLI push → batch translation → temporary review → atomic public
         path.join(repo, "cli-js/dist/loc.js"),
         "push",
       ],
-      { cwd: directory, input: "yes\n", encoding: "utf8" },
+      { cwd: directory, input: "a\nyes\n", encoding: "utf8" },
     );
     expect(review).toContain('Overwrite "login.title"');
     expect(review).toContain('Overwrite "login.submit"');

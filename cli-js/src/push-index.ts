@@ -1,6 +1,7 @@
 import { warn } from './output.js';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import type { Difference } from './comparison.js';
 import { compare } from './catalog.js';
 import {
   isObject,
@@ -30,14 +31,21 @@ export function scope(config: Config) {
 export function previous(config: Config, report = false): Values | null {
   if (fs.existsSync(pending)) {
     if (report)
-      warn('push-index.pending is present from an interrupted push or pull. Performing a full push.');
+      warn(
+        'push-index.pending is present from an interrupted push or pull. Checking the live draft.',
+      );
     return null;
   }
+  return readIndex(config, report);
+}
+
+export function readIndex(config: Config, report = false): Values | null {
   if (!fs.existsSync(index)) return null;
   try {
     const doc: unknown = JSON.parse(readText(index));
     if (isObject(doc) && isObject(doc.entries)) {
-      if (typeof doc.api_origin === 'string') doc.api_origin = doc.api_origin.trim().replace(/\/+$/, '');
+      if (typeof doc.api_origin === 'string')
+        doc.api_origin = doc.api_origin.trim().replace(/\/+$/, '');
       if (Object.entries(scope(config)).every(([key, value]) => doc[key] === value)) {
         return new Map(
           Object.entries(doc.entries).filter(
@@ -46,13 +54,13 @@ export function previous(config: Config, report = false): Values | null {
           ),
         );
       }
-      if (report) warn('push-index scope does not match this run. Performing a full push.');
+      if (report) warn('push-index scope does not match this run. Checking the live draft.');
       return null;
     }
   } catch {
     /* An unreadable index must never suppress an import. */
   }
-  if (report) warn('push-index.json is missing or invalid. Performing a full push.');
+  if (report) warn('push-index.json is missing or invalid. Checking the live draft.');
   return null;
 }
 
@@ -67,10 +75,10 @@ function hashes(values: Values): Values {
 export interface PushPlan {
   payload: ImportPayload;
   entries: Values;
-  partial: boolean;
   count: number;
-  removed: string[];
   changed: Set<string>;
+  verified: Values;
+  expected: Record<string, string | null>;
 }
 
 export function preparePush(
@@ -78,14 +86,22 @@ export function preparePush(
   modules: Catalog,
   local: Values,
   prior: Values | null,
+  changed: Set<string>,
+  differences: Difference[],
 ): PushPlan {
-  const entries = new Map(prior);
-  const changed = new Set<string>();
-  for (const [key, digest] of hashes(local)) {
-    if (prior?.get(key) !== digest) changed.add(key);
-    entries.set(key, digest);
+  // On recovery, retain evidence of previously tracked keys absent from the
+  // draft. An interrupted baseline must not resolve any live differences.
+  const interrupted = !prior && fs.existsSync(pending) ? readIndex(config) : null;
+  const entries = new Map(prior ?? interrupted);
+  const verified = new Map(local);
+  const expected: PushPlan['expected'] = Object.create(null);
+  // Keep verified matches. Advance other baselines only for the selected batch.
+  for (const { key, remote } of differences) {
+    if (interrupted && remote !== undefined) entries.delete(key);
+    if (!changed.has(key)) verified.delete(key);
+    else expected[key] = remote === undefined ? null : digest(remote);
   }
-  const removed = prior ? [...prior.keys()].filter((key) => !local.has(key)).sort(compare) : [];
+  for (const [key, text] of verified) entries.set(key, digest(text));
   const base = config.base_language;
   let payload: ImportPayload;
   if (config.layout === 'flat') {
@@ -96,13 +112,13 @@ export function preparePush(
   } else {
     payload = { base_language: base, modules: Object.create(null) };
     for (const [slug, strings] of modules) {
-      const delta = prior
-        ? Object.fromEntries(Object.entries(strings).filter(([key]) => changed.has(slug + '/' + key)))
-        : strings;
-      if (!prior || Object.keys(delta).length) payload.modules[slug] = { [base]: delta };
+      const delta = Object.fromEntries(
+        Object.entries(strings).filter(([key]) => changed.has(slug + '/' + key)),
+      );
+      if (Object.keys(delta).length) payload.modules[slug] = { [base]: delta };
     }
   }
-  return { payload, entries, partial: !!prior, count: changed.size, removed, changed };
+  return { payload, entries, count: changed.size, changed, verified, expected };
 }
 
 // Keep a marker after any ambiguous outcome, including a failed index write.
@@ -131,7 +147,7 @@ function persist(config: Config, entries: Values, clear: boolean) {
     warn(
       'push-index.json could not be saved (' +
         message(error) +
-        '). The next push may resend the same keys.',
+        '). The next push may require additional review.',
     );
   }
 }
