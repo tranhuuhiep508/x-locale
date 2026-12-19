@@ -359,10 +359,20 @@ def _check_push_sources(
             )
         label = row.label if row.label is not None else row.key
         if checked:
-            actual = hashlib.sha256(entry["source_text"].encode()).hexdigest() if entry else None
-            if payload.expected_sources[label] == actual:
+            expected = payload.expected_sources[label]
+            if entry is None:
+                if expected is None:
+                    continue
+                reason = "source_missing"
+            elif expected is None or expected.string_id != entry["id"]:
+                reason = "source_replaced"
+            elif (
+                expected.source_revision != entry["source_revision"]
+                or expected.source_hash != hashlib.sha256(entry["source_text"].encode()).hexdigest()
+            ):
+                reason = "source_changed"
+            else:
                 continue
-            reason = "source_changed" if entry else "source_missing"
         else:
             if not entry:
                 continue

@@ -277,8 +277,19 @@ def test_public_sync_preserves_draft_and_detects_concurrent_edits(
     assert json.loads(source.read_text())["title"] == "Edited here"
 
 
-@pytest.mark.parametrize("changed", ["a", "b"])
-def test_draft_changes_during_selection_only_invalidate_selected_keys(
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "selected",
+        "skipped",
+        "replace",
+        "roundtrip",
+        "target",
+        "local_push",
+        "local_sync",
+    ],
+)
+def test_changes_during_final_confirmation(
     workspace, api_base_url, admin_client, flat_project, changed
 ):
     source = _workspace(workspace, api_base_url, flat_project)
@@ -286,17 +297,24 @@ def test_draft_changes_during_selection_only_invalidate_selected_keys(
     assert run_locale(workspace, "push").returncode == 0
     index = workspace / ".x-locale/push-index.json"
     before = index.read_bytes()
-    write_json(source, {"a": "Local A", "b": "Local B", "fresh": "Fresh"})
+    local_race = changed.startswith("local_")
+    write_json(
+        source,
+        {"a": "Local A", "b": "B" if local_race else "Local B", "fresh": "Fresh"},
+    )
     root = f"/api/projects/{flat_project.id}"
     rows = admin_client.get(f"{root}/strings").json()["items"]
-    row = next(item for item in rows if item["key"] == changed)
+    key = "b" if changed == "skipped" else "a"
+    row = next(item for item in rows if item["key"] == key)
+    endpoint = f"{root}/strings/{row['id']}"
     cli = REPO_ROOT / "cli-js"
     command = [
         "node",
         "--require",
         str(cli / "e2e/terminal.cjs"),
         str(cli / "dist/loc.js"),
-        "push",
+        "sync" if changed == "local_sync" else "push",
+        "--force",
         "--detailed-exit-codes",
     ]
     with subprocess.Popen(
@@ -315,18 +333,52 @@ def test_draft_changes_during_selection_only_invalidate_selected_keys(
                 chunk = os.read(proc.stdout.fileno(), 4096)
                 assert chunk, prompts
                 prompts += chunk
-            admin_client.patch(
-                f"{root}/strings/{row['id']}", json={"source_text": "Concurrent"}
-            ).raise_for_status()
+            if local_race:
+                write_json(source, {"a": "New local edit", "b": "B"})
+            elif changed == "replace":
+                admin_client.delete(endpoint).raise_for_status()
+                replacement = create_string(
+                    admin_client,
+                    flat_project.id,
+                    key="a",
+                    source_text="A",
+                    translations={"en": "New meaning"},
+                )
+                assert replacement["id"] != row["id"]
+            elif changed == "target":
+                admin_client.patch(
+                    endpoint, json={"translations": {"en": "New target"}}
+                ).raise_for_status()
+            else:
+                admin_client.patch(
+                    endpoint, json={"source_text": "Concurrent"}
+                ).raise_for_status()
+                if changed == "roundtrip":
+                    admin_client.patch(
+                        endpoint, json={"source_text": "A"}
+                    ).raise_for_status()
             _, errors = proc.communicate(b"y\n", timeout=10)
         finally:
             if proc.poll() is None:
                 proc.kill()
-    draft = admin_client.get(f"{root}/export", params={"layout": "flat"}).json()["vi"]
-    if changed == "a":
-        assert proc.returncode == 5 and b'Conflict: "a"' in errors
-        assert draft == {"a": "Concurrent", "b": "B"}
+    export = admin_client.get(f"{root}/export", params={"layout": "flat"}).json()
+    draft = export["vi"]
+    if local_race:
+        assert proc.returncode == 5 and b"changed during review" in errors
+        assert draft == {"a": "A", "b": "B"}
+        assert json.loads(source.read_text()) == {"a": "New local edit", "b": "B"}
+        assert not (source.parent / "en.json").exists()
         assert index.read_bytes() == before
+    elif changed in {"selected", "replace", "roundtrip"}:
+        assert proc.returncode == 5 and b'Conflict: "a"' in errors and b"409" in errors
+        assert draft == {"a": "Concurrent" if changed == "selected" else "A", "b": "B"}
+        assert index.read_bytes() == before
+        if changed == "replace":
+            assert export["en"]["a"] == "New meaning"
+    elif changed == "target":
+        assert proc.returncode == 0, errors
+        assert draft == {"a": "Local A", "b": "B", "fresh": "Fresh"}
+        assert export["en"]["a"] == "New target"
     else:
         assert proc.returncode == 0, errors
         assert draft == {"a": "Local A", "b": "Concurrent", "fresh": "Fresh"}

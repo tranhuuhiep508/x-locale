@@ -26,11 +26,21 @@ async function create(page: Page, root: string, key = 'restore_demo') {
 }
 
 async function updateImport(page: Page, root: string) {
+  const review = await page.request.get(
+    `${root}/export?layout=flat&locale=vi&source_versions=true`,
+  )
+  expect(review).toBeOK()
+  const { source_versions } = await review.json()
   const response = await page.request.post(`${root}/strings/import/checked`, {
     data: {
       base_language: 'vi',
       strings: { restore_demo: 'A2' },
-      expected_sources: { restore_demo: createHash('sha256').update('A1').digest('hex') },
+      expected_sources: {
+        restore_demo: {
+          ...source_versions.restore_demo,
+          source_hash: createHash('sha256').update('A1').digest('hex'),
+        },
+      },
     },
   })
   expect(response).toBeOK()

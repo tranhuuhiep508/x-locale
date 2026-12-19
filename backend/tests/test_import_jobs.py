@@ -19,7 +19,7 @@ from app.models import Activity, Job, JobStatus, Module, StringEntry
 from app.routers import sync as sync_router
 from app.services import import_bulk, import_lock, imports, job_progress, jobs
 from app.services.jobs import wants_async
-from tests.helpers import make_project
+from tests.helpers import make_project, source_versions
 from tests.test_import_concurrency import (
     BUSY,
     KINDS,
@@ -189,6 +189,7 @@ def test_small_or_not_opted_in_imports_stay_sync(client, project, monkeypatch, k
     assert response.json()["created"] == 1
 
     monkeypatch.setattr(settings, "import_async_threshold", 1000)
+    project["versions"] = source_versions(client, f"/api/projects/{project['id']}")
     path, kwargs = async_request(
         project, kind, previous={"incoming/changed": "Imported", "incoming/added": "Created"}
     )
@@ -838,3 +839,34 @@ def test_small_undo_stays_sync(client, project, monkeypatch):
     )
     assert undone.status_code == 200, undone.text
     assert undone.json()["reverted"] == 2
+
+
+@pytest.mark.parametrize("change", ["replace", "roundtrip"])
+def test_async_checked_push_rejects_same_text_after_review(
+    client, project, session_factory, small_threshold, change
+):
+    path, kwargs = async_request(project, "cli")
+    root = f"/api/projects/{project['id']}"
+    reviewed = project["versions"]["incoming/changed"]
+    url = f"{root}/strings/{reviewed['string_id']}"
+    if change == "replace":
+        original = client.get(url).json()
+        client.patch(url, json={"key": "renamed"}).raise_for_status()
+        client.post(
+            f"{root}/strings",
+            json={"key": "changed", "module_id": original["module_id"], "source_text": "Before"},
+        ).raise_for_status()
+    else:
+        for text in ("Temporary", "Before"):
+            client.patch(url, json={"source_text": text}).raise_for_status()
+    current = source_versions(client, root)["incoming/changed"]
+    assert current != reviewed
+    before = catalog_state(session_factory, project)
+    accepted = client.post(path, **kwargs)
+    assert accepted.status_code == 202, accepted.text
+    job = poll(client, project, "cli", accepted.json()["job_id"])
+    assert job["status"] == "failed", job
+    error = job["result"]["error"]
+    assert error["status_code"] == 409
+    assert error["detail"]["code"] == "stale_cli_push"
+    assert catalog_state(session_factory, project) == before

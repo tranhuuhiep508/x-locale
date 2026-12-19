@@ -20,7 +20,13 @@ from app.models import Activity, Module, StringEntry, Tag, User
 from app.routers import sync as sync_router
 from app.services import activities, imports, write_transactions
 from app.services.import_lock import acquire_import_lock
-from tests.helpers import checked_payload, json_upload, make_project, publish_strings
+from tests.helpers import (
+    json_upload,
+    make_project,
+    publish_strings,
+    reviewed_payload,
+    source_versions,
+)
 from tests.test_project_members import _add_user
 from tests.test_write_transactions import database_error
 
@@ -68,6 +74,7 @@ def seed_import_project(client, session_factory):
     key = client.post(f"{root}/api-keys", json={"name": "CLI test"})
     assert key.status_code == 201, key.text
     project["api_key"] = key.json()["key"]
+    project["versions"] = source_versions(client, root)
     return project
 
 
@@ -77,8 +84,10 @@ def import_request(project, kind, *, ref=None, module="incoming", dry_run=False,
     params = {"dry_run": dry_run}
     if kind == "cli":
         return f"{root}/strings/import/checked", {
-            "json": checked_payload(
-                {"modules": {module: {"vi": values}}}, previous or {f"{module}/changed": "Before"}
+            "json": reviewed_payload(
+                {"modules": {module: {"vi": values}}},
+                previous or {"incoming/changed": "Before"},
+                project["versions"],
             ),
             "headers": {"X-API-Key": project["api_key"]},
             "params": params,

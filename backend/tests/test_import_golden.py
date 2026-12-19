@@ -67,7 +67,8 @@ def snapshot(db, pid, batch):
             result = {
                 key: "<time>" if key.endswith("_at") and item is not None else normalize(item)
                 for key, item in value.items()
-                if key != "key_policy_allows_duplicates"  # Storage policy is not import content.
+                if key
+                not in {"key_policy_allows_duplicates", "source_revision"}  # Storage metadata.
             }
             if "tag_ids" in result:
                 pairs = sorted(zip(result["tag_ids"], result["tag_names"], strict=True))
@@ -195,7 +196,7 @@ def test_frozen_import_state_and_audit(client, session_factory, kind, layout):
             )
             response = client.post(
                 f"{root}/strings/import/checked",
-                json=checked_payload(payload, previous),
+                json=checked_payload(client, root, payload, previous),
                 params=params,
                 headers=headers,
             )

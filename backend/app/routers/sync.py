@@ -43,6 +43,7 @@ from app.services.sync import (
     build_flat_export,
     build_modular_export,
     build_sync_state,
+    draft_source_versions,
     load_export_entries,
     load_export_rows,
     normalize_export_stage,
@@ -69,11 +70,21 @@ def export_project(
     layout: Annotated[str | None, Query(pattern="^(flat|modular)$")] = None,
     stage: Annotated[str, Query(pattern="^(draft|public|all)$")] = "draft",
     locale: Annotated[str | None, Query()] = None,
+    source_versions: Annotated[bool, Query()] = False,
 ):
     effective_layout = layout or (
         project.layout.value if hasattr(project.layout, "value") else project.layout
     )
     effective_stage = normalize_export_stage(stage)
+
+    if source_versions and (
+        format != "json"
+        or effective_stage != "draft"
+        or locale not in (None, project.base_language)
+    ):
+        raise HTTPException(
+            400, "Source versions require a draft JSON export including the base locale"
+        )
 
     if format == "xlsx":
         entries = load_export_entries(db, project.id)
@@ -98,6 +109,14 @@ def export_project(
         payload = build_modular_export(project, rows, effective_stage, locale=locale)
     else:
         payload = build_flat_export(project, rows, effective_stage, locale=locale)
+
+    if source_versions:
+        return JSONResponse(
+            content={
+                "export": payload,
+                "source_versions": draft_source_versions(rows, effective_layout),
+            }
+        )
 
     filename = _export_filename(project, stage, locale, "json")
     return JSONResponse(

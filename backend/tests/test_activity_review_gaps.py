@@ -74,6 +74,8 @@ def test_invalid_timestamp_outside_preview_cap_rolls_back_all_steps(client):
     batch = client.post(
         f"{root}/strings/import/checked",
         json=checked_payload(
+            client,
+            root,
             {"strings": {f"k{i}": "After" for i in range(25)}},
             {f"k{i}": "Before" for i in range(25)},
         ),
@@ -129,7 +131,7 @@ def test_preview_and_execution_follow_same_order_for_repeated_edits(client, monk
     batch = edit_batch(client, root)
     second = client.post(
         f"{root}/strings/import/checked",
-        json=checked_payload({"strings": {"a": "A3"}}, {"a": "A2"}),
+        json=checked_payload(client, root, {"strings": {"a": "A3"}}, {"a": "A2"}),
     ).json()["batch_id"]
     generator = app.dependency_overrides[get_db]()
     db = next(generator)

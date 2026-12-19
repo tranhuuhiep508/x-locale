@@ -66,10 +66,11 @@ loc sync                       # Upload drafts, then fetch and verify the actual
 
 ### Review draft changes
 
-Deploy a backend with checked imports before upgrading to CLI 0.2.0. Older
-clients can still create keys and resend identical values. The server rejects
-their whole batch if it would change an existing value. The new CLI stops if
-the checked endpoint is unavailable. Pulls work independently of this change.
+Apply migration `x3d61b2c4567` and deploy the backend before upgrading to
+CLI 0.2.0. Older clients can still create keys and resend identical values.
+The server rejects their whole batch if it would change an existing value.
+The new CLI stops if the backend lacks versioned draft exports or checked
+imports. Pulls work independently of this change.
 
 ```sh
 loc diff --stage draft         # Compare local source with the live working copy
@@ -93,10 +94,18 @@ for each key. It cannot authorize an overwrite, including after a branch switch.
    the entire batch, including new keys. Use `q` at any prompt to cancel. If
    only new keys remain, they upload without a final prompt.
 
-If a selected draft changes during review, the server rejects the entire
-selected batch with HTTP 409. Run the comparison again. An edit to a skipped
-key does not invalidate the selected batch. Non-interactive runs, `--quiet`
-and `--json` stop before uploading anything when a decision is required.
+The server checks each selected key’s identity, revision and source text.
+Replacing a string or editing its source and changing it back during review
+rejects the whole batch with HTTP 409. Target-only edits and remote changes
+to skipped keys can proceed independently.
+
+Immediately before uploading, the CLI rechecks the configuration and all
+base-language files it compared. An edit, file removal or new module during
+review cancels the upload and any sync download, even with `--force`. Review
+the current files and retry.
+
+Non-interactive runs, `--quiet` and `--json` stop before uploading anything
+when a decision is required.
 `--force` never approves uploads. On `sync` it applies only to the download.
 
 ### Understand differences

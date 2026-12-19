@@ -52,7 +52,7 @@ def add_french(client, root, sid, value="Bonjour"):
 def edit_batch(client, root):
     response = client.post(
         f"{root}/strings/import/checked",
-        json=checked_payload({"strings": {"a": "A2"}}, {"a": "A1"}),
+        json=checked_payload(client, root, {"strings": {"a": "A2"}}, {"a": "A1"}),
     )
     assert response.status_code == 200, response.text
     return response.json()["batch_id"]
@@ -347,7 +347,9 @@ def test_batch_collision_rolls_back_earlier_inverse_and_markers(client):
     client.post(f"{root}/strings", json={"key": "c", "source_text": "C1"})
     imported = client.post(
         f"{root}/strings/import/checked",
-        json=checked_payload({"strings": {"b": "B2", "c": "C2"}}, {"b": "A1", "c": "C1"}),
+        json=checked_payload(
+            client, root, {"strings": {"b": "B2", "c": "C2"}}, {"b": "A1", "c": "C1"}
+        ),
     ).json()
     # Give the b edit a historical key now owned by the separate a row. c runs first.
     generator = app.dependency_overrides[get_db]()
@@ -505,6 +507,8 @@ def test_blocker_beyond_preview_item_cap_is_aggregated(client):
     batch = client.post(
         f"{root}/strings/import/checked",
         json=checked_payload(
+            client,
+            root,
             {"strings": {f"k{i}": "After" for i in range(25)}},
             {f"k{i}": "Before" for i in range(25)},
         ),

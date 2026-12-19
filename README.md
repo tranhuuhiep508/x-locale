@@ -149,8 +149,8 @@ loc pull --dry-run
 ```
 
 `loc push` uploads source changes as drafts. Changing existing text requires
-interactive confirmation. Deploy the backend with checked imports before
-upgrading the CLI. Older clients can only create keys and resend identical text.
+interactive confirmation. Apply migration `x3d61b2c4567` and deploy the backend
+before upgrading the CLI. Older clients can only create keys and resend identical text.
 For container builds, `loc pull` downloads the configured stage. See the [CLI guide](cli-js/README.md) for installation without admin
 rights, configuration, file layouts, conflict handling and CI usage.
 

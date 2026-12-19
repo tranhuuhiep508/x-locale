@@ -830,9 +830,15 @@ class ImportPayload(BaseModel):
     base_language: str | None = None
 
 
+class ExpectedSource(BaseModel):
+    string_id: UUID
+    source_revision: Annotated[int, Field(strict=True, ge=1)]
+    source_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class CheckedImportPayload(ImportPayload):
     base_language: str
-    expected_sources: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None]
+    expected_sources: dict[str, ExpectedSource | None]
 
     @model_validator(mode="after")
     def check_sources(self):

@@ -3,6 +3,7 @@ import {
   isObject,
   type Config,
   type SyncState,
+  type SourceVersion,
   type Stage,
   type CatalogExport,
   type LocaleMaps,
@@ -153,4 +154,25 @@ export function validateExport(
   }
   validateManifest(data.manifest);
   return { layout: 'modular', modules, unassigned: data.unassigned, manifest: data.manifest };
+}
+
+
+export function sourceVersions(value: unknown, keys: Iterable<string>) {
+  requireField(isObject(value), 'source_versions', 'a map of draft versions');
+  const versions = new Map<string, SourceVersion>();
+  for (const key of keys) {
+    const version = value[key];
+    if (
+      !Object.hasOwn(value, key) ||
+      !isObject(version) ||
+      typeof version.string_id !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(version.string_id) ||
+      typeof version.source_revision !== 'number' ||
+      !Number.isSafeInteger(version.source_revision) ||
+      version.source_revision < 1
+    )
+      throw new CliError(4, 'Missing or invalid source version for ' + JSON.stringify(key));
+    versions.set(key, { string_id: version.string_id, source_revision: version.source_revision });
+  }
+  return versions;
 }

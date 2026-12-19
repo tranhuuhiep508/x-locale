@@ -245,7 +245,9 @@ def test_flat_import_updates_existing_key_without_moving_module(client):
     )
     imported = client.post(
         f"/api/projects/{pid}/strings/import/checked",
-        json=checked_payload({"strings": {"save": "Đã lưu"}}, {"save": "Lưu"}),
+        json=checked_payload(
+            client, f"/api/projects/{pid}", {"strings": {"save": "Đã lưu"}}, {"save": "Lưu"}
+        ),
     )
     assert imported.status_code == 200, imported.text
     assert imported.json()["updated"] == 1

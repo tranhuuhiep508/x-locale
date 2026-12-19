@@ -11,7 +11,7 @@ from app.config import settings
 from app.models import Module
 from app.services import catalog, import_bulk
 from app.services.write_transactions import retryable_write_conflict
-from tests.helpers import json_upload, publish_strings
+from tests.helpers import json_upload, publish_strings, source_versions
 from tests.test_activity_module_concurrency import wait_for_database_block
 from tests.test_import_concurrency import catalog_state, import_request, seed_import_project
 from tests.test_import_jobs import poll
@@ -173,6 +173,7 @@ def test_rename_into_incoming_key_rejects_without_import_writes(
         )
         assert restored.status_code == 200, restored.text
         after_edit = catalog_state(session_factory, project)
+    project["versions"] = source_versions(client, f"/api/projects/{project['id']}")
     reviewed = {"incoming/changed": "Before", "incoming/added": "Leave alone"}
     status, result = import_result(client, project, kind, previous=reviewed)
     assert status == 200, result

@@ -52,6 +52,8 @@ class _ExportTranslation:
 class _ExportRow:
     """Columns the JSON export builders read. Not an ORM instance."""
 
+    id: UUID
+    source_revision: int
     key: str
     source_text: str
     status: TranslationStatus
@@ -75,6 +77,7 @@ def load_export_rows(db: Session, project_id, locales: list[str]) -> list[_Expor
     statement = (
         select(
             StringEntry.id,
+            StringEntry.source_revision,
             StringEntry.key,
             StringEntry.source_text,
             StringEntry.status,
@@ -115,6 +118,8 @@ def load_export_rows(db: Session, project_id, locales: list[str]) -> list[_Expor
             if not isinstance(status, TranslationStatus):
                 status = TranslationStatus(status)
             rows[row.id] = _ExportRow(
+                id=row.id,
+                source_revision=row.source_revision,
                 key=row.key,
                 source_text=row.source_text,
                 status=status,
@@ -307,7 +312,7 @@ def build_modular_export(
     return {"modules": modules, "unassigned": unassigned, "manifest": manifest}
 
 
-def _cli_identity(entry: StringEntry, layout: str, *, published: bool = False) -> str:
+def _cli_identity(entry: StringEntry | _ExportRow, layout: str, *, published: bool = False) -> str:
     """Key label matching CLI status identity (modular ``module/key``, flat export key)."""
     if layout == "flat":
         return export_key(entry, published=published)
@@ -320,6 +325,18 @@ def _cli_identity(entry: StringEntry, layout: str, *, published: bool = False) -
     if module:
         return f"{module.slug}/{key}"
     return f"{CLI_UNASSIGNED}/{key}"
+
+
+def draft_source_versions(rows: list[_ExportRow], layout: str) -> dict[str, dict[str, str | int]]:
+    """Bind the review to the very same rows as the exported source text."""
+    return {
+        _cli_identity(row, layout): {
+            "string_id": str(row.id),
+            "source_revision": row.source_revision,
+        }
+        for row in rows
+        if row.deleted_at is None and not row.pending_delete
+    }
 
 
 def build_sync_state(

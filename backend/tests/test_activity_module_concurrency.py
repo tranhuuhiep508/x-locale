@@ -42,7 +42,9 @@ def setup_batch(client, session_factory):
     publish_strings(client, pid, ids)
     imported = client.post(
         f"{root}/strings/import/checked",
-        json=checked_payload({"strings": {"a": "A2", "b": "A2"}}, {"a": "A1", "b": "A1"}),
+        json=checked_payload(
+            client, root, {"strings": {"a": "A2", "b": "A2"}}, {"a": "A1", "b": "A1"}
+        ),
     )
     assert imported.status_code == 200, imported.text
     batch = imported.json()["batch_id"]

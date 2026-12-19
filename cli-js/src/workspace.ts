@@ -1,7 +1,7 @@
 import { CliError } from './output.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 export const configPath = '.x-locale/config.yaml';
@@ -47,8 +47,12 @@ export function resolveLinks(file: string, retained = new Set<string>()) {
   return current;
 }
 
-export function readText(file: string) {
-  return new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
+export const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+
+export function readText(file: string, versions?: Map<string, string>) {
+  const bytes = fs.readFileSync(file);
+  versions?.set(file, digest(bytes));
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 export function atomicWrite(file: string, text: string, mode?: number) {

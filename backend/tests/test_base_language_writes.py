@@ -138,7 +138,9 @@ def test_source_imports_work_with_legacy_targets_without_creating_base_rows(clie
     if kind == "cli":
         response = client.post(
             f"{root}/strings/import/checked",
-            json=checked_payload({"strings": values, "base_language": "vi"}, {"save": "Save"}),
+            json=checked_payload(
+                client, root, {"strings": values, "base_language": "vi"}, {"save": "Save"}
+            ),
         )
     elif kind == "json":
         response = client.post(f"{root}/import", files=json_upload({"vi": values}))

@@ -1,4 +1,10 @@
-import { isObject, message, type Config, type ImportPayload } from './types.js';
+import {
+  isObject,
+  message,
+  type Config,
+  type ImportPayload,
+  type ExpectedSources,
+} from './types.js';
 import { CliError, type progress } from './output.js';
 import http from 'node:http';
 import https from 'node:https';
@@ -70,7 +76,7 @@ function detail(value: unknown, fallback: string) {
 }
 
 type Credentials = Pick<Config, 'api_url' | 'api_key'>;
-type CheckedImport = ImportPayload & { expected_sources: Record<string, string | null> };
+type CheckedImport = ImportPayload & { expected_sources: ExpectedSources };
 type Query = Record<string, string | boolean>;
 
 export async function request(

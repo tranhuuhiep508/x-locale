@@ -341,7 +341,7 @@ def _push(client, pid, strings, **params):
     response = client.post(
         f"/api/projects/{pid}/strings/import/checked",
         params=params,
-        json=checked_payload({"strings": strings}, {"save": "Lưu"}),
+        json=checked_payload(client, f"/api/projects/{pid}", {"strings": strings}, {"save": "Lưu"}),
     )
     assert response.status_code == 200, response.text
     return response.json()

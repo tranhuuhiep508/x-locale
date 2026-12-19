@@ -138,7 +138,12 @@ def test_batch_undo_force_overwrites_later_edits(client):
     assert first.status_code == 200, first.text
     imported = client.post(
         f"/api/projects/{pid}/strings/import/checked",
-        json=checked_payload({"strings": {"a": "A2", "b": "B2"}}, {"a": "A1", "b": "B1"}),
+        json=checked_payload(
+            client,
+            f"/api/projects/{pid}",
+            {"strings": {"a": "A2", "b": "B2"}},
+            {"a": "A1", "b": "B1"},
+        ),
     )
     assert imported.status_code == 200, imported.text
     batch_id = imported.json()["batch_id"]
@@ -684,7 +689,10 @@ def test_revert_batch_preview_caps_conflicts_independent_of_items(client):
     reimported = client.post(
         f"/api/projects/{pid}/strings/import/checked",
         json=checked_payload(
-            {"strings": {key: f"v1-{key}" for key in keys}}, {key: f"v0-{key}" for key in keys}
+            client,
+            f"/api/projects/{pid}",
+            {"strings": {key: f"v1-{key}" for key in keys}},
+            {key: f"v0-{key}" for key in keys},
         ),
     )
     assert reimported.status_code == 200, reimported.text
@@ -733,7 +741,12 @@ def test_revert_batch_preview_reports_outcomes_and_conflicts(client):
     first_batch = imported.json()["batch_id"]
     reimported = client.post(
         f"/api/projects/{pid}/strings/import/checked",
-        json=checked_payload({"strings": {"a": "A2", "b": "B2"}}, {"a": "A1", "b": "B1"}),
+        json=checked_payload(
+            client,
+            f"/api/projects/{pid}",
+            {"strings": {"a": "A2", "b": "B2"}},
+            {"a": "A1", "b": "B1"},
+        ),
     )
     batch_id = reimported.json()["batch_id"]
     items = client.get(f"/api/projects/{pid}/strings").json()["items"]

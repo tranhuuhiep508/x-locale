@@ -1,6 +1,5 @@
 import { warn } from './output.js';
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import type { Difference } from './comparison.js';
 import { compare } from './catalog.js';
 import {
@@ -10,8 +9,10 @@ import {
   type Values,
   type Catalog,
   type ImportPayload,
+  type ExpectedSources,
+  type SourceVersion,
 } from './types.js';
-import { readText, atomicWrite } from './workspace.js';
+import { digest, readText, atomicWrite } from './workspace.js';
 
 const index = '.x-locale/push-index.json';
 const pending = '.x-locale/push-index.pending';
@@ -64,8 +65,6 @@ export function readIndex(config: Config, report = false): Values | null {
   return null;
 }
 
-export const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
-
 function hashes(values: Values): Values {
   const entries: Values = new Map();
   for (const [key, text] of values) entries.set(key, digest(text));
@@ -78,7 +77,7 @@ export interface PushPlan {
   count: number;
   changed: Set<string>;
   verified: Values;
-  expected: Record<string, string | null>;
+  expected: ExpectedSources;
 }
 
 export function preparePush(
@@ -88,6 +87,7 @@ export function preparePush(
   prior: Values | null,
   changed: Set<string>,
   differences: Difference[],
+  versions: Map<string, SourceVersion>,
 ): PushPlan {
   // On recovery, retain evidence of previously tracked keys absent from the
   // draft. An interrupted baseline must not resolve any live differences.
@@ -99,7 +99,12 @@ export function preparePush(
   for (const { key, remote } of differences) {
     if (interrupted && remote !== undefined) entries.delete(key);
     if (!changed.has(key)) verified.delete(key);
-    else expected[key] = remote === undefined ? null : digest(remote);
+    else if (remote === undefined) expected[key] = null;
+    else {
+      const version = versions.get(key);
+      if (!version) throw new Error('Missing draft version for ' + JSON.stringify(key));
+      expected[key] = { ...version, source_hash: digest(remote) };
+    }
   }
   for (const [key, text] of verified) entries.set(key, digest(text));
   const base = config.base_language;

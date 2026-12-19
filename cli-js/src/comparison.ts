@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import { compare } from './catalog.js';
-import { digest, previous, readIndex, scope } from './push-index.js';
+import { previous, readIndex, scope } from './push-index.js';
 import { isObject, type Config, type Stage, type SyncState, type Values } from './types.js';
-import { atomicWrite, readText } from './workspace.js';
+import { digest, atomicWrite, readText } from './workspace.js';
 import { warn } from './output.js';
 
 const directory = '.x-locale/history';

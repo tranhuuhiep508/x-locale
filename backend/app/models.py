@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     DDL,
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Enum,
@@ -40,6 +41,7 @@ from app.limits import (
     TAG_NAME_MAX_LENGTH,
     USER_NAME_MAX_LENGTH,
 )
+from app.source_revision import SOURCE_REVISION_DDL_V1
 
 # Tests and benchmarks create metadata directly; production uses Alembic.
 event.listen(
@@ -368,6 +370,7 @@ class StringEntry(Base):
         String(KEY_MAX_LENGTH, collation="C"), nullable=False, index=True
     )
     source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="1")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[TranslationStatus] = mapped_column(
         Enum(TranslationStatus, native_enum=False),
@@ -420,6 +423,12 @@ class StringEntry(Base):
     )
     tags: Mapped[list["Tag"]] = relationship(
         secondary="string_tags", back_populates="strings"
+    )
+
+
+for statement in SOURCE_REVISION_DDL_V1:
+    event.listen(
+        StringEntry.__table__, "after_create", DDL(statement).execute_if(dialect="postgresql")
     )
 
 

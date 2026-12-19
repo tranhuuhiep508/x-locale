@@ -9,9 +9,9 @@ import {
   type Values,
   type LocaleMaps,
 } from './types.js';
-import { flatten, localCatalog, remoteCatalog } from './catalog.js';
+import { flatten, localCatalog, remoteCatalog, reviewedCatalog } from './catalog.js';
 import { projectRequest, waitForJob } from './client.js';
-import { validateState, validateExport, validateResult } from './validation.js';
+import { validateState, validateExport, validateResult, sourceVersions } from './validation.js';
 import {
   preparePush,
   previous,
@@ -41,7 +41,7 @@ async function syncState(config: Config) {
   return state;
 }
 
-async function download(config: Config, state: SyncState, selection: string[]): Promise<Snapshot> {
+async function download(config: Config, state: SyncState, selection: string[], review = false) {
   const { layout, stage } = config;
   const locale =
     selection.length === 1 && state.locales.includes(selection[0]) ? selection[0] : undefined;
@@ -49,7 +49,21 @@ async function download(config: Config, state: SyncState, selection: string[]): 
     layout,
     stage,
     ...(locale ? { locale } : {}),
+    ...(review ? { source_versions: true } : {}),
   });
+  if (review) {
+    if (!isObject(data) || !isObject(data.source_versions))
+      throw new CliError(
+        4,
+        'Draft versions unavailable. Please upgrade the backend before pushing.',
+      );
+    return {
+      data: validateExport(config, data.export, state, locale),
+      state,
+      locale,
+      versions: data.source_versions,
+    };
+  }
   return { data: validateExport(config, data, state, locale), state, locale };
 }
 
@@ -82,17 +96,17 @@ export async function status(config: Config, opts: PushOptions & { locales?: str
 
 async function prepareUpload(config: Config, opts: PushOptions, syncDraft = false) {
   const start = performance.now();
-  const modules = localCatalog(config, true);
+  const { modules, checkSources } = reviewedCatalog(config);
   const local = flatten(modules);
   const state = await syncState(config);
   const index = previous(config, true);
   // Project from exactly the snapshot reviewed by the user.
   const selection = syncDraft ? select(config, state, opts.targetsOnly) : [];
-  const shared = selection.includes(config.base_language)
-    ? await download(config, state, selection)
-    : undefined;
-  const snapshot = shared ?? (await download(config, state, [config.base_language]));
+  const share = selection.includes(config.base_language);
+  const snapshot = await download(config, state, share ? selection : [config.base_language], true);
+  const shared = share ? snapshot : undefined;
   const remote = flatten(remoteCatalog(config, snapshot.data, false));
+  const versions = sourceVersions(snapshot.versions, remote.keys());
   const { changes, matched } = differences(
     config,
     state,
@@ -102,16 +116,17 @@ async function prepareUpload(config: Config, opts: PushOptions, syncDraft = fals
     index,
   );
   const review = await selectUpload(changes, matched, !!opts.dryRun);
-  const plan = preparePush(config, modules, local, index, review.selected, changes);
-  return { plan, local, start, shared, review, state };
+  const plan = preparePush(config, modules, local, index, review.selected, changes, versions);
+  return { plan, local, start, shared, review, state, checkSources };
 }
 
 async function upload(
   config: Config,
   opts: PushOptions,
-  { plan, review, start }: Awaited<ReturnType<typeof prepareUpload>>,
+  { plan, review, start, checkSources }: Awaited<ReturnType<typeof prepareUpload>>,
 ) {
   const dryRun = !!opts.dryRun;
+  if (!dryRun) checkSources();
   const ready = performance.now();
   let response: ImportResult | undefined;
   if (plan.count) {

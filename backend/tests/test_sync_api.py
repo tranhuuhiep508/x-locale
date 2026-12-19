@@ -139,6 +139,8 @@ def test_strings_import_modules_payload_keeps_key_and_module(client):
     r = client.post(
         f"/api/projects/{pid}/strings/import/checked",
         json=checked_payload(
+            client,
+            f"/api/projects/{pid}",
             {"modules": {"auth": {"vi": {"auth.email": "Địa chỉ email", "password": "Mật khẩu"}}}},
             {"auth/auth.email": "Email"},
         ),
@@ -171,7 +173,9 @@ def test_strings_import_partial_skips_orphans(client):
     )
     r = client.post(
         f"/api/projects/{pid}/strings/import/checked",
-        json=checked_payload({"strings": {"keep": "A2"}}, {"keep": "A"}),
+        json=checked_payload(
+            client, f"/api/projects/{pid}", {"strings": {"keep": "A2"}}, {"keep": "A"}
+        ),
         params={"partial": True},
     )
     assert r.status_code == 200, r.text
@@ -197,7 +201,12 @@ def test_strings_import_partial_modular_one_key(client):
     )
     r = client.post(
         f"/api/projects/{pid}/strings/import/checked",
-        json=checked_payload({"modules": {"auth": {"vi": {"a": "1-up"}}}}, {"auth/a": "1"}),
+        json=checked_payload(
+            client,
+            f"/api/projects/{pid}",
+            {"modules": {"auth": {"vi": {"a": "1-up"}}}},
+            {"auth/a": "1"},
+        ),
         params={"partial": True},
     )
     assert r.status_code == 200, r.text

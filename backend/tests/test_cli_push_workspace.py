@@ -12,7 +12,7 @@ from tests.helpers import checked_payload, json_upload, make_project, publish_st
 def push(client, pid, strings, *, previous=None, **kwargs):
     response = client.post(
         f"/api/projects/{pid}/strings/import/checked",
-        json=checked_payload({"strings": strings}, previous or {}),
+        json=checked_payload(client, f"/api/projects/{pid}", {"strings": strings}, previous or {}),
         **kwargs,
     )
     assert response.status_code in (200, 202), response.text

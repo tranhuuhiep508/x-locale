@@ -7,7 +7,13 @@ import uuid
 import pytest
 
 from app.models import Project
-from tests.helpers import checked_payload, json_upload, make_project, publish_strings
+from tests.helpers import (
+    checked_payload,
+    json_upload,
+    make_project,
+    publish_strings,
+    source_versions,
+)
 
 
 def _catalog_snapshot(client, pid):
@@ -103,7 +109,12 @@ def test_recreated_live_key_shadows_old_tombstone(client):
         assert state["locales"] == ["vi", "en"]
     response = client.post(
         f"{root}/strings/import/checked",
-        json=checked_payload({"strings": {"same": "Updated"}}, {"same": "Replacement"}),
+        json=checked_payload(
+            client,
+            f"/api/projects/{pid}",
+            {"strings": {"same": "Updated"}},
+            {"same": "Replacement"},
+        ),
     )
     assert response.status_code == 200, response.text
     assert client.get(f"{root}/strings/{live['id']}").json()["source_text"] == "Updated"
@@ -178,7 +189,12 @@ def test_empty_source_create_preview_update_and_public_snapshot(client, layout, 
     label = "blank" if layout == "flat" else "auth/blank"
     path = f"{root}/strings/import/checked"
     assert (
-        client.post(path, json=checked_payload(payload("Working"), {label: value})).status_code
+        client.post(
+            path,
+            json=checked_payload(
+                client, f"/api/projects/{pid}", payload("Working"), {label: value}
+            ),
+        ).status_code
         == 200
     )
     updated_preview = client.post(
@@ -186,7 +202,12 @@ def test_empty_source_create_preview_update_and_public_snapshot(client, layout, 
     )
     assert updated_preview.json()["diff"]["update"][0]["source_text"] == value
     assert (
-        client.post(path, json=checked_payload(payload(value), {label: "Working"})).status_code
+        client.post(
+            path,
+            json=checked_payload(
+                client, f"/api/projects/{pid}", payload(value), {label: "Working"}
+            ),
+        ).status_code
         == 200
     )
     assert client.get(f"{root}/strings/{row['id']}").json()["source_text"] == value
@@ -224,7 +245,12 @@ def test_partial_cli_import_loads_only_submitted_keys(client, database_engine, l
         response = client.post(
             f"/api/projects/{pid}/strings/import/checked",
             params={"partial": True},
-            json=checked_payload(body, {"key1" if layout == "flat" else "auth/key1": "Before"}),
+            json=checked_payload(
+                client,
+                f"/api/projects/{pid}",
+                body,
+                {"key1" if layout == "flat" else "auth/key1": "Before"},
+            ),
         )
     finally:
         event.remove(database_engine, "before_cursor_execute", tracked)
@@ -260,13 +286,20 @@ def test_legacy_client_can_create_and_repeat_but_cannot_overwrite(client, layout
 def test_checked_push_rejects_changed_missing_and_concurrently_created_keys(client, dry_run):
     pid = make_project(client, layout="flat")["id"]
     path = f"/api/projects/{pid}/strings/import"
-    existing = {"title": "New draft", "added": "Added elsewhere", "same": ""}
+    existing = {"title": "Old", "missing": "Here before", "same": ""}
     assert client.post(path, json={"strings": existing}).status_code == 200
-    before = _catalog_snapshot(client, pid)
     payload = checked_payload(
+        client,
+        f"/api/projects/{pid}",
         {"strings": dict.fromkeys(["fresh", "same", "added", "title", "missing"], "Local")},
         {"same": "", "title": "Old", "missing": "Here before"},
     )
+    root = f"/api/projects/{pid}/strings"
+    rows = {row["key"]: row["id"] for row in client.get(root).json()["items"]}
+    client.patch(f"{root}/{rows['title']}", json={"source_text": "New draft"}).raise_for_status()
+    client.patch(f"{root}/{rows['missing']}", json={"key": "renamed"}).raise_for_status()
+    client.post(path, json={"strings": {"added": "Added elsewhere"}}).raise_for_status()
+    before = _catalog_snapshot(client, pid)
     response = client.post(f"{path}/checked", json=payload, params={"dry_run": dry_run})
     assert response.status_code == 409
     detail = response.json()["detail"]
@@ -275,7 +308,9 @@ def test_checked_push_rejects_changed_missing_and_concurrently_created_keys(clie
     assert _catalog_snapshot(client, pid) == before
 
 
-@pytest.mark.parametrize("expected", [None, {}, {"title": "bad"}, {"title": None, "extra": None}])
+@pytest.mark.parametrize(
+    "expected", [None, {}, {"title": "bad"}, {"title": "a" * 64}, {"title": None, "extra": None}]
+)
 def test_checked_push_requires_exact_expectations(client, expected):
     pid = make_project(client)["id"]
     body = {"strings": {"title": "New"}, "base_language": "vi"}
@@ -288,7 +323,66 @@ def test_checked_push_requires_exact_expectations(client, expected):
 def test_checked_push_rejects_target_locales_and_ambiguous_payloads(client):
     pid = make_project(client)["id"]
     path = f"/api/projects/{pid}/strings/import/checked"
-    request = checked_payload({"modules": {"auth": {"vi": {"title": "New"}}}}, {})
+    request = checked_payload(
+        client, f"/api/projects/{pid}", {"modules": {"auth": {"vi": {"title": "New"}}}}, {}
+    )
     assert client.post(path, json={**request, "strings": {}}).status_code == 422
     request["modules"]["auth"]["en"] = {"title": "Unchecked translation"}
     assert client.post(path, json=request).status_code == 422
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_checked_review_invalidated_by_bulk_edit_then_undo(client, layout):
+    pid = make_project(client, layout=layout)["id"]
+    root = f"/api/projects/{pid}"
+    label = "auth/name" if layout == "modular" else "name"
+
+    def payload(values):
+        if layout == "flat":
+            return {"strings": values}
+        return {"modules": {"auth": {"vi": values}}}
+
+    client.post(f"{root}/strings/import", json=payload({"name": "Open"})).raise_for_status()
+    path = f"{root}/strings/import/checked"
+    review = checked_payload(
+        client, root, payload({"name": "Local", "extra": "Fresh"}), {label: "Open"}
+    )
+    first = review["expected_sources"][label]
+    edit = checked_payload(client, root, payload({"name": "Closed"}), {label: "Open"})
+    batch = client.post(path, json=edit).raise_for_status().json()["batch_id"]
+    changed = source_versions(client, root, layout)[label]
+    assert changed["source_revision"] > first["source_revision"]
+    client.post(f"{root}/activities/batch/{batch}/revert").raise_for_status()
+    restored = source_versions(client, root, layout)[label]
+    assert restored["string_id"] == first["string_id"]
+    assert restored["source_revision"] > changed["source_revision"]
+    assert client.get(f"{root}/strings/{first['string_id']}").json()["source_text"] == "Open"
+    before = _catalog_snapshot(client, pid)
+    rejected = client.post(path, json=review, params={"partial": True})
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "stale_cli_push"
+    assert _catalog_snapshot(client, pid) == before
+
+
+def test_source_versions_are_opt_in_and_only_for_draft_source_exports(client):
+    pid = make_project(client, layout="flat")["id"]
+    root = f"/api/projects/{pid}"
+    client.post(f"{root}/strings/import", json={"strings": {"name": ""}}).raise_for_status()
+    row = client.get(f"{root}/strings").json()["items"][0]
+    export = f"{root}/export"
+    plain = client.get(export, params={"locale": "vi"}).json()
+    assert plain == {"vi": {"name": ""}}
+    reviewed = client.get(export, params={"locale": "vi", "source_versions": True}).json()
+    assert reviewed["export"] == plain
+    assert reviewed["source_versions"] == {"name": {"string_id": row["id"], "source_revision": 1}}
+    for options in [{"stage": "public"}, {"locale": "en"}, {"format": "xlsx"}]:
+        assert client.get(export, params={**options, "source_versions": True}).status_code == 400
+
+
+def test_checked_push_still_checks_hash_with_matching_id_and_revision(client):
+    root = f"/api/projects/{make_project(client, layout='flat')['id']}"
+    client.post(f"{root}/strings/import", json={"strings": {"key": "Current"}}).raise_for_status()
+    payload = checked_payload(client, root, {"strings": {"key": "Local"}}, {"key": "Stale"})
+    response = client.post(f"{root}/strings/import/checked", json=payload)
+    assert response.status_code == 409
+    assert client.get(f"{root}/export", params={"locale": "vi"}).json()["vi"]["key"] == "Current"
