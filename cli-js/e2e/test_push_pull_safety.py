@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import select
+import subprocess
 
 import pytest
 
 from .support import (
+    REPO_ROOT,
     combined_output,
     create_module,
     create_string,
@@ -121,7 +125,7 @@ def test_cli_accepts_base_language_also_in_project_targets(
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
 @pytest.mark.parametrize("deletion", ["pending", "tombstone"])
-def test_sync_rejects_deleted_cached_keys_before_pull(
+def test_sync_protects_deleted_keys_and_push_allows_unrelated_creates(
     workspace, api_base_url, admin_client, layout, deletion
 ):
     project = create_test_project(admin_client, layout=layout)
@@ -147,11 +151,11 @@ def test_sync_rejects_deleted_cached_keys_before_pull(
         assert detail["pending_delete"]
     else:
         assert detail["deleted_at"] is not None
-    write_json(source, {"gone": "Local edit", "fresh": "Must not upload"})
+    write_json(source, {"gone": "Local edit", "fresh": "Safe create"})
     full = run_locale(workspace, "push", "--full")
     assert full.returncode == 1, combined_output(full)
     draft = admin_client.get(f"/api/projects/{project.id}/export", params={"layout": "flat"}).json()
-    assert "fresh" not in draft["vi"]
+    assert draft["vi"] == {"fresh": "Safe create"}
 
 
 def test_stale_base_config_does_not_overwrite_server_source(
@@ -217,7 +221,7 @@ def test_push_respects_module_scoped_deleted_keys(
         publish_strings(admin_client, project.id, [home["id"]])
     admin_client.delete(f"{root}/strings/{home['id']}").raise_for_status()
     write_json(source, {"title": "Updated auth"})
-    result = run_locale(workspace, "push")
+    result = run_locale(workspace, "push", confirm_upload=True)
     assert result.returncode == 0, combined_output(result)
     saved = admin_client.get(f"{root}/strings/{auth['id']}")
     saved.raise_for_status()
@@ -229,7 +233,7 @@ def test_push_respects_module_scoped_deleted_keys(
     else:
         assert removed.json()["deleted_at"] is not None
 
-    # The actual deleted identity must still block the whole push.
+    # The actual deleted identity stays blocked.
     write_json(workspace / "locales/home/vi.json", {"title": "Must not restore"})
     index = workspace / ".x-locale/push-index.json"
     before = index.read_bytes()
@@ -256,7 +260,7 @@ def test_public_sync_preserves_draft_and_detects_concurrent_edits(
     assert preview.returncode == 0, combined_output(preview)
     assert not json.loads(preview.stdout)["pull"]["summary"]["base_touched"]
     assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Live"
-    sync = run_locale(workspace, "sync", "--stage", "public")
+    sync = run_locale(workspace, "sync", "--stage", "public", confirm_upload=True)
     assert sync.returncode == 0, combined_output(sync)
     assert json.loads(source.read_text())["title"] == "New draft"
     assert "Nothing to push" in run_locale(workspace, "push").stdout
@@ -271,3 +275,114 @@ def test_public_sync_preserves_draft_and_detects_concurrent_edits(
     assert conflict.returncode == 5, combined_output(conflict)
     assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Elsewhere"
     assert json.loads(source.read_text())["title"] == "Edited here"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "selected",
+        "skipped",
+        "replace",
+        "roundtrip",
+        "target",
+        "local_push",
+        "local_sync",
+    ],
+)
+def test_changes_during_final_confirmation(
+    workspace, api_base_url, admin_client, flat_project, changed
+):
+    source = _workspace(workspace, api_base_url, flat_project)
+    write_json(source, {"a": "A", "b": "B"})
+    assert run_locale(workspace, "push").returncode == 0
+    index = workspace / ".x-locale/push-index.json"
+    before = index.read_bytes()
+    local_race = changed.startswith("local_")
+    write_json(
+        source,
+        {"a": "Local A", "b": "B" if local_race else "Local B", "fresh": "Fresh"},
+    )
+    root = f"/api/projects/{flat_project.id}"
+    rows = admin_client.get(f"{root}/strings").json()["items"]
+    key = "b" if changed == "skipped" else "a"
+    row = next(item for item in rows if item["key"] == key)
+    endpoint = f"{root}/strings/{row['id']}"
+    cli = REPO_ROOT / "cli-js"
+    command = [
+        "node",
+        "--require",
+        str(cli / "e2e/terminal.cjs"),
+        str(cli / "dist/loc.js"),
+        "sync" if changed == "local_sync" else "push",
+        "--force",
+        "--detailed-exit-codes",
+    ]
+    with subprocess.Popen(
+        command,
+        cwd=workspace,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            proc.stdin.write(b"1\n")
+            proc.stdin.flush()
+            prompts = b""
+            while b"[y/N]" not in prompts:
+                assert select.select([proc.stdout], [], [], 10)[0], prompts
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                assert chunk, prompts
+                prompts += chunk
+            if local_race:
+                write_json(source, {"a": "New local edit", "b": "B"})
+            elif changed == "replace":
+                admin_client.delete(endpoint).raise_for_status()
+                replacement = create_string(
+                    admin_client,
+                    flat_project.id,
+                    key="a",
+                    source_text="A",
+                    translations={"en": "New meaning"},
+                )
+                assert replacement["id"] != row["id"]
+            elif changed == "target":
+                admin_client.patch(
+                    endpoint, json={"translations": {"en": "New target"}}
+                ).raise_for_status()
+            else:
+                admin_client.patch(
+                    endpoint, json={"source_text": "Concurrent"}
+                ).raise_for_status()
+                if changed == "roundtrip":
+                    admin_client.patch(
+                        endpoint, json={"source_text": "A"}
+                    ).raise_for_status()
+            _, errors = proc.communicate(b"y\n", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    export = admin_client.get(f"{root}/export", params={"layout": "flat"}).json()
+    draft = export["vi"]
+    if local_race:
+        assert proc.returncode == 5 and b"changed during review" in errors
+        assert draft == {"a": "A", "b": "B"}
+        assert json.loads(source.read_text()) == {"a": "New local edit", "b": "B"}
+        assert not (source.parent / "en.json").exists()
+        assert index.read_bytes() == before
+    elif changed in {"selected", "replace", "roundtrip"}:
+        assert proc.returncode == 5 and b'Conflict: "a"' in errors and b"409" in errors
+        assert draft == {"a": "Concurrent" if changed == "selected" else "A", "b": "B"}
+        assert index.read_bytes() == before
+        if changed == "replace":
+            assert export["en"]["a"] == "New meaning"
+    elif changed == "target":
+        assert proc.returncode == 0, errors
+        assert draft == {"a": "Local A", "b": "B", "fresh": "Fresh"}
+        assert export["en"]["a"] == "New target"
+    else:
+        assert proc.returncode == 0, errors
+        assert draft == {"a": "Local A", "b": "Concurrent", "fresh": "Fresh"}
+        diff = run_locale(workspace, "diff", "--json")
+        assert diff.returncode == 5
+        assert json.loads(diff.stdout)["changes"][0]["previous"] == "B"
+    assert not (workspace / ".x-locale/push-index.pending").exists()

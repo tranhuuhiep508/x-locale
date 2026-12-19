@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, moduleSlug, source, compare } from './catalog.js';
 import { comparator, type Difference } from './comparison.js';
-import { digest, previous } from './push-index.js';
+import { previous } from './push-index.js';
 import { localeCode } from './config.js';
-import { atomicWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
+import { digest, atomicWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 

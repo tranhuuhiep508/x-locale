@@ -235,12 +235,13 @@ def test_upload_limit_is_documented_on_import_routes():
     paths = app.openapi()["paths"]
     assert "413" in paths["/api/projects/{project_id}/import"]["post"]["responses"]
     assert "413" in paths["/api/projects/{project_id}/strings/import"]["post"]["responses"]
+    assert "413" in paths["/api/projects/{project_id}/strings/import/checked"]["post"]["responses"]
 
 
-@pytest.fixture()
-def strings_import_target(import_target):
+@pytest.fixture(params=["/strings/import", "/strings/import/checked"])
+def strings_import_target(import_target, request):
     path, credentials = import_target
-    return path.replace("/import", "/strings/import"), credentials
+    return path.replace("/import", request.param), credentials
 
 
 @pytest.mark.asyncio
@@ -281,7 +282,7 @@ async def test_strings_import_streamed_oversized_stops_early(
 @pytest.mark.asyncio
 async def test_strings_import_exact_request_limit_is_accepted(strings_import_target, monkeypatch):
     path, credentials = strings_import_target
-    body = b'{"strings":{"hello":"world"},"base_language":"vi"}'
+    body = b'{"strings":{"hello":"world"},"base_language":"vi","expected_sources":{"hello":null}}'
     monkeypatch.setattr("app.upload_limits.IMPORT_REQUEST_MAX_BYTES", len(body))
     response, received = await upload(path, body, credentials, content_type=b"application/json")
     assert response.status_code == 200, response.text

@@ -9,9 +9,9 @@ import {
   type Values,
   type LocaleMaps,
 } from './types.js';
-import { flatten, localCatalog, remoteCatalog } from './catalog.js';
+import { flatten, localCatalog, remoteCatalog, reviewedCatalog } from './catalog.js';
 import { projectRequest, waitForJob } from './client.js';
-import { validateState, validateExport, validateResult, rejectDeleted } from './validation.js';
+import { validateState, validateExport, validateResult, sourceVersions } from './validation.js';
 import {
   preparePush,
   previous,
@@ -21,7 +21,15 @@ import {
   afterPull,
   type PushPlan,
 } from './push-index.js';
-import { planPull, applyPull, preview, fingerprints, checkUnchanged, type FileChange } from './pull.js';
+import {
+  planPull,
+  applyPull,
+  preview,
+  fingerprints,
+  checkUnchanged,
+  type FileChange,
+} from './pull.js';
+import { selectUpload } from './selection.js';
 import { pushReport, pullReport, statusReport } from './report.js';
 import { differences, remember, type Difference } from './comparison.js';
 import { CliError, consent, line, outcome, progress, result, success, warn } from './output.js';
@@ -33,7 +41,7 @@ async function syncState(config: Config) {
   return state;
 }
 
-async function download(config: Config, state: SyncState, selection: string[]): Promise<Snapshot> {
+async function download(config: Config, state: SyncState, selection: string[], review = false) {
   const { layout, stage } = config;
   const locale =
     selection.length === 1 && state.locales.includes(selection[0]) ? selection[0] : undefined;
@@ -41,7 +49,21 @@ async function download(config: Config, state: SyncState, selection: string[]): 
     layout,
     stage,
     ...(locale ? { locale } : {}),
+    ...(review ? { source_versions: true } : {}),
   });
+  if (review) {
+    if (!isObject(data) || !isObject(data.source_versions))
+      throw new CliError(
+        4,
+        'Draft versions unavailable. Please upgrade the backend before pushing.',
+      );
+    return {
+      data: validateExport(config, data.export, state, locale),
+      state,
+      locale,
+      versions: data.source_versions,
+    };
+  }
   return { data: validateExport(config, data, state, locale), state, locale };
 }
 
@@ -74,59 +96,48 @@ export async function status(config: Config, opts: PushOptions & { locales?: str
 
 async function prepareUpload(config: Config, opts: PushOptions, syncDraft = false) {
   const start = performance.now();
-  const modules = localCatalog(config, true);
+  const { modules, checkSources } = reviewedCatalog(config);
   const local = flatten(modules);
   const state = await syncState(config);
-  rejectDeleted(config, state, local);
   const index = previous(config, true);
-  const plan = preparePush(config, modules, local, opts.full ? null : index);
-  const risks: Difference[] = [];
-  // Never project an upload over a second, unchecked draft read.
+  // Project from exactly the snapshot reviewed by the user.
   const selection = syncDraft ? select(config, state, opts.targetsOnly) : [];
-  const shared = selection.includes(config.base_language)
-    ? await download(config, state, selection)
-    : undefined;
-  if (plan.count) {
-    const snapshot = shared ?? (await download(config, state, [config.base_language]));
-    const remote = flatten(remoteCatalog(config, snapshot.data, false));
-    const { changes } = differences(config, state, config.base_language, local, remote, index);
-    for (const d of changes) if (plan.changed.has(d.key) && d.kind !== 'push') risks.push(d);
-  }
-  if (risks.length) {
-    result.overwrites = risks.map(({ kind, key }) => ({ kind, key }));
-    const conflict = risks.some((d) => d.kind === 'conflict');
-    const reason =
-      (conflict ? 'Conflict with remote edits' : 'Overwrite unverified or newer draft values') +
-      ': ' +
-      risks
-        .slice(0, 30)
-        .map((d) => d.key)
-        .join(', ');
-    if (opts.dryRun) {
-      warn(reason);
-      if (conflict) outcome(5);
-    } else if (conflict && !opts.force)
-      throw new CliError(5, reason + '. Inspect loc diff or use --force to choose local text.');
-    else await consent(reason, opts.force);
-  }
-  return { plan, local, start, shared };
+  const share = selection.includes(config.base_language);
+  const snapshot = await download(config, state, share ? selection : [config.base_language], true);
+  const shared = share ? snapshot : undefined;
+  const remote = flatten(remoteCatalog(config, snapshot.data, false));
+  const versions = sourceVersions(snapshot.versions, remote.keys());
+  const { changes, matched } = differences(
+    config,
+    state,
+    config.base_language,
+    local,
+    remote,
+    index,
+  );
+  const review = await selectUpload(changes, matched, !!opts.dryRun);
+  const plan = preparePush(config, modules, local, index, review.selected, changes, versions);
+  return { plan, local, start, shared, review, state, checkSources };
 }
 
 async function upload(
   config: Config,
   opts: PushOptions,
-  { plan, local, start }: Awaited<ReturnType<typeof prepareUpload>>,
+  { plan, review, start, checkSources }: Awaited<ReturnType<typeof prepareUpload>>,
 ) {
   const dryRun = !!opts.dryRun;
+  if (!dryRun) checkSources();
   const ready = performance.now();
   let response: ImportResult | undefined;
-  if (plan.count || !plan.partial) {
-    const query: Record<string, boolean> = { dry_run: dryRun };
-    if (plan.partial) query.partial = true;
+  if (plan.count) {
+    const query = { dry_run: dryRun, partial: true };
     const created = !dryRun && markPending();
     const indicator = progress(dryRun ? 'Checking upload' : 'Uploading changes');
     try {
-      let data = await projectRequest(config, 'strings/import', 'Push', query, plan.payload);
+      let data = await projectRequest(config, 'strings/import/checked', 'Push', query, {
+        ...plan.payload,
+        expected_sources: plan.expected,
+      });
       if (
         isObject(data) &&
         typeof data.job_id === 'string' &&
@@ -135,26 +146,33 @@ async function upload(
       )
         data = await waitForJob(config, data.job_id, indicator);
       validateResult(data, dryRun);
+      // The checked endpoint commits every selected change or rejects the batch.
+      // Do not mark unconfirmed values as synchronized after a malformed response.
+      if (!dryRun && data.created + data.updated !== plan.count)
+        throw new CliError(
+          4,
+          'Push returned unexpected change counts. Check loc diff before retrying.',
+        );
       response = data;
     } catch (error) {
       clearRejected(created, error);
+      if (isObject(error) && (error.status === 404 || error.status === 405))
+        throw new CliError(
+          4,
+          'Checked push unavailable. Check the project and upgrade the backend.',
+        );
       throw error;
     } finally {
       indicator.stop();
     }
   }
-  pushReport(config, plan, response, opts, start, ready);
-  if (dryRun || !response) return;
+  pushReport(config, plan, review, response, opts, start, ready);
+  if (dryRun || !plan.verified.size) return;
   // Sync must leave the pending marker and prior history intact until it
   // has verified the committed draft. A plain push trusts the import response.
   return function commitUpload() {
     afterPush(config, plan.entries);
-    remember(
-      config,
-      config.base_language,
-      new Map([...plan.changed].map((k) => [k, local.get(k)!])),
-      plan.partial,
-    );
+    remember(config, config.base_language, plan.verified, true);
   };
 }
 
@@ -218,7 +236,8 @@ async function approve(files: FileChange[], opts: PushOptions, approved: string[
   const risks = hazards(files).filter((r) => !prior.has(r));
   if (!risks.length || opts.dryRun) return;
   result.risks = risks;
-  await consent('Pull would overwrite local data:\n' + risks.slice(0, 20).join('\n'), opts.force);
+  if (!opts.force)
+    await consent('Pull would overwrite local data:\n' + risks.slice(0, 20).join('\n'));
 }
 
 function writeDownload(
@@ -267,28 +286,44 @@ function verifyUpload(local: Values, plan: PushPlan, snapshot: Snapshot, config:
 export async function sync(config: Config, opts: PushOptions) {
   const draft: Config = { ...config, stage: 'draft' };
   const prepared = await prepareUpload(draft, opts, config.stage === 'draft');
-  const options = { ...opts, targetsOnly: config.stage === 'public' || opts.targetsOnly };
-  const projected = prepareDownload(await fetchDownload(config, options, prepared), options);
-  await approve(projected.files, options);
+  const { protectSource, unsafe, lists } = prepared.review;
+  if (protectSource)
+    warn(
+      'Unresolved source keys. Sync will download targets only and preserve local source files.',
+    );
+  const options = {
+    ...opts,
+    targetsOnly: protectSource || config.stage === 'public' || opts.targetsOnly,
+  };
+  const skipDownload = protectSource && !select(config, prepared.state, true).length;
+  const projected = skipDownload
+    ? undefined
+    : prepareDownload(await fetchDownload(config, options, prepared), options);
+  if (projected) await approve(projected.files, options);
+  else line('No target locales selected. Skipping download.');
   const commitUpload = await upload(draft, opts, prepared);
   if (opts.dryRun) {
-    writeDownload(projected, opts);
+    if (projected) writeDownload(projected, opts);
+    else pullReport(config, [], true);
     return;
   }
   try {
-    const downloaded = await fetchDownload(config, options);
-    const { snapshot } = downloaded;
+    const downloaded = projected ? await fetchDownload(config, options) : undefined;
+    const snapshot = downloaded?.snapshot;
     const check =
-      snapshot.state.stage === 'draft' &&
+      snapshot?.state.stage === 'draft' &&
       (!snapshot.locale || snapshot.locale === config.base_language)
         ? snapshot
         : await download(draft, await syncState(draft), [config.base_language]);
     verifyUpload(prepared.local, prepared.plan, check, draft);
     commitUpload?.();
-    const actual = prepareDownload(downloaded, options);
-    if (projected.versions && actual.versions) checkUnchanged(projected.versions, actual.versions);
-    await approve(actual.files, options, hazards(projected.files));
-    writeDownload(actual, opts);
+    if (projected && downloaded) {
+      const actual = prepareDownload(downloaded, options);
+      if (projected.versions && actual.versions)
+        checkUnchanged(projected.versions, actual.versions);
+      await approve(actual.files, options, hazards(projected.files));
+      writeDownload(actual, opts);
+    } else pullReport(config, [], false);
     const remaining = differences(
       draft,
       check.state,
@@ -298,9 +333,20 @@ export async function sync(config: Config, opts: PushOptions) {
     );
     result.summary = { remaining: remaining.changes.length };
     line('Sync summary');
-    if (remaining.changes.length)
+    if (remaining.changes.length) {
       statusReport(draft, [draft.base_language], remaining.changes, remaining.matched, false);
-    else success('Draft source and selected downloads are up to date.');
+      const intentional = new Set([...lists.skipped, ...lists.removed_locally]);
+      if (unsafe) outcome(5);
+      else if (
+        remaining.changes.every(
+          (d) =>
+            intentional.has(d.key) &&
+            ['local_changed', 'unverified', 'local_deleted'].includes(d.classification ?? '') &&
+            d.kind !== 'conflict',
+        )
+      )
+        outcome(0);
+    } else success('Draft source and selected downloads are up to date.');
   } catch (error) {
     result.partial = true;
     warn('Push completed, but sync could not finish. Check loc status before retrying.');
@@ -319,7 +365,7 @@ export async function doctor(config: Config) {
   if (fs.existsSync(config.output_dir)) fs.accessSync(config.output_dir, fs.constants.W_OK);
   else warn('Output directory is missing. Run loc pull to create it.');
   if (fs.existsSync('.x-locale/push-index.pending'))
-    warn('An interrupted operation requires a full push.');
+    warn('An interrupted operation requires a fresh draft comparison.');
   result.locales = locales;
   success('Connected. Project, authentication, locale files and workspace checks passed.');
 }

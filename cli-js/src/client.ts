@@ -1,4 +1,10 @@
-import { isObject, message, type Config, type ImportPayload } from './types.js';
+import {
+  isObject,
+  message,
+  type Config,
+  type ImportPayload,
+  type ExpectedSources,
+} from './types.js';
 import { CliError, type progress } from './output.js';
 import http from 'node:http';
 import https from 'node:https';
@@ -50,6 +56,12 @@ function detail(value: unknown, fallback: string) {
   if (typeof value === 'string') return value;
   if (isObject(value) && typeof value.message === 'string') {
     const lines = [value.message];
+    if (Array.isArray(value.conflicts)) {
+      for (const conflict of value.conflicts) {
+        if (isObject(conflict) && typeof conflict.key === 'string')
+          lines.push('Conflict: ' + JSON.stringify(conflict.key));
+      }
+    }
     if (Array.isArray(value.pending_remove) && value.pending_remove.length)
       lines.push('Pending remove: ' + value.pending_remove.join(', '));
     if (Array.isArray(value.tombstones) && value.tombstones.length)
@@ -64,6 +76,7 @@ function detail(value: unknown, fallback: string) {
 }
 
 type Credentials = Pick<Config, 'api_url' | 'api_key'>;
+type CheckedImport = ImportPayload & { expected_sources: ExpectedSources };
 type Query = Record<string, string | boolean>;
 
 export async function request(
@@ -71,7 +84,7 @@ export async function request(
   path: string,
   action: string,
   query: Query = {},
-  payload?: ImportPayload,
+  payload?: CheckedImport,
 ): Promise<unknown> {
   const url = new URL(config.api_url + '/api/' + path);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
@@ -127,7 +140,7 @@ export function projectRequest(
   route: string,
   action: string,
   query: Query,
-  payload?: ImportPayload,
+  payload?: CheckedImport,
 ) {
   return request(
     config,

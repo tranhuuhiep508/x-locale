@@ -73,11 +73,18 @@ test("real CLI push → batch translation → temporary review → atomic public
         "login.email": "Địa chỉ email",
       }),
     );
-    // This fresh workspace intentionally overwrites the seeded draft values.
-    execFileSync(process.execPath, [path.join(repo, "cli-js/dist/loc.js"), "push", "--force"], {
-      cwd: directory,
-      stdio: "pipe",
-    });
+    const review = execFileSync(
+      process.execPath,
+      [
+        "--require",
+        path.join(repo, "cli-js/e2e/terminal.cjs"),
+        path.join(repo, "cli-js/dist/loc.js"),
+        "push",
+      ],
+      { cwd: directory, input: "a\nyes\n", encoding: "utf8" },
+    );
+    expect(review).toContain('Overwrite "login.title"');
+    expect(review).toContain('Overwrite "login.submit"');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

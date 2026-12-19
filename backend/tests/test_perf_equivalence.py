@@ -15,7 +15,13 @@ import re
 import uuid
 from pathlib import Path
 
-from tests.helpers import json_upload, make_project, preview_publish, publish_strings
+from tests.helpers import (
+    checked_payload,
+    json_upload,
+    make_project,
+    preview_publish,
+    publish_strings,
+)
 
 GOLDEN = Path(__file__).parent / "fixtures" / "perf_equivalence_golden.json"
 _UUID = re.compile(
@@ -333,9 +339,9 @@ def test_editor_list_snapshot(client):
 
 def _push(client, pid, strings, **params):
     response = client.post(
-        f"/api/projects/{pid}/strings/import",
+        f"/api/projects/{pid}/strings/import/checked",
         params=params,
-        json={"strings": strings},
+        json=checked_payload(client, f"/api/projects/{pid}", {"strings": strings}, {"save": "Lưu"}),
     )
     assert response.status_code == 200, response.text
     return response.json()

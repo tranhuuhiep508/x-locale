@@ -18,7 +18,7 @@ from app.services.activity_state import (
     restore_transaction,
     snapshots_match,
 )
-from tests.helpers import make_project, publish_strings
+from tests.helpers import checked_payload, make_project, publish_strings
 from tests.pg import open_engine
 
 
@@ -50,7 +50,10 @@ def add_french(client, root, sid, value="Bonjour"):
 
 
 def edit_batch(client, root):
-    response = client.post(f"{root}/strings/import", json={"strings": {"a": "A2"}})
+    response = client.post(
+        f"{root}/strings/import/checked",
+        json=checked_payload(client, root, {"strings": {"a": "A2"}}, {"a": "A1"}),
+    )
     assert response.status_code == 200, response.text
     return response.json()["batch_id"]
 
@@ -343,7 +346,10 @@ def test_batch_collision_rolls_back_earlier_inverse_and_markers(client):
     _, sid, root, _, _ = reused_key(client)
     client.post(f"{root}/strings", json={"key": "c", "source_text": "C1"})
     imported = client.post(
-        f"{root}/strings/import", json={"strings": {"b": "B2", "c": "C2"}}
+        f"{root}/strings/import/checked",
+        json=checked_payload(
+            client, root, {"strings": {"b": "B2", "c": "C2"}}, {"b": "A1", "c": "C1"}
+        ),
     ).json()
     # Give the b edit a historical key now owned by the separate a row. c runs first.
     generator = app.dependency_overrides[get_db]()
@@ -499,7 +505,13 @@ def test_blocker_beyond_preview_item_cap_is_aggregated(client):
     root = f"/api/projects/{pid}"
     client.post(f"{root}/strings/import", json={"strings": {f"k{i}": "Before" for i in range(25)}})
     batch = client.post(
-        f"{root}/strings/import", json={"strings": {f"k{i}": "After" for i in range(25)}}
+        f"{root}/strings/import/checked",
+        json=checked_payload(
+            client,
+            root,
+            {"strings": {f"k{i}": "After" for i in range(25)}},
+            {f"k{i}": "Before" for i in range(25)},
+        ),
     ).json()["batch_id"]
     client.post(f"{root}/strings", json={"key": "taken", "source_text": "Other"})
     generator = app.dependency_overrides[get_db]()

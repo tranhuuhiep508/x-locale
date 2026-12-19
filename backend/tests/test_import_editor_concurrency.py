@@ -15,10 +15,10 @@ from app.models import Activity
 from app.services import import_bulk, strings
 from tests.helpers import json_upload
 from tests.test_activity_module_concurrency import wait_for_database_block
-from tests.test_import_concurrency import catalog_state, seed_import_project
+from tests.test_import_concurrency import catalog_state, import_request, seed_import_project
 from tests.test_import_jobs import poll
 
-KINDS = ("json", "cli", "xlsx", "job")
+KINDS = ("json", "cli", "cli_job", "xlsx", "job")
 EDITS = ("description", "translation", "source_text")
 
 
@@ -27,14 +27,27 @@ def project(client, session_factory):
     return seed_import_project(client, session_factory)
 
 
-def source_import(client, project, kind):
+def source_import(client, project, kind, stale=False):
     root = f"/api/projects/{project['id']}"
     values = {"changed": "Imported", "added": "Created"}
     data = {"modules": {"incoming": {"vi": values}}}
-    if kind == "cli":
-        response = client.post(
-            f"{root}/strings/import", json=data, headers={"X-API-Key": project["api_key"]}
-        )
+    if kind in ("cli", "cli_job"):
+        path, kwargs = import_request(project, "cli")
+        if kind == "cli_job":
+            kwargs["headers"]["Prefer"] = "respond-async"
+        response = client.post(path, **kwargs)
+        if kind == "cli_job":
+            assert response.status_code == 202, response.text
+            job = poll(client, project, "cli", response.json()["job_id"])
+            if not stale:
+                assert job["status"] == "completed", job
+                return job["result"]
+            assert job["status"] == "failed", job
+            assert job["result"]["error"]["status_code"] == 409
+            return job["result"]["error"]["detail"]
+        if stale:
+            assert response.status_code == 409, response.text
+            return response.json()["detail"]
     elif kind == "xlsx":
         workbook = Workbook()
         sheet = workbook.active
@@ -115,7 +128,8 @@ def test_editor_first_is_in_import_history_and_survives_undo(
         saving = pool.submit(client.patch, url, json=editor_payload(before, edit))
         try:
             assert checked.wait(5)
-            importing_result = pool.submit(source_import, client, project, kind)
+            stale = kind in ("cli", "cli_job") and edit == "source_text"
+            importing_result = pool.submit(source_import, client, project, kind, stale)
             assert importing.wait(5)
             wait_for_database_block(database_engine, pids["import"])
         finally:
@@ -129,6 +143,15 @@ def test_editor_first_is_in_import_history_and_survives_undo(
         expected_before["translations"]["en"] = "Editor English"
     else:
         expected_before[edit] = "Editor value"
+    if stale:
+        assert result["code"] == "stale_cli_push"
+        assert result["conflicts"] == [{"key": "incoming/changed", "reason": "source_changed"}]
+        assert changed_snapshot(session_factory, project) == expected_before
+        assert all(
+            row["key"] != "added"
+            for row in catalog_state(session_factory, project)["strings"].values()
+        )
+        return
     activity = import_activity(session_factory, result["batch_id"], before["id"])
     assert activity.before == expected_before
     assert activity.after == changed_snapshot(session_factory, project)

@@ -16,7 +16,7 @@ from alembic import command
 from app.config import settings
 from app.models import Activity, Project, StringEntry
 from app.services import import_bulk, jobs
-from tests.helpers import json_upload, make_project, publish_strings
+from tests.helpers import checked_payload, json_upload, make_project, publish_strings
 from tests.postgres_support import (
     BACKEND_DIR,
     _client_for,
@@ -237,7 +237,15 @@ def test_modular_import_preserves_each_module(client, kind, dry_run):
             ("auth", "Auth"),
             ("home", "Home"),
         }
-        response = client.post(f"{root}/strings/import", json=modular_payload("Updated", "Home"))
+        response = client.post(
+            f"{root}/strings/import/checked",
+            json=checked_payload(
+                client,
+                root,
+                modular_payload("Updated", "Home"),
+                {"auth/title": "Auth", "home/title": "Home"},
+            ),
+        )
         assert response.status_code == 200 and response.json()["updated"] == 1
         assert {(row["module_slug"], row["source_text"]) for row in rows(client, root)} == {
             ("auth", "Updated"),
@@ -295,13 +303,22 @@ def test_modular_deleted_protection_sync_state_and_orphans(client):
     # A flat import with one live candidate updates that module, not another module's tombstone.
     assert (
         client.post(
-            f"{root}/strings/import", json={"strings": {"title": "Flat home update"}}
+            f"{root}/strings/import/checked",
+            json=checked_payload(
+                client, root, {"strings": {"title": "Flat home update"}}, {"title": "Home"}
+            ),
         ).status_code
         == 200
     )
     assert (
         client.post(
-            f"{root}/strings/import", json={"modules": {"home": {"vi": {"title": "Updated home"}}}}
+            f"{root}/strings/import/checked",
+            json=checked_payload(
+                client,
+                root,
+                {"modules": {"home": {"vi": {"title": "Updated home"}}}},
+                {"home/title": "Flat home update"},
+            ),
         ).status_code
         == 200
     )
@@ -663,8 +680,13 @@ def test_database_policy_change_during_import_returns_retryable_conflict(
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(
             client.post,
-            f"{root}/strings/import",
-            json={"strings": {"existing": "Updated", "a": "A", "b": "B"}},
+            f"{root}/strings/import/checked",
+            json=checked_payload(
+                client,
+                root,
+                {"strings": {"existing": "Updated", "a": "A", "b": "B"}},
+                {"existing": "Original"},
+            ),
             headers={"Prefer": "respond-async"} if asynchronous else {},
         )
         try:
@@ -730,8 +752,10 @@ def test_policy_toggle_does_not_deadlock_with_existing_string_import(
     with ThreadPoolExecutor(max_workers=2) as pool:
         importing = pool.submit(
             client.post,
-            f"{root}/strings/import",
-            json={"strings": {"changed": "Updated"}},
+            f"{root}/strings/import/checked",
+            json=checked_payload(
+                client, root, {"strings": {"changed": "Updated"}}, {"changed": "Before"}
+            ),
             headers={"Prefer": "respond-async"} if asynchronous else {},
         )
         try:

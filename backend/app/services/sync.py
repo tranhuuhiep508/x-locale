@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from app.helpers import content_hash, export_key, reject_nul, validate_module_slug
 from app.models import Module, Project, StringEntry, Tag, Translation, TranslationStatus
-from app.schemas import ImportResult, SyncStateOut
+from app.schemas import ImportPayload, ImportResult, SyncStateOut
 from app.services.catalog import owned_module, require_module_in_project
 from app.services.import_bulk import ImportRow, import_rows
 from app.services.key_policy import ambiguous_key
@@ -52,6 +52,8 @@ class _ExportTranslation:
 class _ExportRow:
     """Columns the JSON export builders read. Not an ORM instance."""
 
+    id: UUID
+    source_revision: int
     key: str
     source_text: str
     status: TranslationStatus
@@ -75,6 +77,7 @@ def load_export_rows(db: Session, project_id, locales: list[str]) -> list[_Expor
     statement = (
         select(
             StringEntry.id,
+            StringEntry.source_revision,
             StringEntry.key,
             StringEntry.source_text,
             StringEntry.status,
@@ -115,6 +118,8 @@ def load_export_rows(db: Session, project_id, locales: list[str]) -> list[_Expor
             if not isinstance(status, TranslationStatus):
                 status = TranslationStatus(status)
             rows[row.id] = _ExportRow(
+                id=row.id,
+                source_revision=row.source_revision,
                 key=row.key,
                 source_text=row.source_text,
                 status=status,
@@ -307,7 +312,7 @@ def build_modular_export(
     return {"modules": modules, "unassigned": unassigned, "manifest": manifest}
 
 
-def _cli_identity(entry: StringEntry, layout: str, *, published: bool = False) -> str:
+def _cli_identity(entry: StringEntry | _ExportRow, layout: str, *, published: bool = False) -> str:
     """Key label matching CLI status identity (modular ``module/key``, flat export key)."""
     if layout == "flat":
         return export_key(entry, published=published)
@@ -320,6 +325,18 @@ def _cli_identity(entry: StringEntry, layout: str, *, published: bool = False) -
     if module:
         return f"{module.slug}/{key}"
     return f"{CLI_UNASSIGNED}/{key}"
+
+
+def draft_source_versions(rows: list[_ExportRow], layout: str) -> dict[str, dict[str, str | int]]:
+    """Bind the review to the very same rows as the exported source text."""
+    return {
+        _cli_identity(row, layout): {
+            "string_id": str(row.id),
+            "source_revision": row.source_revision,
+        }
+        for row in rows
+        if row.deleted_at is None and not row.pending_delete
+    }
 
 
 def build_sync_state(
@@ -441,7 +458,7 @@ def import_flat_strings(
     tags: list[Tag] | None = None,
     report_orphans: bool = True,
     partial: bool = False,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     """CLI / source-locale import: `{ key: source_text }` stored as-is."""
     return import_locale_payload(
@@ -454,7 +471,7 @@ def import_flat_strings(
         tags=tags,
         report_orphans=report_orphans,
         partial=partial,
-        reject_deleted=reject_deleted,
+        cli_push=cli_push,
     )
 
 
@@ -502,7 +519,7 @@ def import_locale_payload(
     tags: list[Tag] | None = None,
     report_orphans: bool = True,
     partial: bool = False,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     return import_rows(
         db,
@@ -515,7 +532,7 @@ def import_locale_payload(
         status=status,
         report_orphans=report_orphans,
         partial=partial,
-        reject_deleted=reject_deleted,
+        cli_push=cli_push,
     )
 
 
@@ -530,7 +547,7 @@ def import_modular_payload(
     tags: list[Tag] | None = None,
     report_orphans: bool = True,
     partial: bool = False,
-    reject_deleted: bool = False,
+    cli_push: ImportPayload | None = None,
 ) -> ImportResult:
     rows, groups = [], []
     for slug, maps in modules.items():
@@ -555,7 +572,7 @@ def import_modular_payload(
         status=status,
         report_orphans=report_orphans,
         partial=partial,
-        reject_deleted=reject_deleted,
+        cli_push=cli_push,
     )
 
 
@@ -571,7 +588,6 @@ def import_json_data(
     tag_ids: list[UUID] | None = None,
     report_orphans: bool | None = None,
     partial: bool = False,
-    reject_deleted: bool = False,
 ) -> ImportResult:
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="JSON import must be an object")
@@ -593,7 +609,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     strings = data.get("strings")
@@ -609,7 +624,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     if _is_locale_maps(data) and set(data).issubset(project_locales(project)):
@@ -625,7 +639,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     if _is_str_map(data):
@@ -649,7 +662,6 @@ def import_json_data(
             tags=tags,
             report_orphans=orphans,
             partial=partial,
-            reject_deleted=reject_deleted,
         )
 
     if any(not isinstance(value, str) for value in data.values()):

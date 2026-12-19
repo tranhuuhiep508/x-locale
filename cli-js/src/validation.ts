@@ -3,15 +3,15 @@ import {
   isObject,
   type Config,
   type SyncState,
+  type SourceVersion,
   type Stage,
-  type Values,
   type CatalogExport,
   type LocaleMaps,
   type Manifest,
   type ImportResult,
 } from './types.js';
 import { localeCode } from './config.js';
-import { compare, moduleSlug } from './catalog.js';
+import { moduleSlug } from './catalog.js';
 
 function requireField(valid: boolean, field: string, expected: string): asserts valid {
   if (!valid)
@@ -67,26 +67,6 @@ export function validateState(config: Config, state: unknown, stage: Stage): ass
         "'. Refresh config with loc init.",
     );
   }
-}
-
-export function rejectDeleted(config: Config, state: SyncState, local: Values) {
-  const identity = (key: string) =>
-    config.layout === 'modular' && !state.allow_duplicate_keys ? key.slice(key.indexOf('/') + 1) : key;
-  const wanted = new Set(Array.from(local.keys(), identity));
-  const lines = [];
-  for (const [list, label] of [
-    [state.pending_remove, 'Pending remove'],
-    [state.tombstones, 'Tombstones'],
-  ] as const) {
-    const blocked = list.filter((key) => wanted.has(identity(key))).sort(compare);
-    if (blocked.length) lines.push(label + ': ' + blocked.join(', '));
-  }
-  if (lines.length)
-    throw new CliError(
-      5,
-      'Push includes keys removed on x-locale. Restore them in x-locale or remove them from local source files before pushing.\n' +
-        lines.join('\n'),
-    );
 }
 
 export function validateResult(result: unknown, dryRun: boolean): asserts result is ImportResult {
@@ -174,4 +154,25 @@ export function validateExport(
   }
   validateManifest(data.manifest);
   return { layout: 'modular', modules, unassigned: data.unassigned, manifest: data.manifest };
+}
+
+
+export function sourceVersions(value: unknown, keys: Iterable<string>) {
+  requireField(isObject(value), 'source_versions', 'a map of draft versions');
+  const versions = new Map<string, SourceVersion>();
+  for (const key of keys) {
+    const version = value[key];
+    if (
+      !Object.hasOwn(value, key) ||
+      !isObject(version) ||
+      typeof version.string_id !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(version.string_id) ||
+      typeof version.source_revision !== 'number' ||
+      !Number.isSafeInteger(version.source_revision) ||
+      version.source_revision < 1
+    )
+      throw new CliError(4, 'Missing or invalid source version for ' + JSON.stringify(key));
+    versions.set(key, { string_id: version.string_id, source_revision: version.source_revision });
+  }
+  return versions;
 }

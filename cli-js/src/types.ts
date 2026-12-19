@@ -60,6 +60,13 @@ export type CatalogExport =
       manifest: Manifest;
     };
 
+export interface SourceVersion {
+  string_id: string;
+  source_revision: number;
+}
+
+export type ExpectedSources = Record<string, (SourceVersion & { source_hash: string }) | null>;
+
 export interface Snapshot {
   data: CatalogExport;
   state: SyncState;

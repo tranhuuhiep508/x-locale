@@ -14,8 +14,8 @@ commands.
 
 ```sh
 cd ~/Downloads
-shasum -a 256 -c x-locale-cli-0.1.2.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.1.2.tgz
+shasum -a 256 -c x-locale-cli-0.2.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.2.0.tgz
 loc --version
 loc --help
 ```
@@ -26,7 +26,7 @@ If your proxy blocks npm or you have no internet access, use the same archive
 with `--offline`. It includes all runtime dependencies.
 
 ```sh
-npm install -g --offline ~/Downloads/x-locale-cli-0.1.2.tgz
+npm install -g --offline ~/Downloads/x-locale-cli-0.2.0.tgz
 loc --help
 ```
 
@@ -36,7 +36,7 @@ Install in your home directory. The PATH change applies
 to the current terminal. Run `command -v loc` to check which version is active.
 
 ```sh
-npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.1.2.tgz
+npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.2.0.tgz
 export PATH="$HOME/.local/loc-node/bin:$PATH"
 command -v loc
 ```
@@ -64,6 +64,50 @@ loc sync --dry-run             # Preview the upload and projected download toget
 loc sync                       # Upload drafts, then fetch and verify the actual export
 ```
 
+### Review draft changes
+
+Apply migration `x3d61b2c4567` and deploy the backend before upgrading to
+CLI 0.2.0. Older clients can still create keys and resend identical values.
+The server rejects their whole batch if it would change an existing value.
+The new CLI stops if the backend lacks versioned draft exports or checked
+imports. Pulls work independently of this change.
+
+```sh
+loc diff --stage draft         # Compare local source with the live working copy
+loc push --dry-run             # Preview the batch without saving it
+loc push                       # Review and confirm in a terminal
+```
+
+Every push compares local source files with the live draft, even when the
+configured download stage is public. The index records the last agreed text
+for each key. It cannot authorize an overwrite, including after a branch switch.
+
+1. New keys are included automatically. Identical values are skipped. When
+   only the remote text changed, push preserves it and suggests a pull.
+2. Review the numbered list of local edits. Choose `a` for all, enter numbers
+   or ranges such as `1,3-5`, or press Enter or `s` to skip the group. Differences
+   without a trusted baseline appear in a separate list with the same controls.
+3. Resolve each conflict separately. Choose `l` to upload the local text or
+   Enter or `s` to defer it. Push never edits your source files. To take the
+   remote version, edit manually or preview `loc pull --stage draft --dry-run`.
+4. Confirm selected overwrites once with `y`. Enter at the final prompt cancels
+   the entire batch, including new keys. Use `q` at any prompt to cancel. If
+   only new keys remain, they upload without a final prompt.
+
+The server checks each selected key’s identity, revision and source text.
+Replacing a string or editing its source and changing it back during review
+rejects the whole batch with HTTP 409. Target-only edits and remote changes
+to skipped keys can proceed independently.
+
+Immediately before uploading, the CLI rechecks the configuration and all
+base-language files it compared. An edit, file removal or new module during
+review cancels the upload and any sync download, even with `--force`. Review
+the current files and retry.
+
+Non-interactive runs, `--quiet` and `--json` stop before uploading anything
+when a decision is required.
+`--force` never approves uploads. On `sync` it applies only to the download.
+
 ### Understand differences
 
 `status` and `diff` compare the base language by default. Choose specific locales
@@ -74,19 +118,21 @@ the working copy. A public comparison only describes the published snapshot.
 - **Ready to push** means the local source changed. A push only uploads base
   strings. It never publishes, deletes remote keys or uploads `_unassigned`.
 - **Ready to pull** includes remote edits when local source still matches the
-  last successful upload or draft download. An ordinary incremental push skips
+  last successful upload or draft download. Every push skips
   these keys. A missing local key can be restored with a pull.
-- **Conflicts** mean both sides changed differently. Inspect `loc diff`, then
-  resolve the text locally or choose a direction explicitly. `loc push --force`
-  sends local changes. `loc pull --force` replaces the selected files. Restrict
-  the download with `--locales` when you only want one language.
+- **Conflicts** mean both sides changed differently. Inspect `loc diff --stage draft`
+  and resolve the text before confirming an upload. `loc pull --force` replaces
+  the selected local files. Restrict the download with `--locales` when needed.
 - **Unverified differences** occur when the CLI cannot establish a common
   baseline. Review the values before accepting an overwrite. Local edits to
   target translations cannot be uploaded by this CLI.
-- **Pending removals and tombstones** block source uploads, including forced
-  uploads. Restore the string on x-locale or remove it from local source.
+- **Pending removals, tombstones and previously tracked keys missing from
+  the draft** block only the affected keys. Restore the string on x-locale or
+  remove it from local source. Deleting a local key never deletes its remote value.
 
-The CLI reads existing version 2 push indexes and keeps previous translation
+The version 2 push index advances only for successful uploads and verified
+matches. Skipped, deferred and blocked keys remain visible on subsequent runs.
+A missing, invalid or interrupted index requires fresh review of differences. The CLI keeps previous translation
 text in private, Git-ignored files under `.x-locale/history/`. Removing that
 directory loses previous text and may cause more confirmation prompts. Historical
 source text is shown only when its hash matches the applicable push index.
@@ -110,15 +156,19 @@ loc sync --stage public                       # Push draft source, pull publishe
 loc pull --stage public --output-dir ./build/locales  # Separate production export
 ```
 
+If you skip edits, defer conflicts, remove local keys or encounter blocked
+keys, `sync` preserves source files and downloads only the selected targets.
+With no targets selected it skips the download. A rejected upload stops sync
+before any locale files are written.
+
 Public sync always excludes source files from the download, even with
 `--force`. A public pull into existing source requires confirmation. After a
 public source download, pushing different text over a draft also requires
 explicit consent. Prefer exporting to a separate directory.
 
 Before overwriting unsynchronized text or malformed files, the CLI prompts
-in a terminal and stops in automation unless you pass `--force`. A known
-upload conflict always requires `--force`. For sync, this flag accepts **both**
-local source uploads and destructive downloads. Preview first. Path, alias,
+in a terminal and stops in automation unless you pass `--force` for the
+download. Preview first. Path, alias,
 case collision, base-language and deletion checks still apply.
 
 Use unique JSON keys in each locale file. Push and sync reject duplicate
@@ -127,14 +177,14 @@ overwrite. Module folders must start with a lowercase letter and contain only
 lowercase letters, digits, underscores and hyphens. Rename folders with
 leading or trailing spaces before pushing.
 
-`--full` sends the whole source catalog and checks for overwrites. Push no
+`--full` keeps the default live comparison and selective upload. Push no
 longer accepts `--stage` or `--locales`. Both flags on sync affect its download.
 Dry runs leave local files and history unchanged. Upload previews use the
-server's dry-run import. Sync rechecks the export after uploading. Another
+server's dry-run import for all eligible changes, including possible overwrites. Sync rechecks the export after uploading. Another
 writer can still change server data between requests. If the download fails
 after an upload, inspect `loc status --all --stage draft` before retrying.
 If sync cannot verify the uploaded draft, the upload stays pending. Inspect
-`loc diff --stage draft` and resolve any differences before forcing a retry.
+`loc diff --stage draft` and resolve any differences before retrying.
 
 ### Automation and output
 
@@ -144,6 +194,12 @@ warnings and any structured error. For example, `loc status --json` includes
 and `pull` separately. JSON and `--quiet` disable prompts. Use `--verbose` for
 timings and longer key lists. Piped reports are plain text. `NO_COLOR` and
 `--no-color` disable colors.
+
+Check `selection.uploaded` for the keys actually saved. The same JSON object
+lists `selected`, `skipped`, `deferred`, `blocked`, `remote_only`, `removed_locally`
+and `orphans`. Dry runs report candidates in `changes` and leave `uploaded` empty.
+Skipping ordinary edits is successful. Unresolved conflicts and blocked keys
+return 1 (5 with detailed codes), even if other keys uploaded successfully.
 
 The default exit codes remain 0 for success, 1 for differences or operational
 errors, and 2 for command usage errors. Both `--json` and `--detailed-exit-codes`
@@ -158,7 +214,8 @@ opt in to this mapping.
 | 4 | Network, server or invalid response failure |
 | 5 | Conflict or unsafe operation |
 
-For CI, set `X_LOCALE_API_KEY` and run `loc init -y -u https://your-server`.
+For CI, set `X_LOCALE_API_KEY`, initialize the config if needed with
+`loc init -y -u https://your-server`, and run `loc pull` to populate the container.
 Environment keys stay out of the config. A saved key takes precedence on later
 commands. Reinitializing the same project preserves existing settings unless
 overridden. Changing servers requires a fresh credential or an environment key.
@@ -233,7 +290,7 @@ npm ci
 npm pack
 ```
 
-`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.1.2.tgz`
+`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.2.0.tgz`
 in `cli-js/`. To bump the package version before building a new archive, run
 `npm version patch --no-git-tag-version` in `cli-js/` and commit both package
 files.

@@ -161,7 +161,15 @@ def dump(db, result, existing_translation_ids):
             assert markers[row.reverted_by_id].revert_of_id == row.id
 
     def fields(row):
-        return canonical({c.name: getattr(row, c.name) for c in row.__table__.columns})
+        # Ordered undo may write intermediate states that set-based undo coalesces.
+        # Compare final content. Source revision changes are tested separately.
+        return canonical(
+            {
+                c.name: getattr(row, c.name)
+                for c in row.__table__.columns
+                if c.name != "source_revision"
+            }
+        )
 
     translation_rows = []
     for row in translations:

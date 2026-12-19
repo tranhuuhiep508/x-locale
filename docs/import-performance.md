@@ -59,7 +59,8 @@ from worksheet names alone; re-export those workbooks after upgrading.
 `POST /api/projects/{project_id}/import` accepts files up to 20 MiB and limits
 the complete request body to 21 MiB, including multipart headers, boundaries,
 extra fields, and extra files. `POST /api/projects/{project_id}/strings/import`
-(the CLI JSON-body push endpoint) shares the same 21 MiB (`IMPORT_REQUEST_MAX_BYTES`)
+and `POST /api/projects/{project_id}/strings/import/checked` share the same
+21 MiB (`IMPORT_REQUEST_MAX_BYTES`)
 request-body limit. The request limit runs before body/multipart parsing and
 authentication. An oversized `Content-Length` is rejected without reading
 the body; actual streamed bytes are always counted, including chunked requests

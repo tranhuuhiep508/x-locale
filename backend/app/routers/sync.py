@@ -15,7 +15,13 @@ from app.auth import ProjectAccess
 from app.database import DbSession
 from app.limits import IMPORT_MAX_BYTES
 from app.models import Project, TranslationStatus
-from app.schemas import ImportPayload, ImportResult, JobAcceptedOut, SyncStateOut
+from app.schemas import (
+    CheckedImportPayload,
+    ImportPayload,
+    ImportResult,
+    JobAcceptedOut,
+    SyncStateOut,
+)
 from app.services.import_lock import acquire_import_lock
 from app.services.imports import (
     FileImportOptions,
@@ -37,6 +43,7 @@ from app.services.sync import (
     build_flat_export,
     build_modular_export,
     build_sync_state,
+    draft_source_versions,
     load_export_entries,
     load_export_rows,
     normalize_export_stage,
@@ -63,11 +70,21 @@ def export_project(
     layout: Annotated[str | None, Query(pattern="^(flat|modular)$")] = None,
     stage: Annotated[str, Query(pattern="^(draft|public|all)$")] = "draft",
     locale: Annotated[str | None, Query()] = None,
+    source_versions: Annotated[bool, Query()] = False,
 ):
     effective_layout = layout or (
         project.layout.value if hasattr(project.layout, "value") else project.layout
     )
     effective_stage = normalize_export_stage(stage)
+
+    if source_versions and (
+        format != "json"
+        or effective_stage != "draft"
+        or locale not in (None, project.base_language)
+    ):
+        raise HTTPException(
+            400, "Source versions require a draft JSON export including the base locale"
+        )
 
     if format == "xlsx":
         entries = load_export_entries(db, project.id)
@@ -92,6 +109,14 @@ def export_project(
         payload = build_modular_export(project, rows, effective_stage, locale=locale)
     else:
         payload = build_flat_export(project, rows, effective_stage, locale=locale)
+
+    if source_versions:
+        return JSONResponse(
+            content={
+                "export": payload,
+                "source_versions": draft_source_versions(rows, effective_layout),
+            }
+        )
 
     filename = _export_filename(project, stage, locale, "json")
     return JSONResponse(
@@ -246,11 +271,22 @@ router.add_api_route(
 )
 
 
+def import_strings_checked(
+    payload: CheckedImportPayload,
+    project: ProjectAccess,
+    db: DbSession,
+    dry_run: Annotated[bool, Query()] = False,
+    partial: Annotated[bool, Query()] = False,
+    prefer: Annotated[str | None, Header()] = None,
+):
+    """Compare the reviewed draft sources under the import locks before writing."""
+    return import_strings_compat(payload, project, db, dry_run, partial, prefer)
+
+
 def import_strings_compat(
     payload: ImportPayload,
     project: ProjectAccess,
     db: DbSession,
-    background_tasks: BackgroundTasks,
     dry_run: Annotated[bool, Query()] = False,
     partial: Annotated[bool, Query()] = False,
     prefer: Annotated[str | None, Header()] = None,
@@ -291,6 +327,16 @@ def import_strings_compat(
 router.add_api_route(
     "/strings/import",
     import_strings_compat,
+    methods=["POST"],
+    response_model=ImportResult,
+    responses=IMPORT_RESPONSES,
+    route_class_override=LimitedImportRoute,
+)
+
+
+router.add_api_route(
+    "/strings/import/checked",
+    import_strings_checked,
     methods=["POST"],
     response_model=ImportResult,
     responses=IMPORT_RESPONSES,

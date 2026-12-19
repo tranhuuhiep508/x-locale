@@ -478,13 +478,17 @@ def run_locale(
     *args: str,
     env: dict[str, str] | None = None,
     timeout: float = 120.0,
+    confirm_upload: bool = False,
 ) -> CliResult:
     command = ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), *args]
     merged = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
     if env:
         merged.update(env)
+    if confirm_upload:
+        command[1:1] = ["--require", str(Path(__file__).with_name("terminal.cjs"))]
     completed = subprocess.run(
         command,
+        input="a\nyes\n" if confirm_upload else None,
         cwd=cwd,
         env=merged,
         check=False,

@@ -90,7 +90,22 @@ for (const [name, description] of Object.entries(commands)) {
     outputDirectory,
   );
   if (name !== 'push') stage(cmd).option('--locales <list>', 'Comma-separated locale codes');
-  if (name === 'push') cmd.option('--full', 'Send all source strings, checking for remote edits');
+  if (name === 'push')
+    cmd.option('--full', 'Compare all source keys with the live draft (now the default)');
+  if (name === 'push' || name === 'sync')
+    cmd.addHelpText(
+      'after',
+      [
+        '',
+        'New keys upload automatically. Review edits and unverified differences separately.',
+        'Choose a for all, 1,3-5 for individual keys, Enter to skip or q to cancel.',
+        'For each conflict choose l to upload local text or Enter to defer.',
+        'Confirm selected overwrites once. Blocked keys and deferred conflicts return a nonzero exit code.',
+        ...(name === 'sync'
+          ? ['Unresolved source keys limit the download to target locales.']
+          : []),
+      ].join('\n'),
+    );
   if (name === 'status' || name === 'diff')
     cmd.addOption(new Option('--all', 'Compare all configured locales').conflicts('locales'));
   if (name === 'pull' || name === 'sync')
@@ -99,7 +114,9 @@ for (const [name, description] of Object.entries(commands)) {
   if (writes)
     cmd
       .option('--dry-run', 'Preview without changing translations or local state')
-      .option('--force', 'Accept overwrites and choose local text for upload conflicts');
+      .option('--force', name === 'push'
+        ? 'Deprecated. Uploads still require interactive confirmation'
+        : 'Accept local file overwrites during download only');
   cmd.action(async (opts: Overrides & PushOptions) => {
     result.command = name;
     const config = loadConfig(opts);

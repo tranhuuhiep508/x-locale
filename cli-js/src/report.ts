@@ -1,9 +1,9 @@
-import { isObject, type Config, type ImportResult, type Change, type PushOptions } from './types.js';
-import { compare } from './catalog.js';
+import type { Config, ImportResult, PushOptions } from './types.js';
+import type { UploadSelection } from './selection.js';
 import { reviewBase } from './config.js';
 import type { PushPlan } from './push-index.js';
 import type { FileChange } from './pull.js';
-import type { Difference, Kind } from './comparison.js';
+import type { Difference, Kind, SourceChange } from './comparison.js';
 import { line, result, success, verbose, outcome } from './output.js';
 
 function section(title: string, items: string[], total = items.length, code = 0) {
@@ -18,40 +18,44 @@ function section(title: string, items: string[], total = items.length, code = 0)
 export function pushReport(
   config: Config,
   plan: PushPlan,
+  selection: UploadSelection,
   response: ImportResult | undefined,
   opts: PushOptions,
   start: number,
   ready: number,
 ) {
-  const diff = response?.diff ?? {};
-  const keys = (field: Change) =>
-    (diff[field] ?? [])
-      .map((v) => (isObject(v) ? v.key : v))
-      .filter((key): key is string => typeof key === 'string')
-      .sort(compare);
-  const created = diff.create_count ?? diff.create?.length ?? response?.created ?? 0;
-  const updated = diff.update_count ?? diff.update?.length ?? response?.updated ?? 0;
-  const orphans = diff.orphan_count ?? diff.orphan?.length ?? 0;
-  const unchanged = Math.max(0, plan.count - created - updated);
+  const { lists, matched: unchanged } = selection;
+  const sent = [...plan.changed];
+  const creates = sent.filter((k) => plan.expected[k] === null);
+  const updates = sent.filter((k) => plan.expected[k] !== null);
+  if (response && !opts.dryRun) lists.uploaded = sent;
+  const created = creates.length;
+  const updated = updates.length;
+  const orphans = lists.orphans.length;
   const base = reviewBase(config);
   const batch = String(response?.batch_id ?? '').trim();
   const review =
     !opts.dryRun && created + updated && batch && base
       ? base + '/projects/' + config.project + '/batches/' + batch
       : undefined;
-  const summary = { sent: plan.count, created, updated, unchanged, orphans };
-  const changes = {
-    created: keys('create'),
-    updated: keys('update'),
-    orphans: keys('orphan'),
-    removed_locally: plan.removed,
+  const summary = {
+    sent: plan.count,
+    created,
+    updated,
+    unchanged,
+    orphans,
+    skipped: lists.skipped.length,
+    deferred: lists.deferred.length,
+    blocked: lists.blocked.length,
+    remote_only: lists.remote_only.length,
   };
+  const changes = { created: creates, updated: updates, ...lists };
   const elapsed = performance.now() - ready;
   const details = { summary, changes, review, stage: 'draft' };
   if (result.command === 'push') Object.assign(result, details);
   else result.push = details;
   if (opts.dryRun) line('Push dry run · draft');
-  if (!response) success('Nothing to push. Local source matches the push index.');
+  if (!response) success('Nothing to push.');
   else {
     success(
       (opts.dryRun ? 'Would push ' : 'Pushed ') + (created + updated) + ' source change(s) · draft',
@@ -61,11 +65,14 @@ export function pushReport(
     line('  = ' + unchanged + ' Unchanged');
     section('Created', changes.created, created, 32);
     section('Updated', changes.updated, updated, 33);
-    section('On x-locale, not in local files', changes.orphans, orphans);
     if (!opts.dryRun && created + updated) line('Changes are saved as drafts.');
   }
-  section('Removed locally, still on x-locale', plan.removed);
-  if (orphans || plan.removed.length) line('Push never deletes remote keys.');
+  section('Skipped', lists.skipped);
+  section('Deferred conflicts', lists.deferred);
+  section('Blocked', lists.blocked);
+  section('On x-locale, not in local files', lists.orphans);
+  section('Removed locally, still on x-locale', lists.removed_locally);
+  if (orphans) line('Push never deletes remote keys.');
   if (review) line('Review: ' + review, 36);
   if (verbose)
     line(
@@ -128,12 +135,20 @@ export function pullReport(config: Config, files: FileChange[], dryRun: boolean)
   if (files.every((f) => f.action === 'rewrite')) success('Local files match the export.');
 }
 
-const labels: Record<Kind, string> = {
+type Group = Kind | SourceChange;
+const labels: Record<Group, string> = {
+  new: '↑ New source keys',
+  local_changed: '↑ Local changes requiring approval',
+  remote_changed: '↓ Remote changes preserved by push',
+  unverified: '! Unverified differences',
+  local_deleted: 'Removed locally, preserved on x-locale',
+  pending_remove: 'Pending remove on x-locale',
   push: '↑ Ready to push',
   pull: '↓ Ready to pull',
   conflict: '! Conflicts',
   uncertain: '! Source or translation differs without history',
   local: '! Local edits or removals (not uploaded)',
+  remote_deleted: 'Missing on draft (automatic recreation blocked)',
   pending: 'Pending remove on x-locale',
   tombstone: 'Removed on x-locale (tombstone)',
   unassigned: '_unassigned (CLI will not push)',
@@ -146,26 +161,36 @@ export function statusReport(
   matched: number,
   diff: boolean,
 ) {
-  const groups = new Map<Kind, Difference[]>();
+  const groups = new Map<Group, Difference[]>();
+  const counts = new Map<Kind, number>();
+  const size = (kind: Kind) => counts.get(kind) ?? 0;
   for (const d of changes) {
-    if (!groups.has(d.kind)) groups.set(d.kind, []);
-    groups.get(d.kind)!.push(d);
+    const group = d.kind === 'conflict' ? d.kind : (d.classification ?? d.kind);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(d);
+    counts.set(d.kind, size(d.kind) + 1);
   }
-  const size = (kind: Kind) => groups.get(kind)?.length ?? 0;
   const summary = {
     push: size('push'),
     pull: size('pull'),
     conflicts: size('conflict'),
     uncertain: size('uncertain'),
     local: size('local'),
-    blocked: size('pending') + size('tombstone') + size('unassigned'),
+    blocked: size('remote_deleted') + size('pending') + size('tombstone') + size('unassigned'),
     matched,
   };
   Object.assign(result, {
     locales,
     in_sync: !changes.length,
     summary,
-    changes: diff ? changes : changes.map(({ key, locale, kind }) => ({ key, locale, kind })),
+    changes: diff
+      ? changes
+      : changes.map(({ key, locale, kind, classification }) => ({
+          key,
+          locale,
+          kind,
+          classification,
+        })),
   });
   if (!changes.length) {
     success(config.project + ' is up to date.');
@@ -183,7 +208,7 @@ export function statusReport(
       ' · checking ' +
       locales.join(', '),
   );
-  for (const kind of Object.keys(labels) as Kind[]) {
+  for (const kind of Object.keys(labels) as Group[]) {
     const items = groups.get(kind) ?? [];
     const lines = items.map((d) => {
       const mark =
@@ -205,7 +230,12 @@ export function statusReport(
       }
       return row;
     });
-    section(labels[kind], lines, items.length, kind === 'conflict' ? 31 : kind === 'push' ? 32 : 33);
+    section(
+      labels[kind],
+      lines,
+      items.length,
+      kind === 'conflict' ? 31 : kind === 'push' || kind === 'new' ? 32 : 33,
+    );
   }
   line('\n' + matched + ' synchronized');
   if (!diff) line('→ loc diff --stage ' + config.stage + ' --locales ' + locales.join(','), 36);
@@ -223,5 +253,7 @@ export function statusReport(
   if (changes.some((d) => d.kind !== 'push'))
     line('→ loc pull --dry-run --stage ' + config.stage + ' --locales ' + locales.join(','), 36);
   if (summary.blocked) line('Review deleted or unassigned strings in x-locale.');
-  outcome(summary.conflicts || size('pending') || size('tombstone') ? 5 : 1);
+  outcome(
+    summary.conflicts || size('remote_deleted') || size('pending') || size('tombstone') ? 5 : 1,
+  );
 }

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import { compare } from './catalog.js';
-import { digest, previous, scope } from './push-index.js';
+import { previous, readIndex, scope } from './push-index.js';
 import { isObject, type Config, type Stage, type SyncState, type Values } from './types.js';
-import { atomicWrite, readText } from './workspace.js';
+import { digest, atomicWrite, readText } from './workspace.js';
 import { warn } from './output.js';
 
 const directory = '.x-locale/history';
@@ -65,6 +65,9 @@ function baseline(config: Config, locale: string, index = previous(config), forW
   // A download protects edits since the last file write, even when switching
   // stages. Status and diff describe only the stage the user selected.
   const stage = forWrite && !source ? (saved.last ?? config.stage) : config.stage;
+  // Interrupted writes invalidate the baseline, but a known key must never
+  // become an automatic create just because the marker is present.
+  const known = source && !index ? readIndex(config) : index;
   const values = new Map(Object.entries(saved[stage] ?? {}));
   return (key: string) => {
     const text = values.get(key);
@@ -74,19 +77,39 @@ function baseline(config: Config, locale: string, index = previous(config), forW
       return {
         hash,
         text: text !== undefined && digest(text) === hash ? text : undefined,
-        fromPublic: !index && saved.last === 'public' && Object.hasOwn(saved.public ?? {}, key),
+        known: known?.has(key) || text !== undefined || Object.hasOwn(saved.public ?? {}, key),
       };
     }
-    return { text, hash: text === undefined ? undefined : digest(text), fromPublic: false };
+    return { text, hash: text === undefined ? undefined : digest(text), known: false };
   };
 }
 
+export type SourceChange =
+  | 'new'
+  | 'local_changed'
+  | 'remote_changed'
+  | 'unverified'
+  | 'conflict'
+  | 'local_deleted'
+  | 'remote_deleted'
+  | 'pending_remove'
+  | 'tombstone';
+
 export type Kind =
-  'push' | 'pull' | 'conflict' | 'uncertain' | 'local' | 'pending' | 'tombstone' | 'unassigned';
+  | 'remote_deleted'
+  | 'push'
+  | 'pull'
+  | 'conflict'
+  | 'uncertain'
+  | 'local'
+  | 'pending'
+  | 'tombstone'
+  | 'unassigned';
 export interface Difference {
   key: string;
   locale: string;
   kind: Kind;
+  classification?: SourceChange;
   previous?: string;
   local?: string;
   remote?: string;
@@ -108,16 +131,17 @@ export function comparator(
   return (key: string, local?: string, remote?: string): Difference | undefined => {
     const unassigned = modular && key.startsWith('_unassigned/');
     const pushable = locale === config.base_language && config.stage === 'draft' && !unassigned;
-    const { hash, text, fromPublic } = prior(key);
+    const { hash, text, known } = prior(key);
     let kind: Kind;
-    if (config.stage === 'draft' && local !== undefined && pending.has(identity(key))) kind = 'pending';
+    if (config.stage === 'draft' && local !== undefined && pending.has(identity(key)))
+      kind = 'pending';
     else if (config.stage === 'draft' && local !== undefined && tombstones.has(identity(key)))
       kind = 'tombstone';
     else if (local === remote) return;
     else if (local === undefined) {
       if (!hash) kind = 'pull';
       else kind = remote !== undefined && digest(remote) !== hash ? 'conflict' : 'local';
-    } else if (fromPublic) kind = 'uncertain';
+    } else if (!forWrite && remote === undefined && known) kind = 'remote_deleted';
     else if (hash && digest(local) === hash) kind = 'pull';
     else if (remote === undefined && unassigned) kind = 'unassigned';
     else if (remote === undefined && !hash) kind = pushable ? 'push' : 'local';
@@ -126,6 +150,17 @@ export function comparator(
     else kind = pushable ? 'push' : 'local';
     return { key, locale, kind, local, remote, previous: text };
   };
+}
+
+function classify(change: Difference): SourceChange {
+  if (change.kind === 'pending') return 'pending_remove';
+  if (change.kind === 'tombstone' || change.kind === 'remote_deleted') return change.kind;
+  if (change.local === undefined)
+    return change.kind === 'pull' ? 'remote_changed' : 'local_deleted';
+  if (change.remote === undefined) return 'new';
+  if (change.kind === 'push') return 'local_changed';
+  if (change.kind === 'pull') return 'remote_changed';
+  return change.kind === 'conflict' ? 'conflict' : 'unverified';
 }
 
 export function differences(
@@ -141,7 +176,14 @@ export function differences(
   const keys = [...new Set([...local.keys(), ...remote.keys()])].sort(compare);
   for (const key of keys) {
     const change = check(key, local.get(key), remote.get(key));
-    if (change) changes.push(change);
+    if (!change) continue;
+    if (
+      config.stage === 'draft' &&
+      locale === config.base_language &&
+      !(config.layout === 'modular' && key.startsWith('_unassigned/'))
+    )
+      change.classification = classify(change);
+    changes.push(change);
   }
   return { changes, matched: keys.length - changes.length };
 }

@@ -15,7 +15,7 @@ from app.models import Activity, ApiKey, Module, Project, ProjectMember, StringE
 from app.schemas import StringUpdate
 from app.services import activities, catalog, strings, write_transactions
 from app.services.activity_state import SnapshotReferences
-from tests.helpers import make_project, publish_strings
+from tests.helpers import checked_payload, make_project, publish_strings
 from tests.test_write_transactions import database_error
 
 
@@ -40,7 +40,12 @@ def setup_batch(client, session_factory):
         ids.append(sid)
         versions.append(client.get(f"{root}/strings/{sid}/activities").json()["items"][0]["id"])
     publish_strings(client, pid, ids)
-    imported = client.post(f"{root}/strings/import", json={"strings": {"a": "A2", "b": "A2"}})
+    imported = client.post(
+        f"{root}/strings/import/checked",
+        json=checked_payload(
+            client, root, {"strings": {"a": "A2", "b": "A2"}}, {"a": "A1", "b": "A1"}
+        ),
+    )
     assert imported.status_code == 200, imported.text
     batch = imported.json()["batch_id"]
     with session_factory() as db:

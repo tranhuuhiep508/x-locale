@@ -2,7 +2,43 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+
+
+def source_versions(client, root, layout="modular"):
+    response = client.get(
+        f"{root}/export",
+        params={"layout": layout, "stage": "draft", "locale": "vi", "source_versions": True},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["source_versions"]
+
+
+def checked_payload(client, root, payload, previous):
+    layout = "modular" if "modules" in payload else "flat"
+    versions = source_versions(client, root, layout)
+    return reviewed_payload(payload, previous, versions)
+
+
+def reviewed_payload(payload, previous, versions):
+    """Build the CLI request from the draft values reviewed by a test."""
+    keys = list(payload.get("strings", {}))
+    for slug, maps in payload.get("modules", {}).items():
+        keys.extend(f"{slug}/{key}" for key in maps["vi"])
+    return {
+        **payload,
+        "base_language": "vi",
+        "expected_sources": {
+            key: {
+                **versions[key],
+                "source_hash": hashlib.sha256(previous[key].encode()).hexdigest(),
+            }
+            if key in previous
+            else None
+            for key in keys
+        },
+    }
 
 
 def make_project(client, name="Test Project", targets=None, layout="modular"):

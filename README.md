@@ -131,11 +131,11 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 `loc` runs on Node.js 18+ on macOS and Linux. Obtain the newest **loc for Node.js**
 archive (`x-locale-cli-<version>.tgz`) and checksum from your team's release channel,
 or build it locally from `cli-js/` with `npm pack`. From the directory containing the
-archive, substitute the package version for `0.1.2`.
+archive, substitute the package version for `0.2.0`.
 
 ```sh
-shasum -a 256 -c x-locale-cli-0.1.2.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.1.2.tgz
+shasum -a 256 -c x-locale-cli-0.2.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.2.0.tgz
 loc --version
 ```
 
@@ -148,8 +148,10 @@ loc push --dry-run
 loc pull --dry-run
 ```
 
-`loc push` uploads source changes as drafts. `loc pull` downloads the configured
-stage. See the [CLI guide](cli-js/README.md) for installation without admin
+`loc push` uploads source changes as drafts. Changing existing text requires
+interactive confirmation. Apply migration `x3d61b2c4567` and deploy the backend
+before upgrading the CLI. Older clients can only create keys and resend identical text.
+For container builds, `loc pull` downloads the configured stage. See the [CLI guide](cli-js/README.md) for installation without admin
 rights, configuration, file layouts, conflict handling and CI usage.
 
 ## Auth

@@ -73,8 +73,7 @@ export function fail(error: unknown) {
   else outcome(code);
 }
 
-export async function consent(reason: string, force?: boolean) {
-  if (force) return;
+export async function consent(reason: string) {
   if (interactive) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try {
@@ -83,7 +82,8 @@ export async function consent(reason: string, force?: boolean) {
       rl.close();
     }
   }
-  throw new CliError(5, reason + '\nReview with --dry-run or use --force to accept this overwrite.');
+  const hint = 'Review with --dry-run or use --force to accept this overwrite.';
+  throw new CliError(5, interactive ? hint : reason + '\n' + hint);
 }
 
 export function progress(label: string) {
