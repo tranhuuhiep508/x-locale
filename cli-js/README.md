@@ -87,8 +87,9 @@ After confirmation, the CLI checks the source files and remote drafts again.
 It uploads safe changes and local choices in one batch. Remote choices update
 only the chosen keys in your source files after a successful upload. A missing
 remote value removes that key locally. If every change takes the remote value,
-no upload is necessary. No full pull runs. Use regular files for remote choices,
-since the CLI refuses to patch through linked source paths.
+no upload is necessary. No full pull runs. Each module needs a distinct source
+file, even with `--force`. Use regular files for remote choices, since the CLI
+refuses to patch through linked source paths.
 
 If the upload fails, local files are left alone. If the server accepted a batch
 but the local files changed during upload, inspect your edits and run
@@ -112,10 +113,17 @@ Both downloads use all current project languages, including newly added targets.
 translations export as empty strings.
 
 Pull rewrites whole JSON files in canonical key order and prunes stale files
-for current languages. Confirming an overwrite can discard unrelated unsynced
-edits. Resolve source conflicts during push before pulling. Published downloads
-over existing source also require confirmation. Use a separate build directory
-to keep draft files and their push history intact.
+for current languages. When a language leaves the project, pull also removes
+its files recorded by a previous pull for this project and output directory.
+Draft and published pulls share this record in `.x-locale/`. Files for removed
+languages without a record, including those from older CLI versions, stay in
+place. Start with a clean build directory when upgrading.
+
+Use `loc pull --dry-run` to preview deletions. Pull asks before discarding
+local edits or replacing existing source with published content. Confirming
+can discard unrelated unsynced edits. Resolve source conflicts during push
+before pulling. Use a separate build directory to keep draft files and their
+push history intact.
 
 Use unique JSON keys and valid module folders. Module names start with a
 lowercase letter and contain lowercase letters, digits, underscores and hyphens.

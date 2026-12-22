@@ -10,6 +10,7 @@ import {
   type CatalogExport,
 } from './types.js';
 import { readText } from './workspace.js';
+import { CliError } from './output.js';
 
 // Match Python's Unicode code-point ordering, including non-BMP characters.
 export function compare(a: string, b: string) {
@@ -101,14 +102,24 @@ export function localCatalog(config: Config, forPush = false, base = config.base
     if (stat && !stat.isFile()) throw new Error('Expected a JSON file, got ' + file);
     modules.set('', stat ? source(file) : {});
   } else {
+    const sourceFiles = new Map<string, string>();
     for (const slug of children(dir)) {
       if (!moduleName(slug) && (forPush || slug !== '_unassigned')) continue;
       const folder = path.join(dir, slug);
       if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) continue;
       const file = path.join(folder, base + '.json');
-      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      const stat = fs.statSync(file, { throwIfNoEntry: false, bigint: true });
       if (!stat) continue;
       if (!stat.isFile()) throw new Error('Expected a JSON file, got ' + file);
+      // Replacing a regular file also changes every module pointing at it.
+      // Check both sides of an alias, including modules keeping local text.
+      if (forPush) {
+        const id = stat.dev + ':' + stat.ino;
+        const other = sourceFiles.get(id);
+        if (other)
+          throw new CliError(5, 'Modules must use distinct source files: ' + other + ', ' + file);
+        sourceFiles.set(id, file);
+      }
       if ([...slug].length > 128)
         throw new Error('module slug in ' + folder + ' must be at most 128 characters');
       if (slug !== '_unassigned' && !moduleSlug(slug))

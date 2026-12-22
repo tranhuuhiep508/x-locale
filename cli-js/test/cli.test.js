@@ -457,6 +457,78 @@ test('blank output paths and missing values cannot redirect writes or consume --
   assert.ok(existsSync(file('--dry-run/en.json')));
 });
 
+test('published pull prunes retired downloads only in the workspace that created them', async (t) => {
+  const { api, run, file, read, write } = await workspace(t);
+  await run(0, 'pull');
+  api.state.locales = ['en'];
+  api.published = { en: { title: 'Live' } };
+  mkdirSync(file('build'));
+  write('build/ja.json', '{"other":"Manual"}');
+  await run(0, 'pull', '--publish', '--output-dir', 'build');
+  assert.match(read('build/ja.json'), /Manual/);
+
+  const args = ['pull', '--publish'];
+  const preview = JSON.parse(await run(0, ...args, '--dry-run', '--json'));
+  assert.ok(preview.changes.some((c) => c.action === 'delete' && c.file === 'ja.json'));
+  assert.match(read('locales/ja.json'), /こんにちは/);
+  await run(0, ...args, '--force');
+  assert.ok(!existsSync(file('locales/ja.json')));
+  assert.match(read('locales/en.json'), /Live/);
+  write('locales/ja.json', '{"other":"Manual"}');
+  await run(0, ...args, '--force');
+  assert.match(read('locales/ja.json'), /Manual/);
+});
+
+test('retiring a language protects local edits including locally deleted keys', async (t) => {
+  const { api, run, file, read, write } = await workspace(t);
+  await run(0, 'pull');
+  api.state.locales = ['en'];
+  delete api.data.ja;
+  for (const value of ['{"title":"Unsynced"}', '{}']) {
+    write('locales/ja.json', value);
+    assert.match(await run(5, 'pull', '--json'), /Local edits in removed language/);
+    assert.equal(read('locales/ja.json'), value);
+  }
+  await run(0, 'pull', '--force');
+  assert.ok(!existsSync(file('locales/ja.json')));
+});
+
+test('a retired file in use by another alias blocks cleanup without losing its record', async (t) => {
+  const { api, run, file, read } = await workspace(t);
+  await run(0, 'pull');
+  symlinkSync('ja.json', file('locales/backup.json'));
+  api.state.locales = ['en'];
+  delete api.data.ja;
+  assert.match(await run(5, 'pull', '--force', '--json'), /Another link/);
+  assert.match(read('locales/backup.json'), /こんにちは/);
+  rmSync(file('locales/backup.json'));
+  await run(0, 'pull');
+  assert.ok(!existsSync(file('locales/ja.json')));
+});
+
+test('retired downloads are tracked per module, including linked and unassigned files', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  mkdirSync(file('locales/_store'));
+  symlinkSync('_store', file('locales/auth'));
+  api.data = {
+    modules: { auth: api.data },
+    unassigned: { en: { other: 'Other' }, ja: { other: 'その他' } },
+    manifest: { modules: ['auth'] },
+  };
+  await run(0, 'pull');
+  mkdirSync(file('locales/manual'));
+  write('locales/manual/ja.json', '{"other":"Manual"}');
+  write('locales/auth/ko.json', '{"other":"Unrelated"}');
+  api.state.locales = ['en'];
+  delete api.data.modules.auth.ja;
+  delete api.data.unassigned.ja;
+  await run(0, 'pull');
+  assert.ok(!existsSync(file('locales/auth/ja.json')));
+  assert.ok(!existsSync(file('locales/_unassigned/ja.json')));
+  assert.match(read('locales/manual/ja.json'), /Manual/);
+  assert.match(read('locales/auth/ko.json'), /Unrelated/);
+});
+
 test('public pulls prune unpublished translations in linked module directories', async (t) => {
   const { api, run, file, read, write } = await workspace(t, 'modular');
   mkdirSync(file('locales/_store/auth'), { recursive: true });
@@ -994,7 +1066,10 @@ test('config hides credentials in invalid review URLs and uses the effective env
   write(config, original);
   env.XLOCALE_WEB_URL = 'https://app.example.org/';
   write('locales/en.json', '{"created":"Updated"}');
-  assert.match(JSON.parse(await run(0, 'push', '--json')).review, /^https:\/\/app.example.org\//);
+  assert.equal(
+    JSON.parse(await run(0, 'push', '--json')).review,
+    'https://app.example.org/projects/demo/batches/batch',
+  );
 });
 
 test('switching stages protects latest local edits on pull', async (t) => {
@@ -1124,7 +1199,7 @@ test('large lists scroll, escape terminal controls, and cancel without writes', 
     Object.fromEntries(keys.map((k) => [k, '\x1b[31m' + '日本語'.repeat(120)])),
   );
   write('locales/en.json', original);
-  for (const cancel of ['\x1b', '\x03', '\r' + up + '\r']) {
+  for (const cancel of ['\x1b', '\x03', '\r\x1b\r', '\r' + up + '\r']) {
     const out = await review(ws, down.repeat(24) + '\x1b[6~al' + cancel, 1);
     assert.match(out, /Key +"k24"/);
     assert.match(out, /PgUp/);
@@ -1201,6 +1276,29 @@ test('interactive initialization only asks for the server, hidden key and output
   assert.doesNotMatch(out, /private-wizard-key|Pull stage|Web URL/);
   assert.match(read(config), /output_dir: .\/strings/);
   assert.doesNotMatch(read(config), /stage:|locales:/);
+});
+
+test('push rejects a source shared by two modules even when the regular path takes remote', async (t) => {
+  const ws = await workspace(t, 'modular');
+  const { api, run, file, read, write } = ws;
+  api.state.allow_duplicate_keys = true;
+  api.data = {
+    modules: { auth: { en: { title: 'Auth draft' } }, home: { en: { title: 'Home draft' } } },
+    manifest: { modules: ['auth', 'home'] },
+  };
+  mkdirSync(file('locales/home'));
+  mkdirSync(file('locales/auth'));
+  for (const slug of ['auth', 'home']) write('locales/' + slug + '/en.json', '{"title":"Local"}');
+  const out = await review(ws, 'lr' + confirmPush, 1, () => {
+    rmSync(file('locales/auth'), { recursive: true });
+    symlinkSync('home', file('locales/auth'));
+  });
+  assert.match(out, /distinct source files/);
+  assert.match(await run(5, 'push', '--force', '--json'), /distinct source files/);
+  assert.equal(read('locales/home/en.json'), '{"title":"Local"}');
+  assert.ok(!api.calls.some((c) => c.body));
+  assert.ok(!existsSync(file(index)));
+  assert.ok(!existsSync(file(pending)));
 });
 
 test('keeping remote refuses a linked source before uploading unrelated keys', async (t) => {

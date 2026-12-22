@@ -1,12 +1,13 @@
 import { CliError } from './output.js';
 import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
+import { isObject } from './types.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, moduleSlug, source, compare } from './catalog.js';
 import { comparator, type Difference } from './comparison.js';
-import { digest, previous } from './push-index.js';
+import { digest, previous, scope as workspaceScope } from './push-index.js';
 import { localeCode } from './config.js';
-import { atomicWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
+import { atomicWrite, readText, resolveLinks, SymlinkLoopError } from './workspace.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -53,7 +54,47 @@ interface LocaleFile {
   slug: string;
 }
 type Write = (LocaleFile & { strings: Strings }) | { file: string; manifest: Manifest };
-type Prune = LocaleFile | { file: string };
+type Prune = (LocaleFile & { priorHash?: string }) | { file: string };
+
+interface Download {
+  slug: string;
+  locale: string;
+  target: string;
+  hash: string;
+}
+
+// Draft and published pulls share ownership of the same output directory.
+// Never use a path from saved state directly as a deletion candidate.
+function retiredDownloads(file: string, current: string[]) {
+  const retired = new Map<string, Download[]>();
+  const stat = inspect(file);
+  if (!stat) return retired;
+  const invalid = new CliError(5, 'Invalid pull inventory. Check ' + file);
+  if (!stat.isFile()) throw invalid;
+  let entries: unknown;
+  try {
+    entries = JSON.parse(readText(file));
+  } catch {
+    throw invalid;
+  }
+  if (!Array.isArray(entries)) throw invalid;
+  for (const entry of entries) {
+    if (
+      !isObject(entry) ||
+      typeof entry.slug !== 'string' ||
+      !localeCode(entry.locale) ||
+      typeof entry.target !== 'string' ||
+      typeof entry.hash !== 'string'
+    )
+      throw invalid;
+    const { slug, locale, target, hash } = entry;
+    if (current.includes(locale)) continue;
+    const downloads = retired.get(slug) ?? [];
+    downloads.push({ slug, locale, target, hash });
+    retired.set(slug, downloads);
+  }
+  return retired;
+}
 
 export function planPull(config: Config, { data, state }: Snapshot) {
   const root = config.output_dir;
@@ -62,6 +103,9 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     throw new CliError(5, 'Expected an output directory, got file ' + root);
   const modular = data.layout === 'modular';
   const scope = state.locales;
+  const inventory =
+    '.x-locale/pull-files-' + digest(JSON.stringify(workspaceScope(config))) + '.json';
+  const retired = retiredDownloads(inventory, scope);
   for (const code of scope) {
     if (!localeCode(code)) throw new CliError(5, 'Invalid locale code: ' + code);
   }
@@ -111,6 +155,14 @@ export function planPull(config: Config, { data, state }: Snapshot) {
       const file = path.join(dir, locale + '.json');
       if (inspect(file)) candidates.set(identity(file), { file, locale, slug });
     }
+    for (const { locale, target, hash } of retired.get(slug) ?? []) {
+      const file = path.join(dir, locale + '.json');
+      const stat = inspect(file);
+      if (!stat) continue;
+      if (path.relative(root, file) !== target || stat.isSymbolicLink())
+        throw new CliError(5, 'Check linked file for removed language before pulling: ' + file);
+      candidates.set(identity(file), { file, locale, slug, priorHash: hash });
+    }
   }
 
   function registerLink(target: string, slug: string) {
@@ -132,7 +184,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   }
 
   if (!scope.length)
-    return { root, modular, writes, prune: [] as Prune[], baseTouched: false, retained };
+    return { root, modular, writes, prune: [] as Prune[], baseTouched: false, retained, inventory };
   if (modular) {
     for (const [slug, maps] of Object.entries(data.modules)) planMaps(slug, maps);
     if (
@@ -185,14 +237,20 @@ export function planPull(config: Config, { data, state }: Snapshot) {
         }
       }
     }
-    for (const file of retained) candidates.delete(identity(file));
+    for (const file of retained) {
+      const id = identity(file);
+      const item = candidates.get(id);
+      if (item && 'priorHash' in item)
+        throw new CliError(5, 'Another link still uses the removed language file: ' + item.file);
+      candidates.delete(id);
+    }
   }
   const prune = [...candidates.values()];
   for (const { file } of prune) checkFile(file);
   const baseTouched = [...writes, ...prune].some(
     (item) => 'locale' in item && item.locale === config.base_language,
   );
-  return { root, modular, writes, prune, baseTouched, retained };
+  return { root, modular, writes, prune, baseTouched, retained, inventory };
 }
 
 type Plan = ReturnType<typeof planPull>;
@@ -274,6 +332,9 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
       else {
         try {
           before = source(file);
+          // A deleted local key has no diff when the entire locale disappears.
+          if ('priorHash' in item && item.priorHash !== digest(localeJson(before)))
+            change.risks.push('Local edits in removed language');
         } catch {
           change.risks.push('Malformed or unreadable locale file');
         }
@@ -305,14 +366,21 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
   return files;
 }
 
-export function applyPull({ root, modular, writes, prune, retained }: Plan) {
-  if (!writes.length && !prune.length) return;
-  for (const item of writes)
-    atomicWrite(
-      item.file,
-      'manifest' in item ? JSON.stringify(item.manifest, null, 2) + '\n' : localeJson(item.strings),
-    );
+export function applyPull({ root, modular, writes, prune, retained, inventory }: Plan) {
+  if (!writes.length && !prune.length && !inspect(inventory)) return;
+  const downloads: Download[] = [];
+  for (const item of writes) {
+    if ('manifest' in item) {
+      atomicWrite(item.file, JSON.stringify(item.manifest, null, 2) + '\n');
+      continue;
+    }
+    const { file, slug, locale, strings } = item;
+    const text = localeJson(strings);
+    atomicWrite(file, text);
+    downloads.push({ slug, locale, target: path.relative(root, file), hash: digest(text) });
+  }
   for (const { file } of prune) fs.unlinkSync(file);
+  atomicWrite(inventory, JSON.stringify(downloads) + '\n', 0o600);
   if (modular) {
     for (const dir of new Set(prune.map((item) => path.dirname(item.file)))) {
       if (dir === root || retained.has(dir)) continue;

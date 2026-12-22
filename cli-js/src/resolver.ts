@@ -110,8 +110,11 @@ export async function resolveConflicts(conflicts: Difference[], created: number,
       onKey = (_, key) => {
         if (done) return;
         const name = key.name;
-        if (name === 'escape' || (key.ctrl && (name === 'c' || name === 'd'))) return cancel();
-        const enter = name === 'return' || name === 'enter';
+        // readline can combine Esc followed by Enter into one Meta+Return.
+        if (key.meta || name === 'escape' || (key.ctrl && (name === 'c' || name === 'd')))
+          return cancel();
+        if (key.ctrl) return;
+        const enter = !key.shift && (name === 'return' || name === 'enter');
         hint = '';
         if (confirmation >= 0) {
           if (name === 'up') confirmation = (confirmation + menu.length - 1) % menu.length;
