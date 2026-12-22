@@ -1,19 +1,11 @@
 export type Layout = 'flat' | 'modular';
 export type Stage = 'draft' | 'public';
 
-export interface Overrides {
+export interface Options {
   outputDir?: string;
-  layout?: Layout;
-  stage?: Stage;
-  locales?: string;
-}
-
-export interface PushOptions {
-  full?: boolean;
+  publish?: boolean;
   dryRun?: boolean;
   force?: boolean;
-  targetsOnly?: boolean;
-  all?: boolean;
 }
 
 export interface Config {
@@ -23,7 +15,6 @@ export interface Config {
   base_language: string;
   web_url: string;
   output_dir: string;
-  locales: string[];
   stage: Stage;
   layout: Layout;
   manifest: boolean;

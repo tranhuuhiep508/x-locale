@@ -73,7 +73,7 @@ export function atomicWrite(file: string, text: string, mode?: number) {
 }
 
 // flock belongs to the open file description. A short-lived helper locks
-// our inherited descriptor, and Node retains it through both phases of sync.
+// our inherited descriptor, and Node retains it through the entire operation.
 export async function withLock<T>(operation: () => Promise<T>): Promise<T> {
   const fd = fs.openSync('.x-locale/workspace.lock', 'a+');
   try {

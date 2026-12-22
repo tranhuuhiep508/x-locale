@@ -42,7 +42,8 @@ function identity(file: string) {
   const name = path.basename(file);
   const folded = name.toLowerCase();
   const distinct =
-    stat.nlink > 1 && children(path.dirname(file)).filter((n) => n.toLowerCase() === folded).length > 1;
+    stat.nlink > 1 &&
+    children(path.dirname(file)).filter((n) => n.toLowerCase() === folded).length > 1;
   return [parent.dev, parent.ino, stat.dev, stat.ino, distinct ? name : folded].join(':');
 }
 
@@ -60,17 +61,19 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   if (rootInfo && !rootInfo.isDirectory())
     throw new CliError(5, 'Expected an output directory, got file ' + root);
   const modular = data.layout === 'modular';
-  const scope = config.locales;
+  const scope = state.locales;
   for (const code of scope) {
     if (!localeCode(code)) throw new CliError(5, 'Invalid locale code: ' + code);
   }
-  // A fresh checkout has no inodes to compare. Include unselected project
-  // locales so even a single-locale pull cannot replace a case variant.
-  const selected = new Map(scope.map((code) => [code.toLowerCase(), code]));
-  for (const code of [...scope, ...state.locales]) {
-    const other = selected.get(code.toLowerCase());
-    if (other && other !== code)
-      throw new CliError(5, 'Locale filenames differ only by case: ' + other + ' and ' + code + '.');
+  const selected = new Map<string, string>();
+  for (const code of scope) {
+    const folded = code.toLowerCase();
+    if (selected.has(folded))
+      throw new CliError(
+        5,
+        'Locale filenames differ only by case: ' + selected.get(folded) + ' and ' + code + '.',
+      );
+    selected.set(folded, code);
   }
   const retained = new Set<string>();
   const writes: Write[] = [];
@@ -120,7 +123,10 @@ export function planPull(config: Config, { data, state }: Snapshot) {
       throw new CliError(5, 'Cannot access linked module directory: ' + dir);
     const other = linkedDirectories.get(target);
     if (other)
-      throw new CliError(5, 'Module links must resolve to distinct directories: ' + other + ', ' + slug);
+      throw new CliError(
+        5,
+        'Module links must resolve to distinct directories: ' + other + ', ' + slug,
+      );
     linkedDirectories.set(target, slug);
     retained.add(target);
   }
@@ -167,19 +173,6 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     own(root, '');
   }
 
-  // A single-locale export omits the other project locales. Check both
-  // directions of an alias, including two links to the same backing file.
-  const unselected = state.locales.filter((code) => !selected.has(code.toLowerCase()));
-  for (const dir of directories) {
-    for (const code of unselected) {
-      const file = path.join(dir, code + '.json');
-      const target = inspect(file)?.isSymbolicLink() ? inspectAlias(file, retained) : file;
-      if (target && targets.has(identity(target)))
-        throw new CliError(5, 'Refusing to overwrite unselected locale ' + file);
-    }
-  }
-
-  // Unselected locales may rely on an in-scope file, even via multiple links.
   for (const file of retained) candidates.delete(identity(file));
   if (candidates.size) {
     for (const dir of directories) {
@@ -286,9 +279,12 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
         }
       }
     }
-    if (!checks.has(locale)) checks.set(locale, comparator(config, snapshot.state, locale, index, true));
+    if (!checks.has(locale))
+      checks.set(locale, comparator(config, snapshot.state, locale, index, true));
     const check = checks.get(locale)!;
-    for (const key of [...new Set([...Object.keys(before), ...Object.keys(strings)])].sort(compare)) {
+    for (const key of [...new Set([...Object.keys(before), ...Object.keys(strings)])].sort(
+      compare,
+    )) {
       const local = Object.hasOwn(before, key) ? before[key] : undefined;
       const remote = Object.hasOwn(strings, key) ? strings[key] : undefined;
       const diff = check(slug ? slug + '/' + key : key, local, remote);
@@ -296,10 +292,13 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
       change.changes.push(diff);
       if (diff.kind !== 'pull' && stat)
         change.risks.push(
-          (diff.kind === 'conflict' ? 'Conflict' : 'Local edit or unverified value') + ' — ' + diff.key,
+          (diff.kind === 'conflict' ? 'Conflict' : 'Local edit or unverified value') +
+            ' — ' +
+            diff.key,
         );
     }
-    if (stat && !deleting && !change.changes.length && !change.risks.length) change.action = 'rewrite';
+    if (stat && !deleting && !change.changes.length && !change.risks.length)
+      change.action = 'rewrite';
   }
   for (const item of plan.writes) inspectChange(item, false);
   for (const item of plan.prune) inspectChange(item, true);

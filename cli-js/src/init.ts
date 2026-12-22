@@ -1,4 +1,4 @@
-import { isObject, type Overrides } from './types.js';
+import { isObject } from './types.js';
 import { existsSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
@@ -11,11 +11,11 @@ import { readConfig, defaults, localeCode, normalizeUrl, validateKey } from './c
 import { atomicWrite, configPath } from './workspace.js';
 import { request } from './client.js';
 
-interface InitOptions extends Omit<Overrides, 'locales'> {
+interface InitOptions {
   apiKey?: string;
   apiUrl?: string;
   webUrl?: string;
-  baseLanguage?: string;
+  outputDir?: string;
   yes?: boolean;
 }
 
@@ -50,7 +50,7 @@ export async function init(opts: InitOptions) {
   );
   const sameServer = api_url === oldUrl;
   const oldWeb = sameServer ? savedText('web_url') : '';
-  const web = wizard ? await ask('Web URL (optional)', oldWeb) : (opts.webUrl ?? oldWeb);
+  const web = opts.webUrl ?? oldWeb;
   const web_url = web.trim() ? normalizeUrl(web, 'Web URL') : '';
   const saved = sameServer ? savedText('api_key').trim() : '';
   const explicit = opts.apiKey?.trim() || saved;
@@ -72,10 +72,7 @@ export async function init(opts: InitOptions) {
     throw new CliError(4, 'Bootstrap failed: server did not return a project.');
   const base_language = project.base_language || 'en';
   const targets = project.target_languages ?? [];
-  const sameProject =
-    sameServer &&
-    (old.project_slug === project.slug || (project.id != null && old.project_id === project.id));
-  const layout = opts.layout ?? (sameProject ? old.layout : undefined) ?? project.layout ?? 'flat';
+  const layout = project.layout ?? 'flat';
   if (
     !localeCode(base_language) ||
     !Array.isArray(targets) ||
@@ -84,31 +81,10 @@ export async function init(opts: InitOptions) {
   ) {
     throw new CliError(4, 'Bootstrap failed: invalid project languages or layout.');
   }
-  if (opts.baseLanguage != null && opts.baseLanguage !== base_language) {
-    throw new Error(
-      "Configured base language '" +
-        opts.baseLanguage +
-        "' does not match project base language '" +
-        base_language +
-        "'.",
-    );
-  }
-  const locales =
-    sameProject && 'locales' in old ? old.locales : [...new Set([base_language, ...targets])];
   const name = project.name || project.slug;
   success('Connected to ' + name);
   const output = savedText('output_dir', defaults.output_dir);
   const output_dir = wizard ? await ask('Output directory', output) : opts.outputDir?.trim() || output;
-  let stage = opts.stage ?? savedText('stage', defaults.stage);
-  if (wizard) {
-    line('1. draft — working translations, including unpublished edits');
-    line('2. public — last published snapshot. Use a separate production directory.');
-    do {
-      const choice = (await ask('Pull stage (1 or 2)', stage === 'public' ? '2' : '1')).toLowerCase();
-      stage = choice === '1' ? 'draft' : choice === '2' ? 'public' : choice;
-    } while (stage !== 'draft' && stage !== 'public');
-  }
-  if (stage !== 'draft' && stage !== 'public') throw new Error('Stage must be draft or public.');
   if (existsSync(configPath) && !opts.yes) {
     if (!interactive) throw new Error(configPath + ' already exists. Re-run with --yes to update.');
     if (!/^y(es)?$/i.test(await ask(configPath + ' already exists. Update?', 'n')))
@@ -119,12 +95,13 @@ export async function init(opts: InitOptions) {
     api_url,
     output_dir,
     layout,
-    stage,
     base_language,
-    locales,
     manifest: old.manifest ?? true,
     project_slug: project.slug,
   };
+  if (old.stage === 'public') warn('Saved stage removed. Use loc pull --publish in CI.');
+  delete config.stage;
+  delete config.locales;
   delete config.project_id;
   delete config.api_key;
   delete config.web_url;
@@ -144,10 +121,9 @@ export async function init(opts: InitOptions) {
     spawnSync('git', ['check-ignore', '-q', '--', configPath], { stdio: 'ignore' }).status !== 0
   )
     warn('A saved API key could be committed to Git. Ignore .x-locale/ or use X_LOCALE_API_KEY.');
-  const next = present ? ['loc status --all', 'loc push --dry-run'] : ['loc pull --dry-run', 'loc pull'];
+  const next = present ? ['loc push --dry-run'] : ['loc pull --dry-run', 'loc pull'];
   Object.assign(result, {
     project: project.slug,
-    stage,
     layout,
     source: base_language,
     targets,
@@ -161,8 +137,6 @@ export async function init(opts: InitOptions) {
       api_url +
       ' · ' +
       layout +
-      ' · ' +
-      stage +
       '\nSource ' +
       base_language +
       ' · Targets ' +
