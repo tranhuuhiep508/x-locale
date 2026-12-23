@@ -457,6 +457,55 @@ test('blank output paths and missing values cannot redirect writes or consume --
   assert.ok(existsSync(file('--dry-run/en.json')));
 });
 
+function interruptBeforeRename(ws, name) {
+  ws.write(
+    'interrupt.cjs',
+    `
+    const fs = require('node:fs');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (require('node:path').basename(to) === ${JSON.stringify(name)}) process.exit(86);
+      return rename(from, to);
+    };
+  `,
+  );
+  ws.env.NODE_OPTIONS = '--require ./interrupt.cjs';
+}
+
+test('after interruption only committed files join the previous pull inventory', async (t) => {
+  const ws = await workspace(t);
+  const { api, run, file, read, write, env } = ws;
+  const { readdirSync } = await import('node:fs');
+  api.state.locales = ['en', 'ko'];
+  api.data = { en: { title: 'Draft' }, ko: { title: 'Old' } };
+  await run(0, 'pull');
+  const manual = '{\n  "title": "Manual"\n}\n';
+  write('locales/vi.json', manual);
+  api.state.locales = ['en', 'ja', 'vi'];
+  api.data = { en: api.data.en, ja: { title: 'Draft only' }, vi: { title: 'Manual' } };
+  interruptBeforeRename(ws, 'vi.json');
+  await run(86, 'pull', '--force');
+  delete env.NODE_OPTIONS;
+  assert.match(read('locales/ja.json'), /Draft only/);
+  assert.equal(read('locales/vi.json'), manual);
+  api.state.locales = ['en'];
+  api.published = { en: { title: 'Live' } };
+  const preview = JSON.parse(await run(0, 'pull', '--publish', '--dry-run', '--json'));
+  assert.deepEqual(
+    preview.changes
+      .filter((c) => c.action === 'delete')
+      .map((c) => c.file)
+      .sort(),
+    ['ja.json', 'ko.json'],
+  );
+  await run(0, 'pull', '--publish', '--force');
+  assert.ok(!existsSync(file('locales/ja.json')));
+  assert.ok(!existsSync(file('locales/ko.json')));
+  assert.equal(read('locales/vi.json'), manual);
+  assert.match(read('locales/en.json'), /Live/);
+  assert.deepEqual(readdirSync(file('locales')).sort(), ['en.json', 'vi.json']);
+});
+
 test('published pull prunes retired downloads only in the workspace that created them', async (t) => {
   const { api, run, file, read, write } = await workspace(t);
   await run(0, 'pull');
@@ -1054,6 +1103,60 @@ test('public-only keys are never silently recreated in the draft after a public 
   assert.ok(!api.calls.some((c) => c.body));
 });
 
+test('a published-only key needs review without history while new local keys stay pushable', async (t) => {
+  const ws = await workspace(t);
+  const { api, run, file, read, write } = ws;
+  api.published = { en: { old_name: 'Live' }, ja: {} };
+  await run(0, 'pull', '--publish');
+  rmSync(file('.x-locale/history'), { recursive: true });
+  write('locales/en.json', '{"old_name":"Live","fresh":"New"}');
+  const blocked = JSON.parse(await run(5, 'push', '--json'));
+  assert.deepEqual(
+    blocked.conflicts.map((c) => c.key),
+    ['old_name'],
+  );
+  assert.ok(!api.calls.some((c) => c.body));
+  await review(ws, 'r' + confirmPush);
+  assert.deepEqual(
+    api.calls.filter((c) => c.body).map((c) => c.body.strings),
+    [{ fresh: 'New' }],
+  );
+  assert.deepEqual(JSON.parse(read('locales/en.json')), { fresh: 'New' });
+  assert.match(await run(0, 'push'), /Nothing to push/);
+});
+
+test('interrupted public exports guard source even before history is saved', async (t) => {
+  const ws = await workspace(t);
+  const { api, run, env } = ws;
+  api.published = { en: { old_name: 'Live' }, ja: {} };
+  interruptBeforeRename(ws, 'ja.json');
+  await run(86, 'pull', '--publish');
+  delete env.NODE_OPTIONS;
+  assert.match(await run(5, 'push', '--json'), /old_name/);
+  assert.ok(!api.calls.some((c) => c.body));
+});
+
+test('published modular keys stay scoped to their module when history cannot be saved', async (t) => {
+  const { api, run, write } = await workspace(t, 'modular');
+  write('.x-locale/history', 'blocked');
+  api.state.allow_duplicate_keys = true;
+  api.published = {
+    modules: { auth: { en: { title: 'Published' }, ja: {} }, home: { en: {}, ja: {} } },
+    manifest: { modules: ['auth', 'home'] },
+  };
+  api.data = { modules: {}, manifest: { modules: [] } };
+  assert.match(await run(0, 'pull', '--publish'), /Could not save private sync history/);
+  write('locales/home/en.json', '{"title":"New"}');
+  const blocked = JSON.parse(await run(5, 'push', '--json'));
+  assert.deepEqual(
+    blocked.conflicts.map((c) => c.key),
+    ['auth/title'],
+  );
+  assert.ok(!api.calls.some((c) => c.body));
+  await run(0, 'push', '--force');
+  assert.equal(api.calls.at(-1).body.modules.auth.en.title, 'Published');
+});
+
 test('config hides credentials in invalid review URLs and uses the effective environment override', async (t) => {
   const { run, read, write, env } = await workspace(t);
   const original = read(config);
@@ -1299,6 +1402,37 @@ test('push rejects a source shared by two modules even when the regular path tak
   assert.ok(!api.calls.some((c) => c.body));
   assert.ok(!existsSync(file(index)));
   assert.ok(!existsSync(file(pending)));
+});
+
+test('remote choices reject reverse target aliases before upload and recheck after import', async (t) => {
+  const ws = await workspace(t);
+  const { api, file, read, write } = ws;
+  const original = '{"title":"Local","other":"New"}';
+  write('locales/en.json', original);
+  const link = () => symlinkSync('en.json', file('locales/ja.json'));
+  link();
+  assert.match(await review(ws, 'r' + confirmPush, 1), /Another locale shares/);
+  assert.ok(!api.calls.some((c) => c.body));
+  assert.ok(!existsSync(file(pending)));
+  rmSync(file('locales/ja.json'));
+  api.onImport = link;
+  assert.match(await review(ws, 'r' + confirmPush, 1), /Upload succeeded.*Another locale shares/);
+  assert.equal(read('locales/ja.json'), original);
+  assert.equal(read('locales/en.json'), original);
+  assert.ok(existsSync(file(pending)));
+});
+
+test('a target in a different module cannot alias a source chosen for replacement', async (t) => {
+  const ws = await workspace(t, 'modular');
+  const { api, file, write, read } = ws;
+  api.data = { modules: { auth: api.data }, manifest: { modules: ['auth'] } };
+  mkdirSync(file('locales/auth'));
+  mkdirSync(file('locales/home'));
+  write('locales/auth/en.json', '{"title":"Local"}');
+  symlinkSync('../auth/en.json', file('locales/home/ja.json'));
+  assert.match(await review(ws, 'r' + confirmPush, 1), /Another locale shares/);
+  assert.match(read('locales/auth/en.json'), /Local/);
+  assert.ok(!api.calls.some((c) => c.body));
 });
 
 test('keeping remote refuses a linked source before uploading unrelated keys', async (t) => {

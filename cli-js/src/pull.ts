@@ -1,13 +1,13 @@
 import { CliError } from './output.js';
 import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
-import { isObject } from './types.js';
+import { inventory, fileId, saveDownloads, type Download } from './downloads.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, moduleSlug, source, compare } from './catalog.js';
 import { comparator, type Difference } from './comparison.js';
-import { digest, previous, scope as workspaceScope } from './push-index.js';
+import { digest, previous } from './push-index.js';
 import { localeCode } from './config.js';
-import { atomicWrite, readText, resolveLinks, SymlinkLoopError } from './workspace.js';
+import { atomicWrite, stageWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -56,46 +56,6 @@ interface LocaleFile {
 type Write = (LocaleFile & { strings: Strings }) | { file: string; manifest: Manifest };
 type Prune = (LocaleFile & { priorHash?: string }) | { file: string };
 
-interface Download {
-  slug: string;
-  locale: string;
-  target: string;
-  hash: string;
-}
-
-// Draft and published pulls share ownership of the same output directory.
-// Never use a path from saved state directly as a deletion candidate.
-function retiredDownloads(file: string, current: string[]) {
-  const retired = new Map<string, Download[]>();
-  const stat = inspect(file);
-  if (!stat) return retired;
-  const invalid = new CliError(5, 'Invalid pull inventory. Check ' + file);
-  if (!stat.isFile()) throw invalid;
-  let entries: unknown;
-  try {
-    entries = JSON.parse(readText(file));
-  } catch {
-    throw invalid;
-  }
-  if (!Array.isArray(entries)) throw invalid;
-  for (const entry of entries) {
-    if (
-      !isObject(entry) ||
-      typeof entry.slug !== 'string' ||
-      !localeCode(entry.locale) ||
-      typeof entry.target !== 'string' ||
-      typeof entry.hash !== 'string'
-    )
-      throw invalid;
-    const { slug, locale, target, hash } = entry;
-    if (current.includes(locale)) continue;
-    const downloads = retired.get(slug) ?? [];
-    downloads.push({ slug, locale, target, hash });
-    retired.set(slug, downloads);
-  }
-  return retired;
-}
-
 export function planPull(config: Config, { data, state }: Snapshot) {
   const root = config.output_dir;
   const rootInfo = inspect(root);
@@ -103,9 +63,14 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     throw new CliError(5, 'Expected an output directory, got file ' + root);
   const modular = data.layout === 'modular';
   const scope = state.locales;
-  const inventory =
-    '.x-locale/pull-files-' + digest(JSON.stringify(workspaceScope(config))) + '.json';
-  const retired = retiredDownloads(inventory, scope);
+  const prior = inventory(config);
+  const retired = new Map<string, Download[]>();
+  for (const entry of prior.downloads) {
+    if (scope.includes(entry.locale)) continue;
+    const group = retired.get(entry.slug) ?? [];
+    group.push(entry);
+    retired.set(entry.slug, group);
+  }
   for (const code of scope) {
     if (!localeCode(code)) throw new CliError(5, 'Invalid locale code: ' + code);
   }
@@ -184,7 +149,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   }
 
   if (!scope.length)
-    return { root, modular, writes, prune: [] as Prune[], baseTouched: false, retained, inventory };
+    return { root, modular, writes, prune: [] as Prune[], baseTouched: false, retained, prior };
   if (modular) {
     for (const [slug, maps] of Object.entries(data.modules)) planMaps(slug, maps);
     if (
@@ -250,7 +215,7 @@ export function planPull(config: Config, { data, state }: Snapshot) {
   const baseTouched = [...writes, ...prune].some(
     (item) => 'locale' in item && item.locale === config.base_language,
   );
-  return { root, modular, writes, prune, baseTouched, retained, inventory };
+  return { root, modular, writes, prune, baseTouched, retained, prior };
 }
 
 type Plan = ReturnType<typeof planPull>;
@@ -366,21 +331,47 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
   return files;
 }
 
-export function applyPull({ root, modular, writes, prune, retained, inventory }: Plan) {
-  if (!writes.length && !prune.length && !inspect(inventory)) return;
+export function applyPull(config: Config, { root, modular, writes, prune, retained, prior }: Plan) {
+  if (!writes.length && !prune.length && !prior.downloads.length && !prior.leftovers.length) return;
+  for (const temp of prior.leftovers) fs.unlinkSync(temp);
   const downloads: Download[] = [];
-  for (const item of writes) {
-    if ('manifest' in item) {
-      atomicWrite(item.file, JSON.stringify(item.manifest, null, 2) + '\n');
-      continue;
+  const staged = new Map<string, string>();
+  const pending: Download[] = [];
+  try {
+    for (const item of writes) {
+      if ('manifest' in item) continue;
+      const text = localeJson(item.strings);
+      const temp = stageWrite(item.file, text);
+      staged.set(item.file, temp);
+      const { file, slug, locale, strings } = item;
+      const download: Download = {
+        slug,
+        locale,
+        target: path.relative(root, file),
+        hash: digest(text),
+      };
+      if (config.stage === 'public' && locale === config.base_language) {
+        download.publishedKeys = Object.keys(strings).map((key) =>
+          digest(slug ? slug + '/' + key : key),
+        );
+      }
+      downloads.push(download);
+      const pendingId = fileId(temp);
+      if (!pendingId) throw new CliError(5, 'Missing staged locale file for ' + file);
+      pending.push({ ...download, pending: { id: pendingId, temp: path.basename(temp) } });
     }
-    const { file, slug, locale, strings } = item;
-    const text = localeJson(strings);
-    atomicWrite(file, text);
-    downloads.push({ slug, locale, target: path.relative(root, file), hash: digest(text) });
+    // Keep prior ownership until every write and deletion has completed.
+    // Recovery only accepts pending entries actually renamed into place.
+    saveDownloads(prior.file, [...prior.downloads, ...pending]);
+    for (const [file, temp] of staged) fs.renameSync(temp, file);
+    for (const item of writes) {
+      if ('manifest' in item) atomicWrite(item.file, JSON.stringify(item.manifest, null, 2) + '\n');
+    }
+    for (const { file } of prune) fs.unlinkSync(file);
+    saveDownloads(prior.file, downloads);
+  } finally {
+    for (const temp of staged.values()) fs.rmSync(temp, { force: true });
   }
-  for (const { file } of prune) fs.unlinkSync(file);
-  atomicWrite(inventory, JSON.stringify(downloads) + '\n', 0o600);
   if (modular) {
     for (const dir of new Set(prune.map((item) => path.dirname(item.file)))) {
       if (dir === root || retained.has(dir)) continue;

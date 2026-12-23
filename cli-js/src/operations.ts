@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
-import { lstatSync } from 'node:fs';
+import { lstatSync, statSync } from 'node:fs';
+import { fileId, inventory } from './downloads.js';
+import { localeCode } from './config.js';
 import { atomicWrite, resolveLinks } from './workspace.js';
 import { resolveConflicts } from './resolver.js';
 import {
@@ -15,7 +17,15 @@ import {
   type Strings,
   message,
 } from './types.js';
-import { compare, localeJson, flatten, localCatalog, remoteCatalog } from './catalog.js';
+import {
+  children,
+  compare,
+  localeJson,
+  flatten,
+  localCatalog,
+  moduleSlug,
+  remoteCatalog,
+} from './catalog.js';
 import { projectRequest, waitForJob } from './client.js';
 import { validateState, validateExport, validateResult, rejectDeleted } from './validation.js';
 import {
@@ -123,7 +133,7 @@ export async function pull(config: Config, opts: Options) {
     checkUnchanged(versions, now);
     const track = plan.baseTouched && (config.stage === 'draft' || !!previous(config));
     const created = track && markPending();
-    applyPull(plan);
+    applyPull(config, plan);
     if (track) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)), created);
     for (const code of state.locales)
       remember(config, code, flatten(remoteCatalog(config, snapshot.data, true, code)));
@@ -151,9 +161,31 @@ function remoteEdits(config: Config, modules: Catalog, choices: Difference[]) {
 function checkSource(config: Config, modules: Catalog, patches: Map<string, Strings>) {
   if (!isDeepStrictEqual(modules, localCatalog(config, true)))
     throw new CliError(5, 'Local source changed during review. Retry loc push.');
+  if (!patches.size) return;
+  const patched = new Set<string>();
   for (const file of patches.keys()) {
     if (resolveLinks(file) !== file || !lstatSync(file).isFile())
       throw new CliError(5, 'Cannot apply a remote choice through a linked source path: ' + file);
+    patched.add(fileId(file)!);
+  }
+  // A target can point back at a regular source, even in a different module
+  // with no source of its own. Check again after the upload before writing.
+  const root = config.output_dir;
+  const slugs =
+    config.layout === 'flat'
+      ? ['']
+      : children(root).filter((slug) => moduleSlug(slug) || slug === '_unassigned');
+  for (const slug of slugs) {
+    const dir = path.join(root, slug);
+    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    for (const name of children(dir)) {
+      if (!name.endsWith('.json') || !localeCode(name.slice(0, -5))) continue;
+      const file = path.join(dir, name);
+      if (patches.has(file)) continue;
+      const id = fileId(file);
+      if (id && patched.has(id))
+        throw new CliError(5, 'Another locale shares a source file selected for update: ' + file);
+    }
   }
 }
 
@@ -170,12 +202,19 @@ async function reviewUpload(
   const snapshot = await download(config, state, base);
   const remote = flatten(remoteCatalog(config, snapshot.data, false));
   const check = comparator(config, state, base, index);
+  // Text history is optional. A published-only key still needs a decision
+  // when that cache is missing and we have no draft baseline.
+  const published = new Set(
+    index ? [] : inventory(config).downloads.flatMap((entry) => entry.publishedKeys ?? []),
+  );
   const conflicts: Difference[] = [];
   let created = 0;
   for (const key of plan.changed) {
     const value = local.get(key)!;
     synced.set(key, value);
     const diff = check(key, value, remote.get(key));
+    if (diff?.kind === 'push' && !remote.has(key) && published.has(digest(key)))
+      diff.kind = 'uncertain';
     if (!diff) {
       // Refresh the baseline for independently converged text, but don't
       // send it or count it as an orphan in a first-time import.

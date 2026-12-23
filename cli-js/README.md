@@ -89,7 +89,8 @@ only the chosen keys in your source files after a successful upload. A missing
 remote value removes that key locally. If every change takes the remote value,
 no upload is necessary. No full pull runs. Each module needs a distinct source
 file, even with `--force`. Use regular files for remote choices, since the CLI
-refuses to patch through linked source paths.
+refuses to patch through linked source paths. A target language linked to
+the source file also blocks a remote choice, even across modules.
 
 If the upload fails, local files are left alone. If the server accepted a batch
 but the local files changed during upload, inspect your edits and run
@@ -118,6 +119,12 @@ its files recorded by a previous pull for this project and output directory.
 Draft and published pulls share this record in `.x-locale/`. Files for removed
 languages without a record, including those from older CLI versions, stay in
 place. Start with a clean build directory when upgrading.
+
+If a pull stops midway, rerun `loc pull --dry-run` to preview recovery.
+The CLI checks which files were actually replaced before pruning removed
+languages. Keep `.x-locale/` with the workspace. It also stores hashes of
+published source keys so a later push can ask before recreating a key missing
+from the draft, even when the private text history is unavailable.
 
 Use `loc pull --dry-run` to preview deletions. Pull asks before discarding
 local edits or replacing existing source with published content. Confirming
