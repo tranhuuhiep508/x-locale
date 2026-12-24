@@ -21,6 +21,31 @@ function proxyUrl(input: string) {
   }
 }
 
+class TunnelHttpsProxyAgent extends HttpsProxyAgent<string> {
+  override async connect(
+    req: http.ClientRequest,
+    opts: Parameters<HttpsProxyAgent<string>['connect']>[1],
+  ) {
+    const socket = await super.connect(req, opts);
+    // Work around nodejs/node#68144 (v22.24.0 / v24.24.0 / v26.15.0):
+    // onSocketNT probes _handle.hasPendingRead() even on fresh non-pooled TLS
+    // sockets over a CONNECT tunnel, mistaking TLS handshake or TLS 1.3
+    // NewSessionTicket bytes for stale HTTP data and aborting with socket hang up.
+    const handle = (socket as { _handle?: { hasPendingRead?: unknown } })._handle;
+    if (handle && typeof handle.hasPendingRead === 'function') {
+      Object.defineProperty(handle, 'hasPendingRead', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      req.once('socket', () => {
+        delete handle.hasPendingRead;
+      });
+    }
+    return socket;
+  }
+}
+
 function agentFor(url: URL, signal: AbortSignal, ca?: Buffer) {
   const env = (name: string) => process.env[name.toLowerCase()] || process.env[name];
   const secure = url.protocol === 'https:';
@@ -41,7 +66,7 @@ function agentFor(url: URL, signal: AbortSignal, ca?: Buffer) {
     }
     if (host && (url.hostname === host || url.hostname.endsWith('.' + host))) return;
   }
-  const Agent = secure ? HttpsProxyAgent : HttpProxyAgent;
+  const Agent = secure ? TunnelHttpsProxyAgent : HttpProxyAgent;
   // CONNECT happens on the agent's own socket before ClientRequest owns it.
   return new Agent(proxyUrl(proxy), { ca, signal });
 }

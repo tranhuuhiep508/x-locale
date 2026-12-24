@@ -63,9 +63,11 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
     tunnels++;
     // Hand the CONNECT socket to the TLS endpoint directly. Both servers
     // live in this fixture, so no second TCP connection needs to be relayed.
-    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head.length) client.unshift(head);
-    server.emit('connection', client);
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n', (error) => {
+      if (error) return;
+      if (head.length) client.unshift(head);
+      server.emit('connection', client);
+    });
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => proxy.close());

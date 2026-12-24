@@ -67,11 +67,12 @@ jobs:
             cli-js/${{ steps.pack.outputs.archive }}.sha256
           if-no-files-found: error
 
-  # Advisory macOS check: kept out of cli-unit because GitHub hosted macOS arm64
-  # runners frequently hit capacity constraints and cancel before starting.
+  # Advisory macOS check: run on master pushes and manual dispatches rather than
+  # PRs because GitHub hosted macOS arm64 runners frequently hit capacity limits
+  # and cancel before starting.
   node-cli-macos:
     needs: changes
-    if: contains(needs.changes.outputs.suites, 'cli')
+    if: github.event_name != 'pull_request' && contains(needs.changes.outputs.suites, 'cli')
     name: Node CLI (macos-latest, Node 24)
     runs-on: macos-latest
     timeout-minutes: 10
