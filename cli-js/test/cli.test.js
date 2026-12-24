@@ -1116,7 +1116,9 @@ test('a published-only key needs review without history while new local keys sta
     ['old_name'],
   );
   assert.ok(!api.calls.some((c) => c.body));
-  await review(ws, 'r' + confirmPush);
+  const out = await review(ws, 'r' + confirmPush);
+  assert.match(out, /Update locally 0 · Remove locally 1/);
+  assert.match(out, /Removed 1 local source string\(s\) missing from the draft\./);
   assert.deepEqual(
     api.calls.filter((c) => c.body).map((c) => c.body.strings),
     [{ fresh: 'New' }],
@@ -1445,4 +1447,61 @@ test('keeping remote refuses a linked source before uploading unrelated keys', a
   assert.match(output, /linked source path/);
   assert.equal(read('outside.json'), original);
   assert.ok(!api.calls.some((call) => call.body));
+});
+
+test('review screen separates local updates and local removals when resolving a batch', async (t) => {
+  const ws = await workspace(t);
+  const { api, run, read, write } = ws;
+  api.data.en = { banner: 'Old banner', old_title: 'Old title' };
+  await run(0, 'pull');
+  // Teammate updates banner and renames old_title to hero_title.
+  api.data.en = { banner: 'Remote banner', hero_title: 'Old title' };
+  write('locales/en.json', JSON.stringify({ banner: 'Local banner', old_title: 'Local title' }));
+  const out = await review(ws, 'ar' + confirmPush);
+  assert.match(out, /Update locally 1 · Remove locally 1/);
+  assert.match(out, /Updated 1 and removed 1 local source string\(s\) from the draft\./);
+  assert.deepEqual(JSON.parse(read('locales/en.json')), { banner: 'Remote banner' });
+  assert.match(await run(0, 'push'), /Nothing to push/);
+});
+
+test('pull recovery succeeds when a leftover temp file disappears before apply', async (t) => {
+  const ws = await workspace(t);
+  const { api, run, file, read, write, env } = ws;
+  const { readdirSync } = await import('node:fs');
+  api.state.locales = ['en', 'ja'];
+  api.data = { en: { title: 'Draft' }, ja: { title: '下書き' } };
+  interruptBeforeRename(ws, 'ja.json');
+  await run(86, 'pull', '--force');
+  const leftover = readdirSync(file('locales')).find((name) => name.endsWith('.tmp'));
+  assert.ok(leftover);
+  write(
+    'drop-leftover.cjs',
+    `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const open = fs.openSync;
+    fs.openSync = (target, ...rest) => {
+      if (path.basename(String(target)) === 'push-index.pending') {
+        fs.rmSync(${JSON.stringify(file('locales/' + leftover))}, { force: true });
+      }
+      return open(target, ...rest);
+    };
+  `,
+  );
+  env.NODE_OPTIONS = '--require ./drop-leftover.cjs';
+  await run(0, 'pull', '--force');
+  delete env.NODE_OPTIONS;
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'Draft');
+  assert.equal(JSON.parse(read('locales/ja.json')).title, '下書き');
+  assert.deepEqual(readdirSync(file('locales')).sort(), ['en.json', 'ja.json']);
+});
+
+test('non-interactive conflict output escapes C1 control and bidi characters', async (t) => {
+  const { api, run, write } = await workspace(t);
+  api.data.en = { title: '\x9b31mRemote\u202eText' };
+  write('locales/en.json', '{"title":"Local"}');
+  const out = await run(1, 'push', '--dry-run');
+  assert.match(out, /\\u009b31mRemote\\u202eText/);
+  assert.ok(!out.includes('\x9b'));
+  assert.ok(!out.includes('\u202e'));
 });

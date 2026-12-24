@@ -333,7 +333,7 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
 
 export function applyPull(config: Config, { root, modular, writes, prune, retained, prior }: Plan) {
   if (!writes.length && !prune.length && !prior.downloads.length && !prior.leftovers.length) return;
-  for (const temp of prior.leftovers) fs.unlinkSync(temp);
+  for (const temp of prior.leftovers) fs.rmSync(temp, { force: true });
   const downloads: Download[] = [];
   const staged = new Map<string, string>();
   const pending: Download[] = [];

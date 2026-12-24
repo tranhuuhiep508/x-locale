@@ -4,7 +4,7 @@ import { lstatSync, statSync } from 'node:fs';
 import { fileId, inventory } from './downloads.js';
 import { localeCode } from './config.js';
 import { atomicWrite, resolveLinks } from './workspace.js';
-import { resolveConflicts } from './resolver.js';
+import { display, resolveConflicts } from './resolver.js';
 import {
   isObject,
   type Config,
@@ -233,11 +233,11 @@ async function reviewUpload(
     for (const d of conflicts)
       line(
         'Conflict ' +
-          JSON.stringify(d.key) +
+          display(d.key) +
           '\n  Local   ' +
-          JSON.stringify(d.local) +
+          display(d.local) +
           '\n  Remote  ' +
-          (JSON.stringify(d.remote) ?? '(missing)'),
+          display(d.remote),
       );
     if (!opts.force) {
       const reason =
@@ -311,7 +311,19 @@ export async function push(config: Config, opts: Options) {
       );
     }
     result.kept_remote = choices.map((d) => d.key);
-    success('Updated ' + choices.length + ' local source string(s) from the draft.');
+    const removed = choices.filter((d) => d.remote === undefined).length;
+    const updatedLocal = choices.length - removed;
+    success(
+      removed && updatedLocal
+        ? 'Updated ' +
+            updatedLocal +
+            ' and removed ' +
+            removed +
+            ' local source string(s) from the draft.'
+        : removed
+          ? 'Removed ' + removed + ' local source string(s) missing from the draft.'
+          : 'Updated ' + updatedLocal + ' local source string(s) from the draft.',
+    );
   }
   afterPush(config, plan.entries);
   remember(config, base, synced, !!index);

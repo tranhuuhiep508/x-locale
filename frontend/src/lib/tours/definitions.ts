@@ -163,7 +163,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     tourId: 'settings',
     target: 'loc-push',
     title: 'loc push',
-    body: '<code>loc push</code> sends base-language strings that changed since your last push (<code>--full</code> sends all of them). It creates and updates keys but never deletes them.',
+    body: '<code>loc push</code> sends base-language strings that changed since your last push. It creates and updates keys but never deletes them.',
   },
   {
     tourId: 'settings',

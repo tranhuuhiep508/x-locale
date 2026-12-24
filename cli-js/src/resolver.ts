@@ -5,7 +5,7 @@ import { CliError } from './output.js';
 type Choice = 'Local' | 'Remote';
 
 // Escape control sequences in server-provided keys and text before rendering.
-function display(text?: string) {
+export function display(text?: string) {
   if (text === undefined) return '(missing)';
   return JSON.stringify(text).replace(
     /[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
@@ -49,13 +49,20 @@ export async function resolveConflicts(conflicts: Difference[], created: number,
     const height = Math.max(8, (output.rows || 24) - 1);
     const lines: string[] = [];
     if (confirmation >= 0) {
-      const remote = [...decisions.values()].filter((v) => v === 'Remote').length;
+      const remoteChoices = conflicts.filter((_, i) => decisions.get(i) === 'Remote');
+      const remote = remoteChoices.length;
+      const removed = remoteChoices.filter((c) => c.remote === undefined).length;
+      const updatedLocal = remote - removed;
       const local = conflicts.length - remote;
       lines.push(
         'Review choices',
         created + ' new · ' + updated + ' updated',
         'Keep local: ' + local + '   Keep remote: ' + remote,
-        'Upload ' + (created + updated + local) + ' · Update locally ' + remote,
+        'Upload ' +
+          (created + updated + local) +
+          ' · Update locally ' +
+          updatedLocal +
+          (removed ? ' · Remove locally ' + removed : ''),
         ...menu.map((label, i) => (i === confirmation ? '> ' : '  ') + label),
       );
     } else {
