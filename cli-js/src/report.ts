@@ -4,6 +4,7 @@ import { reviewBase } from './config.js';
 import type { PushPlan } from './push-index.js';
 import type { FileChange } from './pull.js';
 import { line, result, success, verbose } from './output.js';
+import { display, sanitize } from './resolver.js';
 
 function section(title: string, items: string[], total = items.length, code = 0) {
   if (!total) return;
@@ -61,11 +62,11 @@ export function pushReport(
         updated +
         (unchanged ? ' · Unchanged ' + unchanged : ''),
     );
-    if (verbose || opts.dryRun) section('Created', changes.created, created, 32);
-    if (verbose || opts.dryRun) section('Updated', changes.updated, updated, 33);
-    section('On x-locale, not in local files', changes.orphans, orphans);
+    if (verbose || opts.dryRun) section('Created', changes.created.map(sanitize), created, 32);
+    if (verbose || opts.dryRun) section('Updated', changes.updated.map(sanitize), updated, 33);
+    section('On x-locale, not in local files', changes.orphans.map(sanitize), orphans);
   }
-  section('Removed locally, still on x-locale', plan.removed);
+  section('Removed locally, still on x-locale', plan.removed.map(sanitize));
   if (orphans || plan.removed.length) line('Push never deletes remote keys.');
   if (review) line('Review: ' + review, 36);
   if (verbose)
@@ -113,18 +114,16 @@ export function pullReport(config: Config, files: FileChange[], dryRun: boolean)
   if (files.every((f) => f.action === 'rewrite')) success('Local files match the export.');
   if (!dryRun && !verbose) return;
   for (const file of files) {
-    line('  ' + file.action + ' ' + file.file);
-    for (const risk of file.risks.slice(0, verbose ? undefined : 10)) line('    ! ' + risk, 33);
+    line('  ' + file.action + ' ' + sanitize(file.file));
+    for (const risk of file.risks.slice(0, verbose ? undefined : 10))
+      line('    ! ' + sanitize(risk), 33);
     const list = file.changes.map((d) => {
       const mark = d.remote === undefined ? '− ' : d.local === undefined ? '+ ' : '~ ';
       const detail =
         dryRun && d.kind === 'conflict'
-          ? '\n    Local   ' +
-            (JSON.stringify(d.local) ?? '(missing)') +
-            '\n    Remote  ' +
-            (JSON.stringify(d.remote) ?? '(missing)')
+          ? '\n    Local   ' + display(d.local) + '\n    Remote  ' + display(d.remote)
           : '';
-      return mark + d.key + detail;
+      return mark + sanitize(d.key) + detail;
     });
     if (list.length) section('Keys', list);
   }

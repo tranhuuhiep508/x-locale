@@ -4,13 +4,17 @@ import { CliError } from './output.js';
 
 type Choice = 'Local' | 'Remote';
 
-// Escape control sequences in server-provided keys and text before rendering.
-export function display(text?: string) {
-  if (text === undefined) return '(missing)';
-  return JSON.stringify(text).replace(
-    /[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+// Escape control and bidi sequences in server-provided text before terminal output.
+export function sanitize(text: string) {
+  return text.replace(
+    /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
   );
+}
+
+export function display(text?: string) {
+  if (text === undefined) return '(missing)';
+  return sanitize(JSON.stringify(text));
 }
 
 // Reserve two columns for non-ASCII characters so wide glyphs cannot

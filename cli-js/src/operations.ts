@@ -132,9 +132,9 @@ export async function pull(config: Config, opts: Options) {
       );
     checkUnchanged(versions, now);
     const track = plan.baseTouched && (config.stage === 'draft' || !!previous(config));
-    const created = track && markPending();
+    if (track) markPending();
     applyPull(config, plan);
-    if (track) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)), created);
+    if (track) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)));
     for (const code of state.locales)
       remember(config, code, flatten(remoteCatalog(config, snapshot.data, true, code)));
   }
@@ -159,7 +159,7 @@ function remoteEdits(config: Config, modules: Catalog, choices: Difference[]) {
 }
 
 function checkSource(config: Config, modules: Catalog, patches: Map<string, Strings>) {
-  if (!isDeepStrictEqual(modules, localCatalog(config, true)))
+  if (!isDeepStrictEqual(modules, localCatalog(config)))
     throw new CliError(5, 'Local source changed during review. Retry loc push.');
   if (!patches.size) return;
   const patched = new Set<string>();
@@ -279,7 +279,7 @@ async function reviewUpload(
 
 export async function push(config: Config, opts: Options) {
   const start = performance.now();
-  const modules = localCatalog(config, true);
+  const modules = localCatalog(config);
   const local = flatten(modules);
   const state = await syncState(config);
   rejectDeleted(config, state, local);
@@ -296,6 +296,7 @@ export async function push(config: Config, opts: Options) {
   const response = await upload(config, opts, modules, plan);
   pushReport(config, plan, response, opts, start, ready);
   if (opts.dryRun || (!response && !synced.size && !patches.size)) return;
+  const removedKeys = (choices ?? []).filter((d) => d.remote === undefined).map((d) => d.key);
   if (choices?.length) {
     try {
       checkSource(config, modules, patches);
@@ -311,7 +312,7 @@ export async function push(config: Config, opts: Options) {
       );
     }
     result.kept_remote = choices.map((d) => d.key);
-    const removed = choices.filter((d) => d.remote === undefined).length;
+    const removed = removedKeys.length;
     const updatedLocal = choices.length - removed;
     success(
       removed && updatedLocal
@@ -326,5 +327,5 @@ export async function push(config: Config, opts: Options) {
     );
   }
   afterPush(config, plan.entries);
-  remember(config, base, synced, !!index);
+  remember(config, base, synced, !!index, removedKeys);
 }

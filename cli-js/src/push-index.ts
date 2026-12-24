@@ -136,10 +136,8 @@ export function afterPush(config: Config, entries: Values) {
   persist(config, entries, true);
 }
 
-export function afterPull(config: Config, values: Values, created: boolean) {
-  if (config.stage === 'draft') return persist(config, hashes(values), created);
-  // A production export in a separate directory must not invalidate the working index.
-  if (!created) return;
+export function afterPull(config: Config, values: Values) {
+  if (config.stage === 'draft') return persist(config, hashes(values), true);
   try {
     fs.rmSync(index, { force: true });
     fs.rmSync(pending, { force: true });

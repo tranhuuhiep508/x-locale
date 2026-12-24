@@ -36,7 +36,13 @@ function history(config: Config, locale: string): History {
   }
 }
 
-export function remember(config: Config, locale: string, values: Values, partial = false) {
+export function remember(
+  config: Config,
+  locale: string,
+  values: Values,
+  partial = false,
+  removed: string[] = [],
+) {
   try {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(directory).isDirectory()) throw new Error();
@@ -44,13 +50,15 @@ export function remember(config: Config, locale: string, values: Values, partial
     if (!fs.existsSync(ignore)) atomicWrite(ignore, '*\n', 0o600);
     if (!fs.lstatSync(ignore).isFile() || readText(ignore).trim() !== '*') throw new Error();
     const old = history(config, locale);
+    const saved: Record<string, string> = {
+      ...(partial ? old[config.stage] : {}),
+      ...Object.fromEntries(values),
+    };
+    for (const key of removed) delete saved[key];
     const next = {
       ...old,
       last: config.stage,
-      [config.stage]: {
-        ...(partial ? old[config.stage] : {}),
-        ...Object.fromEntries(values),
-      },
+      [config.stage]: saved,
     };
     atomicWrite(pathFor(config, locale), JSON.stringify(next) + '\n', 0o600);
   } catch {

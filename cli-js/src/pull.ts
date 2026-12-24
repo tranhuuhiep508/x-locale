@@ -8,6 +8,7 @@ import { comparator, type Difference } from './comparison.js';
 import { digest, previous } from './push-index.js';
 import { localeCode } from './config.js';
 import { atomicWrite, stageWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
+import { sanitize } from './resolver.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -320,7 +321,7 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
         change.risks.push(
           (diff.kind === 'conflict' ? 'Conflict' : 'Local edit or unverified value') +
             ' — ' +
-            diff.key,
+            sanitize(diff.key),
         );
     }
     if (stat && !deleting && !change.changes.length && !change.risks.length)

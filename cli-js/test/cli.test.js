@@ -1462,6 +1462,12 @@ test('review screen separates local updates and local removals when resolving a 
   assert.match(out, /Updated 1 and removed 1 local source string\(s\) from the draft\./);
   assert.deepEqual(JSON.parse(read('locales/en.json')), { banner: 'Remote banner' });
   assert.match(await run(0, 'push'), /Nothing to push/);
+  // Private sync history should also forget old_title so a published pull preview treats it as a clean pull.
+  api.published = { en: { banner: 'Remote banner', old_title: 'Published old' }, ja: {} };
+  const preview = JSON.parse(await run(0, 'pull', '--publish', '--dry-run', '--json'));
+  const sourcePreview = preview.changes.find((c) => c.file === 'en.json');
+  assert.equal(sourcePreview.changes.find((c) => c.key === 'old_title')?.kind, 'pull');
+  assert.ok(!sourcePreview.risks.some((risk) => risk.includes('old_title')));
 });
 
 test('pull recovery succeeds when a leftover temp file disappears before apply', async (t) => {
@@ -1491,17 +1497,32 @@ test('pull recovery succeeds when a leftover temp file disappears before apply',
   env.NODE_OPTIONS = '--require ./drop-leftover.cjs';
   await run(0, 'pull', '--force');
   delete env.NODE_OPTIONS;
+  assert.ok(!existsSync(file(pending)));
   assert.equal(JSON.parse(read('locales/en.json')).title, 'Draft');
   assert.equal(JSON.parse(read('locales/ja.json')).title, '下書き');
   assert.deepEqual(readdirSync(file('locales')).sort(), ['en.json', 'ja.json']);
+  // Subsequent draft pulls after remote edits should succeed without --force.
+  api.data.en = { title: 'Draft v2' };
+  await run(0, 'pull');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'Draft v2');
 });
 
-test('non-interactive conflict output escapes C1 control and bidi characters', async (t) => {
+test('non-interactive conflict and pull preview output escape terminal control and bidi characters', async (t) => {
   const { api, run, write } = await workspace(t);
-  api.data.en = { title: '\x9b31mRemote\u202eText' };
-  write('locales/en.json', '{"title":"Local"}');
-  const out = await run(1, 'push', '--dry-run');
-  assert.match(out, /\\u009b31mRemote\\u202eText/);
-  assert.ok(!out.includes('\x9b'));
-  assert.ok(!out.includes('\u202e'));
+  const key = 'bad\x1b[31m\u202ekey';
+  api.data.en = { [key]: 'Initial' };
+  await run(0, 'pull');
+  api.data.en = { [key]: '\x9b31mRemote\u202eText' };
+  write('locales/en.json', JSON.stringify({ [key]: 'Local' }));
+  const pushOut = await run(1, 'push', '--dry-run');
+  assert.match(pushOut, /\\u009b31mRemote\\u202eText/);
+  assert.ok(!pushOut.includes('\x1b'));
+  assert.ok(!pushOut.includes('\x9b'));
+  assert.ok(!pushOut.includes('\u202e'));
+  const pullOut = await run(0, 'pull', '--dry-run');
+  assert.match(pullOut, /bad\\u001b\[31m\\u202ekey/);
+  assert.match(pullOut, /\\u009b31mRemote\\u202eText/);
+  assert.ok(!pullOut.includes('\x1b'));
+  assert.ok(!pullOut.includes('\x9b'));
+  assert.ok(!pullOut.includes('\u202e'));
 });
