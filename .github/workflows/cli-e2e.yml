@@ -24,12 +24,12 @@ jobs:
   node-cli:
     needs: changes
     if: contains(needs.changes.outputs.suites, 'cli')
-    name: Node CLI (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ matrix.os }}
+    name: Node CLI (ubuntu-latest, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
         node: [18, 24]
     defaults:
       run:
@@ -58,13 +58,44 @@ jobs:
 
       # The bundled JS package is portable. Publish only one tested copy.
       - uses: actions/upload-artifact@v7
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        if: matrix.node == 24
         with:
           name: loc-node
           path: |
             cli-js/${{ steps.pack.outputs.archive }}
             cli-js/${{ steps.pack.outputs.archive }}.sha256
           if-no-files-found: error
+
+  # Verify macOS-specific locking (/usr/bin/perl flock) and APFS case handling
+  # on master pushes, releases, and manual dispatches rather than blocking PRs
+  # on hosted macOS arm64 runner capacity.
+  node-cli-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'cli') && github.event_name != 'pull_request'
+    name: Node CLI (macos-15, Node 24)
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cli-js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cli-js/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Test the compiled npm package offline with an empty cache
+        run: |
+          archive=$(npm pack --silent)
+          npm install --global --prefix "$RUNNER_TEMP/loc-node" --offline --ignore-scripts \
+            --cache "$RUNNER_TEMP/empty-cache" --no-audit --no-fund --no-update-notifier "./$archive"
+          package="$RUNNER_TEMP/loc-node/lib/node_modules/x-locale-cli"
+          test -f "$package/dist/operations.js"
+          test ! -e "$package/node_modules/typescript"
+          "$RUNNER_TEMP/loc-node/bin/loc" --help
+          LOC_TEST_BIN="$RUNNER_TEMP/loc-node/bin/loc" node --test
 
   # The master ruleset requires the exact check name cli-unit.
   cli-unit:
@@ -88,7 +119,7 @@ jobs:
 
   release-node:
     name: Publish Node CLI release
-    needs: [node-cli, cli-e2e]
+    needs: [node-cli, node-cli-macos, cli-e2e]
     if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -70,6 +70,8 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
     });
     upstream.on('error', () => client.destroy());
     client.on('error', () => upstream.destroy());
+    client.on('close', () => upstream.destroy());
+    upstream.on('close', () => client.destroy());
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => proxy.close());
@@ -93,4 +95,12 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
       assert.equal(tunnels, before + 1);
     });
   }
+
+  await t.test('rejects an untrusted certificate through HTTPS_PROXY', async () => {
+    delete env.SSL_CERT_FILE;
+    env.HTTPS_PROXY = 'http://' + address;
+    const before = tunnels;
+    await assert.rejects(run(), (error) => error.code === 1 && /certificate/i.test(error.stderr));
+    assert.equal(tunnels, before + 1);
+  });
 });
