@@ -30,13 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            node: 18
-          - os: ubuntu-latest
-            node: 24
-          - os: macos-latest
-            node: 24
+        os: [ubuntu-latest]
+        node: [18, 24]
     defaults:
       run:
         working-directory: cli-js
@@ -71,6 +66,36 @@ jobs:
             cli-js/${{ steps.pack.outputs.archive }}
             cli-js/${{ steps.pack.outputs.archive }}.sha256
           if-no-files-found: error
+
+  # Advisory macOS check: kept out of cli-unit because GitHub hosted macOS arm64
+  # runners frequently hit capacity constraints and cancel before starting.
+  node-cli-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.suites, 'cli')
+    name: Node CLI (macos-latest, Node 24)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cli-js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cli-js/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Test the compiled npm package offline with an empty cache
+        run: |
+          archive=$(npm pack --silent)
+          npm install --global --prefix "$RUNNER_TEMP/loc-node" --offline --ignore-scripts \
+            --cache "$RUNNER_TEMP/empty-cache" --no-audit --no-fund --no-update-notifier "./$archive"
+          package="$RUNNER_TEMP/loc-node/lib/node_modules/x-locale-cli"
+          test -f "$package/dist/operations.js"
+          test ! -e "$package/node_modules/typescript"
+          "$RUNNER_TEMP/loc-node/bin/loc" --help
+          LOC_TEST_BIN="$RUNNER_TEMP/loc-node/bin/loc" node --test
 
   # The master ruleset requires the exact check name cli-unit.
   cli-unit:
