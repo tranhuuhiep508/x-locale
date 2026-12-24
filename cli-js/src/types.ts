@@ -54,7 +54,6 @@ export type CatalogExport =
 export interface Snapshot {
   data: CatalogExport;
   state: SyncState;
-  locale?: string;
 }
 
 export type ImportPayload = { base_language: string } & (

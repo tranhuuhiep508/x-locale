@@ -149,8 +149,6 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     retained.add(target);
   }
 
-  if (!scope.length)
-    return { root, modular, writes, prune: [] as Prune[], baseTouched: false, retained, prior };
   if (modular) {
     for (const [slug, maps] of Object.entries(data.modules)) planMaps(slug, maps);
     if (

@@ -68,7 +68,7 @@ async function download(config: Config, state: SyncState, locale?: string): Prom
     stage,
     ...(locale ? { locale } : {}),
   });
-  return { data: validateExport(config, data, state, locale), state, locale };
+  return { data: validateExport(config, data, state, locale), state };
 }
 
 async function upload(config: Config, opts: Options, modules: Catalog, plan: PushPlan) {
@@ -131,7 +131,7 @@ export async function pull(config: Config, opts: Options) {
         'Download paths changed since preview. Inspect the workspace and retry.',
       );
     checkUnchanged(versions, now);
-    const track = plan.baseTouched && (config.stage === 'draft' || !!previous(config));
+    const track = plan.baseTouched && (config.stage === 'draft' || !!previous(config, false, true));
     if (track) markPending();
     applyPull(config, plan);
     if (track) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)));

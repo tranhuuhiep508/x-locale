@@ -73,7 +73,7 @@ for (const [name, description] of [
   if (name === 'pull') cmd.option('--publish', 'Download the published snapshot for all languages');
   cmd.action(async (opts: Options) => {
     result.command = name;
-    const config = loadConfig(opts);
+    const config = loadConfig(opts, name === 'pull');
     context(config);
     if (!config.api_key)
       throw new CliError(3, 'API key is required. Set X_LOCALE_API_KEY or run loc init.');

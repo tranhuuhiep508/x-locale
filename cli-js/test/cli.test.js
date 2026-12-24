@@ -778,11 +778,13 @@ test('duplicate YAML merges fail before choosing a stage', async (t) => {
   assert.equal(api.calls.length, 1);
 });
 
-test('legacy public stage in merged YAML warns and defaults to draft', async (t) => {
+test('legacy public stage in merged YAML warns on pull only and defaults to draft', async (t) => {
   const { api, run, write, read } = await workspace(t);
   write(config, read(config) + 'defaults: &defaults {stage: public}\n<<: *defaults');
   assert.match(await run(0, 'pull'), /--publish/);
   assert.equal(api.calls[1].query.stage, 'draft');
+  const pushed = JSON.parse(await run(0, 'push', '--json'));
+  assert.deepEqual(pushed.warnings, []);
 });
 
 test('unsupported YAML tags fail before HTTP and never print the tag contents', async (t) => {
@@ -1525,4 +1527,62 @@ test('non-interactive conflict and pull preview output escape terminal control a
   assert.ok(!pullOut.includes('\x1b'));
   assert.ok(!pullOut.includes('\x9b'));
   assert.ok(!pullOut.includes('\u202e'));
+});
+
+test('published pull recovery clears stale draft index and pending marker without touching separate builds', async (t) => {
+  const ws = await workspace(t);
+  const { api, run, file, env } = ws;
+  api.published = { en: { title: 'Live' }, ja: { title: '公開' } };
+  await run(0, 'pull');
+  assert.ok(existsSync(file(index)));
+  interruptBeforeRename(ws, 'ja.json');
+  await run(86, 'pull', '--publish', '--force');
+  delete env.NODE_OPTIONS;
+  assert.ok(existsSync(file(index)));
+  assert.ok(existsSync(file(pending)));
+  // A separate output directory must leave the working index and pending marker intact.
+  await run(0, 'pull', '--publish', '--output-dir', 'build');
+  assert.ok(existsSync(file(index)));
+  assert.ok(existsSync(file(pending)));
+  // Recovering the same workspace clears both files and warns about the published source.
+  const recovered = await run(0, 'pull', '--publish', '--force');
+  assert.match(recovered, /Public source downloaded/);
+  assert.ok(!existsSync(file(index)));
+  assert.ok(!existsSync(file(pending)));
+});
+
+test('invalid or tampered pull inventory fails safely without deleting files', async (t) => {
+  const { run, file, read, write } = await workspace(t);
+  const { readdirSync } = await import('node:fs');
+  await run(0, 'pull');
+  const invName = readdirSync(file('.x-locale')).find((n) => n.startsWith('pull-files-'));
+  assert.ok(invName);
+  const inv = '.x-locale/' + invName;
+  write('keep.json', '{"safe":"yes"}');
+  const keepStat = statSync(file('keep.json'), { bigint: true });
+  const keepId = keepStat.dev + ':' + keepStat.ino;
+
+  // Malformed JSON
+  write(inv, '{bad');
+  assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
+  // Path-traversal pending.temp must be rejected before any cleanup
+  write(
+    inv,
+    JSON.stringify([
+      {
+        slug: '',
+        locale: 'ja',
+        target: 'ja.json',
+        hash: '0'.repeat(64),
+        pending: { id: keepId, temp: '../keep.json' },
+      },
+    ]),
+  );
+  assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
+  assert.equal(read('keep.json'), '{"safe":"yes"}');
+  // Symlinked inventory file
+  rmSync(file(inv));
+  symlinkSync('../keep.json', file(inv));
+  assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
+  assert.equal(read('keep.json'), '{"safe":"yes"}');
 });

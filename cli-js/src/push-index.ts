@@ -28,8 +28,8 @@ export function scope(config: Config) {
   };
 }
 
-export function previous(config: Config, report = false): Values | null {
-  if (fs.existsSync(pending)) {
+export function previous(config: Config, report = false, ignorePending = false): Values | null {
+  if (!ignorePending && fs.existsSync(pending)) {
     if (report)
       warn(
         'push-index.pending is present from an interrupted push or pull. Performing a full push.',

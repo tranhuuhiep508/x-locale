@@ -81,7 +81,7 @@ export function readConfig() {
   return data;
 }
 
-export function loadConfig(options: Options): Config {
+export function loadConfig(options: Options, pull = true): Config {
   const data = readConfig();
   const text = (field: string, fallback = '') => {
     const value = data[field] ?? fallback;
@@ -99,7 +99,7 @@ export function loadConfig(options: Options): Config {
     throw new Error('Invalid manifest. Expected a boolean (true or false).');
   if (layout !== 'flat' && layout !== 'modular')
     throw new Error('Invalid layout. Expected flat or modular.');
-  if (data.stage === 'public' && !options.publish)
+  if (pull && data.stage === 'public' && !options.publish)
     warn('Saved stage: public is ignored. Plain loc pull downloads drafts. Use loc pull --publish in CI.');
   const output = text('output_dir', defaults.output_dir);
   const api_url = normalizeUrl(text('api_url', defaults.api_url), 'api_url');
