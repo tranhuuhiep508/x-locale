@@ -137,6 +137,10 @@ export async function pull(config: Config, opts: Options) {
     if (track) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)));
     for (const code of state.locales)
       remember(config, code, flatten(remoteCatalog(config, snapshot.data, true, code)));
+    for (const code of new Set(
+      plan.prior.downloads.map((d) => d.locale).filter((c) => !state.locales.includes(c)),
+    ))
+      remember(config, code, new Map());
   }
   pullReport(config, files, !!opts.dryRun);
 }

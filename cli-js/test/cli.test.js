@@ -1586,3 +1586,35 @@ test('invalid or tampered pull inventory fails safely without deleting files', a
   assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
   assert.equal(read('keep.json'), '{"safe":"yes"}');
 });
+
+test('retiring a language clears its sync history so re-adding it pulls cleanly', async (t) => {
+  const { api, run, read, write } = await workspace(t);
+  await run(0, 'pull');
+  api.state.locales = ['en'];
+  delete api.data.ja;
+  await run(0, 'pull');
+  // Re-add ja with updated text: dry-run must report a clean pull, not a conflict.
+  api.state.locales = ['en', 'ja'];
+  api.data.ja = { title: '新しい' };
+  const preview = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
+  const ja = preview.changes.find((c) => c.file === 'ja.json');
+  assert.equal(ja.action, 'create');
+  assert.deepEqual(ja.risks, []);
+  assert.equal(ja.changes[0].kind, 'pull');
+  // Even with an empty local file, pulling the re-added language succeeds without --force.
+  write('locales/ja.json', '{}');
+  await run(0, 'pull');
+  assert.equal(JSON.parse(read('locales/ja.json')).title, '新しい');
+});
+
+test('retiring a language refuses to delete a file replaced by a symlink', async (t) => {
+  const { api, run, file, read, write } = await workspace(t);
+  await run(0, 'pull');
+  write('keep.json', '{"safe":"yes"}');
+  rmSync(file('locales/ja.json'));
+  symlinkSync('../keep.json', file('locales/ja.json'));
+  api.state.locales = ['en'];
+  delete api.data.ja;
+  assert.match(await run(5, 'pull', '--force', '--json'), /Check linked file/);
+  assert.equal(read('keep.json'), '{"safe":"yes"}');
+});
