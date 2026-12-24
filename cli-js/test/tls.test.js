@@ -4,6 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:https';
 import { createServer as createProxy } from 'node:http';
+import { connect } from 'node:net';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,11 +62,14 @@ test('TLS 1.3 requires a trusted certificate and honors the corporate CA file', 
     assert.equal(req.url, '127.0.0.1:' + server.address().port);
     assert.equal(req.headers['x-api-key'], undefined);
     tunnels++;
-    // Hand the CONNECT socket to the TLS endpoint directly. Both servers
-    // live in this fixture, so no second TCP connection needs to be relayed.
-    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head.length) client.unshift(head);
-    server.emit('connection', client);
+    const upstream = connect(server.address().port, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on('error', () => client.destroy());
+    client.on('error', () => upstream.destroy());
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => proxy.close());
