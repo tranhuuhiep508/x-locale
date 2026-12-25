@@ -131,11 +131,11 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 `loc` runs on Node.js 18+ on macOS and Linux. Obtain the newest **loc for Node.js**
 archive (`x-locale-cli-<version>.tgz`) and checksum from your team's release channel,
 or build it locally from `cli-js/` with `npm pack`. From the directory containing the
-archive, substitute the package version for `0.1.2`.
+archive, substitute the package version for `0.2.0`.
 
 ```sh
-shasum -a 256 -c x-locale-cli-0.1.2.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.1.2.tgz
+shasum -a 256 -c x-locale-cli-0.2.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.2.0.tgz
 loc --version
 ```
 
@@ -143,14 +143,19 @@ From your project root, run `loc init` with a project API key from Project
 Settings. Skip initialization if you already have `.x-locale/config.yaml`.
 
 ```sh
-loc status
-loc push --dry-run
-loc pull --dry-run
+loc push                 # Upload source changes as drafts
+loc pull                 # Download draft source and all translations
+loc pull --publish --output-dir ./build/locales  # Published snapshot for CI
 ```
 
-`loc push` uploads source changes as drafts. `loc pull` downloads the configured
-stage. See the [CLI guide](cli-js/README.md) for installation without admin
-rights, configuration, file layouts, conflict handling and CI usage.
+Use `loc push --dry-run` or `loc pull --dry-run` to preview changes. During a
+push, select conflicting strings with Space and choose L for local or R for
+remote. Review and publish the resulting batch in the dashboard.
+
+**Upgrading to 0.2.0** — Saved `stage` and `locales` settings are ignored. Update
+production scripts to use `loc pull --publish` before upgrading. Both downloads
+include the source language and every current target. See the
+[CLI guide](cli-js/README.md) for migration, file safety, and offline installation.
 
 ## Auth
 
@@ -208,7 +213,7 @@ commit client IDs or secrets.
 - **Modules** group strings for lazy-loaded bundles. Project `layout` (`flat` \| `modular`) controls export/CLI shape. File keys are stored as-is (dots are not a module prefix). Flat import never creates modules; modular Excel uses full slugs mapped in its hidden `_meta` sheet (legacy workbooks without mappings use sheet names), and CLI uses folders. When renaming or copying an Excel worksheet, update or add its `module_slug:<sheet name>` mapping with a distinct full module slug. See [Excel import compatibility](docs/import-performance.md).
 - **Translation context** is optional plain text in Project Settings and module create/edit forms, capped at 500 characters each. AI translation combines project context, the string's module context, and its description in that order. These are mandatory translator instructions for tone, terminology, and wording. Blank context clears the setting. Context changes affect future AI requests only; they do not publish or change export, Excel metadata, or CLI sync.
 - **Translation memory** offers up to three exact or similar published translations before AI generation. Choose **Previously published → Use**, then Save as draft or publish. Selected cells skip AI; Smart QA remains advisory and selections never publish automatically. See [matching and deployment](docs/translation-memory.md), including the required `pg_trgm` migration.
-- Each string stores a publication status of `draft` or `public`. The Strings page groups rows by **Draft**, **Published**, **Changed**, **Deleting**, and **Deleted**. **Needs publish** shows drafts, edits to public strings, and queued removals. Edits stay on the working copy. `stage=public` export / `loc pull --stage public` uses the last published snapshot until you publish again. Untranslated published locales export as empty. Deleting a draft hides it immediately, including after unpublishing. A public key stays on production until you publish its removal. Restore deleted strings from the Deleted view.
+- Each string stores a publication status of `draft` or `public`. The Strings page groups rows by **Draft**, **Published**, **Changed**, **Deleting**, and **Deleted**. **Needs publish** shows drafts, edits to public strings, and queued removals. Edits stay on the working copy. `stage=public` export / `loc pull --publish` uses the last published snapshot until you publish again. Untranslated published locales export as empty. Deleting a draft hides it immediately, including after unpublishing. A public key stays on production until you publish its removal. Restore deleted strings from the Deleted view.
 - **Shared editing:** the string dialog sends only changed fields and locales, with their original values in `expected`. Unrelated edits merge; competing changes return `409` with `detail.code=stale_editor_save`, conflicting field names, and the current string. No part of a conflicting save is applied. The dialog retains input and lets you use the latest conflicting values or keep your changes for another checked save. PATCH accepts an `expected` object matching the changed fields; locale PUT accepts the original text as `expected` (empty text is `""`). Comparisons and writes share a transaction with row locks. Existing API callers that omit `expected` retain unconditional write behavior.
 - **Tags** enable batch selection (e.g. publish everything tagged `release-1.4`).
 - **Activity log** records string content changes (keys, source, translations, publish/delete), not modules, tags, project settings, or API keys. Undo reverts a bulk import/translate/publish batch; History restores an older working copy of one string. **Review this batch** opens the catalog at `?batch_id=` for import, Excel import, and translate cards. That filter AND-composes with the other string filters and, unlike the default catalog, includes soft-deleted members of the batch. No catalog filter is dropped when `batch_id` is set.
@@ -217,7 +222,7 @@ More detail: [docs/](docs/).
 
 ### CLI push batch review
 
-After `loc push`, open **Activity → CLI push → Review this batch**. The batch
+Follow the review link from `loc push` or open **Activity → CLI push → Review this batch**. The batch
 workspace shows the pushed strings, their working translations, and their
 published values. A Translate → Review → Publish stepper tracks the workflow.
 Click **Translate all** to regenerate every project target language for review,
@@ -229,7 +234,6 @@ and keep you on the batch screen; **View in Strings** opens the catalog filtered
 to this CLI push batch. Leaving or reloading discards only unsaved progress.
 
 This is the default workflow for new CLI push batches, with no automation setting.
-CLI commands/configuration and dashboard import/catalog workflows are unchanged.
 Older import batches retain their catalog review links. Deleted and pending-delete
 strings are excluded from this workspace. Competing edits require renewed review;
 generation or save failures never publish content.

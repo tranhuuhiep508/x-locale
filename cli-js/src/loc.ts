@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
-import { Command, CommanderError, Option } from 'commander';
-import { loadConfig, reviewBase } from './config.js';
+import { Command, CommanderError } from 'commander';
+import { loadConfig } from './config.js';
 import { init } from './init.js';
-import { push, pull, sync, status, doctor } from './operations.js';
+import { push, pull } from './operations.js';
 import { withLock } from './workspace.js';
 import { CliError, context, fail, json, line, result } from './output.js';
-import type { Overrides, PushOptions } from './types.js';
+import type { Options } from './types.js';
 
-const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const version = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
 const versionText = 'x-locale-cli ' + version + ' (Node.js ' + process.version + ')';
 const program = new Command()
   .name('loc')
@@ -17,10 +19,7 @@ const program = new Command()
   .allowExcessArguments(false)
   .addHelpCommand(false)
   .option('--json', 'Emit one JSON result with detailed exit codes')
-  .option(
-    '--detailed-exit-codes',
-    'Distinguish differences, configuration, network and unsafe operations',
-  )
+  .option('--detailed-exit-codes', 'Distinguish configuration, network and unsafe operations')
   .option('--quiet', 'Suppress routine output')
   .option('--verbose', 'Show timings and all changed keys')
   .option('--no-color', 'Disable terminal colors')
@@ -40,103 +39,79 @@ function command(name: string, description: string) {
     .allowExcessArguments(false)
     .configureHelp({ showGlobalOptions: true });
 }
-function stage(cmd: Command) {
-  return cmd.addOption(
-    new Option('--stage <stage>', 'Draft working copy or published snapshot').choices([
-      'draft',
-      'public',
-    ]),
-  );
-}
-function layout(cmd: Command) {
-  return cmd.addOption(new Option('--layout <layout>', 'File layout').choices(['flat', 'modular']));
-}
-
 function outputDirectory(value: string) {
   if (!value.trim() || value.startsWith('-'))
-    throw new CliError(2, 'Expected a path for --output-dir. Use ./ for names starting with a dash.');
+    throw new CliError(
+      2,
+      'Expected a path for --output-dir. Use ./ for names starting with a dash.',
+    );
   return value;
 }
 
-command('version', 'Show Node CLI and runtime versions').action(() => {
-  Object.assign(result, { command: 'version', version, runtime: process.version });
-  line(versionText);
-});
-stage(layout(command('init', 'Connect this directory to a project. Run without flags for the wizard.')))
+command('init', 'Connect this directory to a project')
   .option('-k, --api-key <key>', 'Project API key (or X_LOCALE_API_KEY)')
   .option('-u, --api-url <url>', 'Server base URL')
   .option('--web-url <url>', 'Web app URL for review links')
   .option('-o, --output-dir <dir>', 'Directory for locale files', outputDirectory)
-  .option('--base-language <locale>', 'Must match the project base language')
   .option('-y, --yes', 'Skip prompts and update existing config')
   .action(async (opts) => {
     result.command = 'init';
     await init(opts);
   });
 
-const commands = {
-  push: 'Upload base-language changes to the draft',
-  pull: 'Replace selected locale files with a stage export',
-  sync: 'Push drafts then pull. Public sync downloads targets only',
-  status: 'Compare base-language strings by default',
-  diff: 'Show previous, local and remote text for differences',
-  doctor: 'Check configuration, server and workspace without making changes',
-  config: 'Show effective configuration without secrets',
-};
-for (const [name, description] of Object.entries(commands)) {
-  const cmd = layout(command(name, description)).option(
-    '--output-dir <dir>',
-    'Override locale directory',
-    outputDirectory,
-  );
-  if (name !== 'push') stage(cmd).option('--locales <list>', 'Comma-separated locale codes');
-  if (name === 'push') cmd.option('--full', 'Send all source strings, checking for remote edits');
-  if (name === 'status' || name === 'diff')
-    cmd.addOption(new Option('--all', 'Compare all configured locales').conflicts('locales'));
-  if (name === 'pull' || name === 'sync')
-    cmd.option('--targets-only', 'Exclude base-language files from the download');
-  const writes = ['push', 'pull', 'sync'].includes(name);
-  if (writes)
-    cmd
-      .option('--dry-run', 'Preview without changing translations or local state')
-      .option('--force', 'Accept overwrites and choose local text for upload conflicts');
-  cmd.action(async (opts: Overrides & PushOptions) => {
+for (const [name, description] of [
+  ['push', 'Upload source changes as drafts and resolve conflicts'],
+  ['pull', 'Download draft source and all translations'],
+]) {
+  const cmd = command(name, description)
+    .option('--output-dir <dir>', 'Override locale directory', outputDirectory)
+    .option('--dry-run', 'Preview without changing translations or local state')
+    .option(
+      '--force',
+      name === 'push' ? 'Keep local text for all conflicts' : 'Replace local edits',
+    );
+  if (name === 'pull') cmd.option('--publish', 'Download the published snapshot for all languages');
+  cmd.action(async (opts: Options) => {
     result.command = name;
-    const config = loadConfig(opts);
-    if (name === 'push') config.stage = 'draft';
+    const config = loadConfig(opts, name === 'pull');
     context(config);
-    if (name === 'config') {
-      const { api_key, ...safe } = config;
-      result.config = {
-        ...safe,
-        web_url: reviewBase(config),
-        api_key: api_key ? '[redacted]' : 'missing',
-      };
-      line(JSON.stringify(result.config, null, 2));
-      return;
-    }
     if (!config.api_key)
       throw new CliError(3, 'API key is required. Set X_LOCALE_API_KEY or run loc init.');
-    if (writes) result.dry_run = !!opts.dryRun;
-    if (name !== 'status' && name !== 'diff')
-      line('x-locale / ' + config.project + ' · ' + config.stage);
-    const run = async () => {
-      switch (name) {
-        case 'push':
-          return push(config, opts);
-        case 'pull':
-          return pull(config, opts);
-        case 'sync':
-          return sync(config, opts);
-        case 'doctor':
-          return doctor(config);
-        default:
-          return status(config, opts, name === 'diff');
-      }
-    };
-    if (writes && !opts.dryRun) await withLock(run);
-    else await run();
+    result.dry_run = !!opts.dryRun;
+    line('x-locale / ' + config.project + ' · ' + config.stage);
+    const run = () => (name === 'push' ? push(config, opts) : pull(config, opts));
+    if (opts.dryRun) await run();
+    else await withLock(run);
   });
+}
+
+function migrationHint(error: CommanderError) {
+  const token = error.message.match(/unknown (?:command|option) '([^'=]+)/)?.[1];
+  switch (token) {
+    case 'sync':
+      return 'Run loc push and loc pull separately.';
+    case 'status':
+    case 'diff':
+      return 'Use loc push --dry-run or loc pull --dry-run.';
+    case 'doctor':
+    case 'config':
+      return 'Use loc init to check your connection.';
+    case 'version':
+      return 'Use loc --version.';
+    case '--stage':
+      return 'Use loc pull for drafts or loc pull --publish for published files.';
+    case '--locales':
+    case '--targets-only':
+    case '--all':
+      return 'Pull includes source and all target languages.';
+    case '--layout':
+    case '--base-language':
+      return 'Run loc init to discover project settings.';
+    case '--full':
+      return 'loc push detects changes automatically.';
+    default:
+      return '';
+  }
 }
 
 try {
@@ -146,8 +121,10 @@ try {
     if (error.code === 'commander.version')
       Object.assign(result, { command: 'version', version, runtime: process.version });
     if (error.exitCode) {
-      const text = error.code === 'commander.help' ? program.helpInformation().trimEnd() : error.message;
-      fail(new CliError(2, text));
+      const text =
+        error.code === 'commander.help' ? program.helpInformation().trimEnd() : error.message;
+      const hint = migrationHint(error);
+      fail(new CliError(2, hint ? text + '\n' + hint : text));
     }
   } else fail(error);
 }

@@ -1,12 +1,11 @@
-import { isObject, message, type Config, type Overrides } from './types.js';
-import { CliError } from './output.js';
+import { isObject, message, type Config, type Options } from './types.js';
+import { warn } from './output.js';
 import { LineCounter, parseDocument, YAMLError } from 'yaml';
 import { configPath, readText, resolveLinks } from './workspace.js';
 
 export const defaults = {
   api_url: 'http://localhost:8000',
   output_dir: './locales',
-  stage: 'draft',
 } as const;
 
 export const localeCode = (code: unknown): code is string =>
@@ -49,19 +48,6 @@ export function validateKey(key: string, source: string) {
   if (/[^ -~]/.test(key)) throw new Error(source + ' must contain only printable ASCII characters.');
 }
 
-function locales(value: unknown, explicit: boolean): string[] {
-  if (value == null) return [];
-  const items = typeof value === 'string' ? value.split(',') : value;
-  if (!Array.isArray(items) || items.some((v) => typeof v !== 'string')) {
-    throw new Error('Invalid locales. Expected a list of strings.');
-  }
-  const codes = items.map((v) => v.trim()).filter(Boolean);
-  for (const code of codes) {
-    if (!localeCode(code)) throw new CliError(explicit ? 2 : 3, 'Invalid locale code: ' + code, 1);
-  }
-  return codes;
-}
-
 export function readConfig() {
   const lineCounter = new LineCounter();
   let data: unknown;
@@ -95,13 +81,7 @@ export function readConfig() {
   return data;
 }
 
-export function loadConfig(options: Overrides): Config {
-  if (options.locales !== undefined && !options.locales.split(',').some((code) => code.trim())) {
-    throw new CliError(
-      2,
-      'No locales specified. Provide --locales en,ja or omit --locales to use your project configuration.',
-    );
-  }
+export function loadConfig(options: Options, pull = true): Config {
   const data = readConfig();
   const text = (field: string, fallback = '') => {
     const value = data[field] ?? fallback;
@@ -114,16 +94,13 @@ export function loadConfig(options: Overrides): Config {
   const project = text('project_slug') || text('project_id');
   const base_language = text('base_language', 'en');
   if (!localeCode(base_language)) throw new Error('Invalid base_language. Expected a locale code.');
-  const { manifest = false, layout = 'flat', stage = defaults.stage } = data;
+  const { manifest = false, layout = 'flat' } = data;
   if (typeof manifest !== 'boolean')
     throw new Error('Invalid manifest. Expected a boolean (true or false).');
   if (layout !== 'flat' && layout !== 'modular')
     throw new Error('Invalid layout. Expected flat or modular.');
-  if (stage !== 'draft' && stage !== 'public')
-    throw new Error('Invalid stage. Expected draft or public.');
-  const configured = [
-    ...new Set(locales(options.locales ?? data.locales, options.locales !== undefined)),
-  ];
+  if (pull && data.stage === 'public' && !options.publish)
+    warn('Saved stage: public is ignored. Plain loc pull downloads drafts. Use loc pull --publish in CI.');
   const output = text('output_dir', defaults.output_dir);
   const api_url = normalizeUrl(text('api_url', defaults.api_url), 'api_url');
   if (!project) throw new Error('project_slug missing from config. Run `loc init` first.');
@@ -135,9 +112,8 @@ export function loadConfig(options: Overrides): Config {
     base_language,
     web_url: text('web_url').trim(),
     output_dir: resolveLinks(options.outputDir ?? output),
-    locales: configured,
-    stage: options.stage ?? stage,
-    layout: options.layout ?? layout,
+    stage: options.publish ? 'public' : 'draft',
+    layout,
     manifest,
   };
 }

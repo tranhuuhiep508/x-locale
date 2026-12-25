@@ -8,6 +8,7 @@ import {
   type Config,
   type Values,
   type Catalog,
+  type Strings,
   type ImportPayload,
 } from './types.js';
 import { readText, atomicWrite } from './workspace.js';
@@ -27,17 +28,20 @@ export function scope(config: Config) {
   };
 }
 
-export function previous(config: Config, report = false): Values | null {
-  if (fs.existsSync(pending)) {
+export function previous(config: Config, report = false, ignorePending = false): Values | null {
+  if (!ignorePending && fs.existsSync(pending)) {
     if (report)
-      warn('push-index.pending is present from an interrupted push or pull. Performing a full push.');
+      warn(
+        'push-index.pending is present from an interrupted push or pull. Performing a full push.',
+      );
     return null;
   }
   if (!fs.existsSync(index)) return null;
   try {
     const doc: unknown = JSON.parse(readText(index));
     if (isObject(doc) && isObject(doc.entries)) {
-      if (typeof doc.api_origin === 'string') doc.api_origin = doc.api_origin.trim().replace(/\/+$/, '');
+      if (typeof doc.api_origin === 'string')
+        doc.api_origin = doc.api_origin.trim().replace(/\/+$/, '');
       if (Object.entries(scope(config)).every(([key, value]) => doc[key] === value)) {
         return new Map(
           Object.entries(doc.entries).filter(
@@ -65,44 +69,36 @@ function hashes(values: Values): Values {
 }
 
 export interface PushPlan {
-  payload: ImportPayload;
   entries: Values;
   partial: boolean;
-  count: number;
   removed: string[];
   changed: Set<string>;
 }
 
-export function preparePush(
-  config: Config,
-  modules: Catalog,
-  local: Values,
-  prior: Values | null,
-): PushPlan {
+export function preparePush(local: Values, prior: Values | null): PushPlan {
   const entries = new Map(prior);
   const changed = new Set<string>();
   for (const [key, digest] of hashes(local)) {
     if (prior?.get(key) !== digest) changed.add(key);
     entries.set(key, digest);
   }
-  const removed = prior ? [...prior.keys()].filter((key) => !local.has(key)).sort(compare) : [];
-  const base = config.base_language;
-  let payload: ImportPayload;
-  if (config.layout === 'flat') {
-    payload = {
-      base_language: base,
-      strings: Object.fromEntries(Array.from(changed, (key) => [key, local.get(key)!])),
-    };
-  } else {
-    payload = { base_language: base, modules: Object.create(null) };
-    for (const [slug, strings] of modules) {
-      const delta = prior
-        ? Object.fromEntries(Object.entries(strings).filter(([key]) => changed.has(slug + '/' + key)))
-        : strings;
-      if (!prior || Object.keys(delta).length) payload.modules[slug] = { [base]: delta };
-    }
+  const removed = prior ? [...prior.keys()].filter((key) => !local.has(key)) : [];
+  return { entries, partial: !!prior, removed, changed };
+}
+
+export function payload(config: Config, modules: Catalog, plan: PushPlan): ImportPayload {
+  const base_language = config.base_language;
+  const delta = (slug: string, strings: Strings) =>
+    Object.fromEntries(
+      Object.entries(strings).filter(([key]) => plan.changed.has(slug ? slug + '/' + key : key)),
+    );
+  if (config.layout === 'flat') return { base_language, strings: delta('', modules.get('')!) };
+  const body: Record<string, Record<string, Strings>> = Object.create(null);
+  for (const [slug, strings] of modules) {
+    const values = delta(slug, strings);
+    if (!plan.partial || Object.keys(values).length) body[slug] = { [base_language]: values };
   }
-  return { payload, entries, partial: !!prior, count: changed.size, removed, changed };
+  return { base_language, modules: body };
 }
 
 // Keep a marker after any ambiguous outcome, including a failed index write.
@@ -140,10 +136,8 @@ export function afterPush(config: Config, entries: Values) {
   persist(config, entries, true);
 }
 
-export function afterPull(config: Config, values: Values, created: boolean) {
-  if (config.stage === 'draft') return persist(config, hashes(values), created);
-  // A production export in a separate directory must not invalidate the working index.
-  if (!created) return;
+export function afterPull(config: Config, values: Values) {
+  if (config.stage === 'draft') return persist(config, hashes(values), true);
   try {
     fs.rmSync(index, { force: true });
     fs.rmSync(pending, { force: true });

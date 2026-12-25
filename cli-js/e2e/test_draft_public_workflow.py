@@ -81,7 +81,7 @@ class TestPushWritesWorkingCopyNotPublish:
         )
         run_locale(workspace, "push")
 
-        pull_public = run_locale(workspace, "pull", "--stage", "public", "--force")
+        pull_public = run_locale(workspace, "pull", "--publish", "--force")
         assert pull_public.returncode == 0, combined_output(pull_public)
         vi_public = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
         assert key not in vi_public
@@ -91,7 +91,7 @@ class TestPushWritesWorkingCopyNotPublish:
             assert row is not None
         publish_strings(admin_client, flat_project.id, [row["id"]])
 
-        pull_after = run_locale(workspace, "pull", "--stage", "public", "--force")
+        pull_after = run_locale(workspace, "pull", "--publish", "--force")
         assert pull_after.returncode == 0, combined_output(pull_after)
         vi_after = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
         assert vi_after[key] == "Trước publish"
@@ -164,9 +164,7 @@ class TestPullPublicOmitsUnpublishedKeepSnapshot:
         )
         unpublish_strings(admin_client, flat_project.id, [created["id"]])
 
-        detail = admin_client.get(
-            f"/api/projects/{flat_project.id}/strings/{created['id']}"
-        ).json()
+        detail = admin_client.get(f"/api/projects/{flat_project.id}/strings/{created['id']}").json()
         assert detail["status"] == "draft"
         assert detail["published_source_text"] == "Đã publish"
         assert detail["published_key"] == key
@@ -181,14 +179,14 @@ class TestPullPublicOmitsUnpublishedKeepSnapshot:
             locales=["vi", "en"],
         )
 
-        pull_public = run_locale(workspace, "pull", "--stage", "public")
+        pull_public = run_locale(workspace, "pull", "--publish")
         assert pull_public.returncode == 0, combined_output(pull_public)
         vi_public = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
         en_public = json.loads((workspace / "locales" / "en.json").read_text(encoding="utf-8"))
         assert key not in vi_public
         assert key not in en_public
 
-        pull_draft = run_locale(workspace, "pull", "--stage", "draft")
+        pull_draft = run_locale(workspace, "pull")
         assert pull_draft.returncode == 0, combined_output(pull_draft)
         vi_draft = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
         en_draft = json.loads((workspace / "locales" / "en.json").read_text(encoding="utf-8"))

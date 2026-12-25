@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { compare } from './catalog.js';
 import { digest, previous, scope } from './push-index.js';
 import { isObject, type Config, type Stage, type SyncState, type Values } from './types.js';
 import { atomicWrite, readText } from './workspace.js';
@@ -37,7 +36,13 @@ function history(config: Config, locale: string): History {
   }
 }
 
-export function remember(config: Config, locale: string, values: Values, partial = false) {
+export function remember(
+  config: Config,
+  locale: string,
+  values: Values,
+  partial = false,
+  removed: string[] = [],
+) {
   try {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (!fs.lstatSync(directory).isDirectory()) throw new Error();
@@ -45,13 +50,15 @@ export function remember(config: Config, locale: string, values: Values, partial
     if (!fs.existsSync(ignore)) atomicWrite(ignore, '*\n', 0o600);
     if (!fs.lstatSync(ignore).isFile() || readText(ignore).trim() !== '*') throw new Error();
     const old = history(config, locale);
+    const saved: Record<string, string> = {
+      ...(partial ? old[config.stage] : {}),
+      ...Object.fromEntries(values),
+    };
+    for (const key of removed) delete saved[key];
     const next = {
       ...old,
       last: config.stage,
-      [config.stage]: {
-        ...(partial ? old[config.stage] : {}),
-        ...Object.fromEntries(values),
-      },
+      [config.stage]: saved,
     };
     atomicWrite(pathFor(config, locale), JSON.stringify(next) + '\n', 0o600);
   } catch {
@@ -63,7 +70,7 @@ function baseline(config: Config, locale: string, index = previous(config), forW
   const saved = history(config, locale);
   const source = locale === config.base_language && config.stage === 'draft';
   // A download protects edits since the last file write, even when switching
-  // stages. Status and diff describe only the stage the user selected.
+  // stages. Push compares only with the draft.
   const stage = forWrite && !source ? (saved.last ?? config.stage) : config.stage;
   const values = new Map(Object.entries(saved[stage] ?? {}));
   return (key: string) => {
@@ -126,22 +133,4 @@ export function comparator(
     else kind = pushable ? 'push' : 'local';
     return { key, locale, kind, local, remote, previous: text };
   };
-}
-
-export function differences(
-  config: Config,
-  state: SyncState,
-  locale: string,
-  local: Values,
-  remote: Values,
-  index?: Values | null,
-) {
-  const check = comparator(config, state, locale, index);
-  const changes: Difference[] = [];
-  const keys = [...new Set([...local.keys(), ...remote.keys()])].sort(compare);
-  for (const key of keys) {
-    const change = check(key, local.get(key), remote.get(key));
-    if (change) changes.push(change);
-  }
-  return { changes, matched: keys.length - changes.length };
 }

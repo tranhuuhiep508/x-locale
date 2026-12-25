@@ -52,7 +52,7 @@ class TestInit:
         assert config["output_dir"] == "./src/locales"
         assert config["layout"] == "flat"
         assert config["base_language"] == "vi"
-        assert "en" in config["locales"]
+        assert "locales" not in config and "stage" not in config
 
 
 class TestPush:
@@ -217,7 +217,7 @@ class TestPull:
             locales=["vi", "en"],
         )
 
-        result = run_locale(workspace, "pull", "--stage", "draft")
+        result = run_locale(workspace, "pull")
         assert result.returncode == 0, combined_output(result)
 
         vi = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
@@ -259,7 +259,7 @@ class TestPull:
             locales=["vi", "en"],
         )
 
-        result = run_locale(workspace, "pull", "--stage", "public")
+        result = run_locale(workspace, "pull", "--publish")
         assert result.returncode == 0, combined_output(result)
 
         vi = json.loads((workspace / "locales" / "vi.json").read_text(encoding="utf-8"))
@@ -268,72 +268,8 @@ class TestPull:
         assert en["greet"] == "Hello"
 
 
-class TestStatus:
-    def test_status_exit_zero_when_in_sync(
-        self,
-        workspace: Path,
-        api_base_url: str,
-        flat_project,
-    ) -> None:
-        write_json(workspace / "locales" / "vi.json", {"synced": "Đồng bộ"})
-        write_config(
-            workspace,
-            api_url=api_base_url,
-            api_key=flat_project.api_key,
-            project_id=flat_project.id,
-            layout="flat",
-            base_language="vi",
-        )
-        run_locale(workspace, "push")
-
-        result = run_locale(workspace, "status")
-        assert result.returncode == 0, combined_output(result)
-        output = combined_output(result)
-        assert "Missing locally" not in output
-        assert "Source text differs" not in output
-
-    def test_status_exit_one_for_missing_extra_and_source_differs(
-        self,
-        workspace: Path,
-        api_base_url: str,
-        admin_client: httpx.Client,
-        flat_project,
-    ) -> None:
-        create_string(
-            admin_client,
-            flat_project.id,
-            key="remote",
-            source_text="Server",
-        )
-        write_json(
-            workspace / "locales" / "vi.json",
-            {"local_only": "Local", "shared": "Khác"},
-        )
-        create_string(
-            admin_client,
-            flat_project.id,
-            key="shared",
-            source_text="Gốc",
-        )
-        write_config(
-            workspace,
-            api_url=api_base_url,
-            api_key=flat_project.api_key,
-            project_id=flat_project.id,
-            layout="flat",
-            base_language="vi",
-        )
-
-        result = run_locale(workspace, "status")
-        assert result.returncode == 1, combined_output(result)
-        output = combined_output(result)
-        assert "Missing locally" in output
-        assert "Local only" in output or "not on x-locale" in output
-        assert "Source text differs" in output
-
-
-class TestSync:
-    def test_sync_push_then_pull(
+class TestPushAndPull:
+    def test_push_then_pull(
         self,
         workspace: Path,
         api_base_url: str,
@@ -350,13 +286,13 @@ class TestSync:
             locales=["vi", "en"],
         )
 
-        result = run_locale(workspace, "sync")
+        assert run_locale(workspace, "push").returncode == 0
+        result = run_locale(workspace, "pull")
         assert result.returncode == 0, combined_output(result)
-        assert "Sync summary" in result.stdout
         assert (workspace / "locales" / "vi.json").exists()
         assert (workspace / "locales" / "en.json").exists()
 
-    def test_sync_replaces_local_only_unassigned(
+    def test_replaces_local_only_unassigned(
         self,
         workspace: Path,
         api_base_url: str,
@@ -375,10 +311,11 @@ class TestSync:
             locales=["vi", "en"],
         )
 
-        blocked = run_locale(workspace, "sync")
+        assert run_locale(workspace, "push").returncode == 0
+        blocked = run_locale(workspace, "pull")
         assert blocked.returncode == 1 and "stray" in blocked.stderr
         assert (locales_dir / "_unassigned" / "vi.json").exists()
-        result = run_locale(workspace, "sync", "--force")
+        result = run_locale(workspace, "pull", "--force", "--verbose")
         output = combined_output(result)
         assert result.returncode == 0, output
         assert "stray" in output
@@ -407,7 +344,7 @@ class TestAuth:
         write_json(workspace / "locales" / "vi.json", {"x": "y"})
 
         started = time.monotonic()
-        result = run_locale(workspace, "status", timeout=15.0)
+        result = run_locale(workspace, "pull", timeout=15.0)
         elapsed = time.monotonic() - started
 
         assert result.returncode == 1
@@ -463,7 +400,7 @@ class TestShouldCoverage:
         assert "sign_in" in keys
         assert "orphan" not in keys
 
-        status = run_locale(workspace, "status")
+        status = run_locale(workspace, "pull")
         assert status.returncode == 1, combined_output(status)
         assert "_unassigned" in combined_output(status)
 
@@ -483,7 +420,8 @@ class TestShouldCoverage:
             base_language="vi",
             locales=["vi", "en"],
         )
-        run_locale(workspace, "sync")
+        assert run_locale(workspace, "push").returncode == 0
+        assert run_locale(workspace, "pull").returncode == 0
 
         target = workspace / "locales" / "en.json"
         content_before = target.read_bytes()
@@ -494,7 +432,7 @@ class TestShouldCoverage:
         assert "match the export" in output.lower() or "rewrote" in output.lower()
         assert target.read_bytes() == content_before
 
-    def test_single_locale_pull_and_status_for_base(
+    def test_published_pull_includes_source_despite_legacy_subset(
         self,
         workspace: Path,
         api_base_url: str,
@@ -510,7 +448,6 @@ class TestShouldCoverage:
         )
         publish_strings(admin_client, flat_project.id, [created["id"]])
 
-        write_json(workspace / "locales" / "vi.json", {"only_en": "Chỉ EN"})
         write_config(
             workspace,
             api_url=api_base_url,
@@ -518,15 +455,14 @@ class TestShouldCoverage:
             project_id=flat_project.id,
             layout="flat",
             base_language="vi",
-            locales=["vi", "en"],
+            locales=["en"],
         )
 
-        pull = run_locale(workspace, "pull", "--locales", "en", "--stage", "public")
+        pull = run_locale(workspace, "pull", "--publish")
         assert pull.returncode == 0, combined_output(pull)
         assert (workspace / "locales" / "en.json").exists()
         en = json.loads((workspace / "locales" / "en.json").read_text(encoding="utf-8"))
         assert en["only_en"] == "Only EN"
         assert (workspace / "locales" / "vi.json").exists()
 
-        status = run_locale(workspace, "status", "--stage", "draft")
-        assert status.returncode == 0, combined_output(status)
+        assert json.loads((workspace / "locales/vi.json").read_text()) == {"only_en": "Chỉ EN"}

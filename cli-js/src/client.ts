@@ -2,11 +2,80 @@ import { isObject, message, type Config, type ImportPayload } from './types.js';
 import { CliError, type progress } from './output.js';
 import http from 'node:http';
 import https from 'node:https';
+import tls from 'node:tls';
 import { isIPv6 } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+
+class TunnelProxyAgent extends HttpsProxyAgent<string> {
+  private readonly abortSignal?: AbortSignal;
+
+  constructor(proxy: URL, opts: { ca?: Buffer; signal?: AbortSignal }) {
+    super(proxy, opts);
+    this.abortSignal = opts.signal;
+  }
+
+  // Work around nodejs/node#68144 (Node 22.24 / 24.24 / 26.15):
+  // http.ClientRequest checks Agent.hasPendingRead(socket) even on fresh
+  // non-pooled TLS sockets over a CONNECT tunnel, mistaking unread ServerHello
+  // or TLS 1.3 NewSessionTicket bytes for stale keep-alive data and failing
+  // with "socket hang up".
+  override async connect(
+    req: http.ClientRequest,
+    opts: Parameters<HttpsProxyAgent<string>['connect']>[1],
+  ) {
+    const socket = await super.connect(req, opts);
+    if (socket instanceof tls.TLSSocket) {
+      await new Promise<void>((resolve, reject) => {
+        const signal = this.abortSignal;
+        const done = (error?: Error) => {
+          socket.off('secureConnect', onConnect);
+          socket.off('error', onError);
+          socket.off('close', onClose);
+          signal?.removeEventListener('abort', onAbort);
+          if (error) {
+            socket.destroy();
+            reject(error);
+          } else {
+            resolve();
+          }
+        };
+        const onConnect = () => done();
+        const onError = (error: Error) => done(error);
+        const onClose = () => done(new Error('TLS connection closed before handshake completed'));
+        const onAbort = () =>
+          done(
+            signal?.reason instanceof Error
+              ? signal.reason
+              : new Error('Request aborted during TLS handshake'),
+          );
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        socket.once('secureConnect', onConnect);
+        socket.once('error', onError);
+        socket.once('close', onClose);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      // Safe because agentFor creates a single-use, non-pooled agent per request.
+      const handle = (socket as unknown as { _handle?: { hasPendingRead?: unknown } })._handle;
+      if (handle && typeof handle.hasPendingRead === 'function') {
+        Object.defineProperty(handle, 'hasPendingRead', {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+        req.once('socket', () => {
+          delete handle.hasPendingRead;
+        });
+      }
+    }
+    return socket;
+  }
+}
 
 function proxyUrl(input: string) {
   const value = input.trim();
@@ -41,7 +110,7 @@ function agentFor(url: URL, signal: AbortSignal, ca?: Buffer) {
     }
     if (host && (url.hostname === host || url.hostname.endsWith('.' + host))) return;
   }
-  const Agent = secure ? HttpsProxyAgent : HttpProxyAgent;
+  const Agent = secure ? TunnelProxyAgent : HttpProxyAgent;
   // CONNECT happens on the agent's own socket before ClientRequest owns it.
   return new Agent(proxyUrl(proxy), { ca, signal });
 }

@@ -308,13 +308,13 @@ export function LoginPage() {
                     </div>
                     <div className="space-y-1 p-3 text-2xs text-haze-200">
                       <p className="text-haze-400">
-                        <span className="text-azure-400">$</span> loc push --stage draft
+                        <span className="text-azure-400">$</span> loc push
                       </p>
                       <p className="pl-3 text-haze-300">
                         ✓ 3 modules verified · 48 working strings synced
                       </p>
                       <p className="text-haze-400">
-                        <span className="text-azure-400">$</span> loc pull --stage public
+                        <span className="text-azure-400">$</span> loc pull --publish
                       </p>
                       <p className="flex items-center gap-1 pl-3 text-azure-300">
                         <span>✓ Frozen public snapshot written to ./locales</span>
