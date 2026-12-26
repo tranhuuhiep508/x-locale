@@ -37,6 +37,17 @@ export function context(config: Config) {
 export function redact(value: string) {
   return secret ? value.replaceAll(secret, '[redacted]') : value;
 }
+// Escape control and bidi sequences in server-provided text before terminal output.
+export function sanitize(text: string) {
+  return text.replace(
+    /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+    (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+  );
+}
+export function display(text?: string) {
+  if (text === undefined) return '(missing)';
+  return sanitize(JSON.stringify(text));
+}
 function paint(text: string, code: number) {
   return color ? '\x1b[' + code + 'm' + text + '\x1b[0m' : text;
 }

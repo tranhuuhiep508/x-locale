@@ -103,11 +103,20 @@ Project setting chooses the default; export query param overrides.
 CLI `POST /strings/import` rejects an entire request containing a pending-delete
 key or a tombstoned key without a live replacement (HTTP 409,
 `push_deleted_keys`). It never implicitly restores strings; general JSON upload
-imports retain restoration behavior. CLI payloads may provide `base_language`;
+imports retain restoration behavior. Passing `create_only=true` atomically skips
+existing live strings under the import lock so additive `loc push` runs never
+overwrite remote drafts. CLI payloads may provide `base_language`;
 a mismatch returns HTTP 409, `base_language_mismatch`, before content writes.
-`GET /sync-state` includes all project `locales` and omits tombstones shadowed by
-live replacement keys. Explicitly empty source values in JSON imports remain
-empty; a newly imported target-only key still uses the key as its initial source.
+`GET /sync-state` includes all project `locales`, omits tombstones shadowed by
+live replacement keys, and accepts `include_keys=true` to include sorted active
+key identities (`keys`) and draft-missing published identities (`published_only`)
+for the requested `stage`. Both `GET /sync-state` and `POST /strings/import`
+enforce a minimum CLI version (`0.3.0`) via the `X-CLI-Version` header on API-key
+requests (and whenever the header is provided), returning HTTP 426
+(`cli_upgrade_required`) before locking or writing so outdated CLIs cannot
+overwrite remote drafts. Explicitly empty source values
+in JSON imports remain empty; a newly imported target-only key still uses the
+key as its initial source.
 
 ### Strings lifecycle filter
 

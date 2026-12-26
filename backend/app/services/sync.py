@@ -327,6 +327,8 @@ def build_sync_state(
     entries: list[StringEntry],
     layout: str,
     stage: str,
+    *,
+    include_keys: bool = False,
 ) -> SyncStateOut:
     if layout == "flat":
         # Working identities are also needed for pending deletes and tombstones.
@@ -341,10 +343,14 @@ def build_sync_state(
     tombstones: list[str] = []
     seen_pending: set[str] = set()
     seen_tombstones: set[str] = set()
+    keys: list[str] | None = [] if include_keys else None
+    published_only: list[str] | None = [] if include_keys else None
+    seen_keys: set[str] = set()
     scoped_keys = project.allow_duplicate_keys and layout == "modular"
     live_keys = {
         _cli_identity(entry, layout) if scoped_keys else entry.key
-        for entry in entries if entry.deleted_at is None
+        for entry in entries
+        if entry.deleted_at is None
     }
     for entry in entries:
         label = _cli_identity(entry, layout, published=False)
@@ -357,6 +363,26 @@ def build_sync_state(
             if label not in seen_pending:
                 pending_remove.append(label)
                 seen_pending.add(label)
+        if keys is not None and entry.deleted_at is None:
+            if stage == "public":
+                if entry.status == TranslationStatus.public:
+                    pub_label = _cli_identity(entry, layout, published=True)
+                    if pub_label not in seen_keys:
+                        keys.append(pub_label)
+                        seen_keys.add(pub_label)
+            elif not entry.pending_delete and label not in seen_keys:
+                keys.append(label)
+                seen_keys.add(label)
+    if published_only is not None and stage == "draft":
+        blocked = seen_keys | seen_pending | seen_tombstones
+        seen_published_only: set[str] = set()
+        for entry in entries:
+            if entry.deleted_at is not None or entry.status != TranslationStatus.public:
+                continue
+            pub_label = _cli_identity(entry, layout, published=True)
+            if pub_label not in blocked and pub_label not in seen_published_only:
+                published_only.append(pub_label)
+                seen_published_only.add(pub_label)
     return SyncStateOut(
         allow_duplicate_keys=project.allow_duplicate_keys,
         stage=stage,
@@ -364,6 +390,8 @@ def build_sync_state(
         base_language=project.base_language,
         locales=project_locales(project),
         exported=[],
+        keys=sorted(keys) if keys is not None else None,
+        published_only=sorted(published_only) if published_only is not None else None,
         pending_remove=sorted(pending_remove),
         tombstones=sorted(tombstones),
     )
@@ -442,6 +470,7 @@ def import_flat_strings(
     report_orphans: bool = True,
     partial: bool = False,
     reject_deleted: bool = False,
+    create_only: bool = False,
 ) -> ImportResult:
     """CLI / source-locale import: `{ key: source_text }` stored as-is."""
     return import_locale_payload(
@@ -455,6 +484,7 @@ def import_flat_strings(
         report_orphans=report_orphans,
         partial=partial,
         reject_deleted=reject_deleted,
+        create_only=create_only,
     )
 
 
@@ -503,6 +533,7 @@ def import_locale_payload(
     report_orphans: bool = True,
     partial: bool = False,
     reject_deleted: bool = False,
+    create_only: bool = False,
 ) -> ImportResult:
     return import_rows(
         db,
@@ -516,6 +547,7 @@ def import_locale_payload(
         report_orphans=report_orphans,
         partial=partial,
         reject_deleted=reject_deleted,
+        create_only=create_only,
     )
 
 
@@ -531,6 +563,7 @@ def import_modular_payload(
     report_orphans: bool = True,
     partial: bool = False,
     reject_deleted: bool = False,
+    create_only: bool = False,
 ) -> ImportResult:
     rows, groups = [], []
     for slug, maps in modules.items():
@@ -556,6 +589,7 @@ def import_modular_payload(
         report_orphans=report_orphans,
         partial=partial,
         reject_deleted=reject_deleted,
+        create_only=create_only,
     )
 
 
@@ -572,6 +606,7 @@ def import_json_data(
     report_orphans: bool | None = None,
     partial: bool = False,
     reject_deleted: bool = False,
+    create_only: bool = False,
 ) -> ImportResult:
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="JSON import must be an object")
@@ -594,6 +629,7 @@ def import_json_data(
             report_orphans=orphans,
             partial=partial,
             reject_deleted=reject_deleted,
+            create_only=create_only,
         )
 
     strings = data.get("strings")
@@ -610,6 +646,7 @@ def import_json_data(
             report_orphans=orphans,
             partial=partial,
             reject_deleted=reject_deleted,
+            create_only=create_only,
         )
 
     if _is_locale_maps(data) and set(data).issubset(project_locales(project)):
@@ -626,6 +663,7 @@ def import_json_data(
             report_orphans=orphans,
             partial=partial,
             reject_deleted=reject_deleted,
+            create_only=create_only,
         )
 
     if _is_str_map(data):
@@ -650,6 +688,7 @@ def import_json_data(
             report_orphans=orphans,
             partial=partial,
             reject_deleted=reject_deleted,
+            create_only=create_only,
         )
 
     if any(not isinstance(value, str) for value in data.values()):

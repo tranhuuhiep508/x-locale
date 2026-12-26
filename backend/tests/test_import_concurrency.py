@@ -78,7 +78,7 @@ def import_request(project, kind, *, ref=None, module="incoming", dry_run=False)
     if kind == "cli":
         return f"{root}/strings/import", {
             "json": {"modules": {module: {"vi": values}}},
-            "headers": {"X-API-Key": project["api_key"]},
+            "headers": {"X-API-Key": project["api_key"], "X-CLI-Version": "0.3.0"},
             "params": params,
         }
     if kind == "json":
@@ -239,9 +239,16 @@ def test_auth_and_base_language_checks_precede_import_lock(client, project, sess
             path, headers={"X-API-Key": "invalid"}, json={"strings": {"k": "Value"}}
         )
         assert unauthorized.status_code == 401
-        mismatch = client.post(
+        outdated = client.post(
             path,
             headers={"X-API-Key": project["api_key"]},
+            json={"strings": {"k": "Value"}},
+        )
+        assert outdated.status_code == 426
+        assert outdated.json()["detail"]["code"] == "cli_upgrade_required"
+        mismatch = client.post(
+            path,
+            headers={"X-API-Key": project["api_key"], "X-CLI-Version": "0.3.0"},
             json={"strings": {"k": "Value"}, "base_language": "de"},
         )
         assert mismatch.status_code == 409

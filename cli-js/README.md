@@ -14,8 +14,8 @@ commands.
 
 ```sh
 cd ~/Downloads
-shasum -a 256 -c x-locale-cli-0.2.0.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.2.0.tgz
+shasum -a 256 -c x-locale-cli-0.3.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.3.0.tgz
 loc --version
 loc --help
 ```
@@ -26,7 +26,7 @@ If your proxy blocks npm or you have no internet access, use the same archive
 with `--offline`. It includes all runtime dependencies.
 
 ```sh
-npm install -g --offline ~/Downloads/x-locale-cli-0.2.0.tgz
+npm install -g --offline ~/Downloads/x-locale-cli-0.3.0.tgz
 loc --help
 ```
 
@@ -36,7 +36,7 @@ Install in your home directory. The PATH change applies
 to the current terminal. Run `command -v loc` to check which version is active.
 
 ```sh
-npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.2.0.tgz
+npm install -g --offline --prefix "$HOME/.local/loc-node" ~/Downloads/x-locale-cli-0.3.0.tgz
 export PATH="$HOME/.local/loc-node/bin:$PATH"
 command -v loc
 ```
@@ -51,92 +51,79 @@ Get a project API key from **Project Settings → API keys & CLI**. Run these
 commands from your project root. Skip initialization if already connected.
 
 ```sh
-loc init    # Enter the server URL, key and output directory
-loc push    # Send changed source strings to the dashboard as drafts
-loc pull    # Download the working copy in all languages, including source
+loc init              # Enter the server URL, key and output directory
+loc push              # Upload new source keys to the dashboard as drafts
+loc push --overwrite  # Also update differing existing draft strings (confirms first)
+loc pull              # Download the working copy in all languages, including source
 ```
 
 If your repository has no locale files yet, start with `loc pull`. If you
 already have files, preview uploads with `loc push --dry-run`. Follow the
 review link in the push output to translate, review and publish in the dashboard.
 
-### Resolve conflicts during push
+### Push new keys safely
 
-The CLI compares your source with the last successful upload or draft download
-and the current dashboard draft. It skips unchanged local text and values that
-already match. It preserves dashboard-only edits. If both sides changed the
-same key differently, or there is no reliable baseline, choose which text to
-keep. You can resolve several strings at once, including across modules.
+Plain `loc push` is stateless and **additive-only**: it asks the server which
+keys already exist, uploads only brand-new source keys as drafts, and skips
+existing keys without overwriting remote edits. Switching to an older Git
+branch or restoring older locale files will never overwrite remote drafts.
 
-| Key | Action |
-|---|---|
-| ↑ / ↓ | Focus a string to compare previous, local and remote values |
-| Page Up / Page Down | Scroll long values |
-| Space | Select or deselect the focused string |
-| A | Select all or clear the selection |
-| L | Keep local text for the selection, or the focused string if none are selected |
-| R | Take the dashboard draft for the selection or focused string |
-| Enter | Review completed choices, then confirm, go back or cancel |
-| Esc / Ctrl+C | Cancel review without applying changes |
-
-For example, select two conflicts with Space, press L, then press R on the
-remaining conflict. The CLI clears the selection after each decision. You can
-revise any choice before confirming. Every conflict needs a decision.
-
-After confirmation, the CLI checks the source files and remote drafts again.
-It uploads safe changes and local choices in one batch. Remote choices update
-only the chosen keys in your source files after a successful upload. A missing
-remote value removes that key locally. If every change takes the remote value,
-no upload is necessary. No full pull runs. Each module needs a distinct source
-file, even with `--force`. Use regular files for remote choices, since the CLI
-refuses to patch through linked source paths. A target language linked to
-the source file also blocks a remote choice, even across modules.
-
-If the upload fails, local files are left alone. If the server accepted a batch
-but the local files changed during upload, inspect your edits and run
-`loc push --dry-run` before retrying. Another writer can still edit a draft
-between the final check and the import.
-
-Push never publishes, deletes remote strings, uploads target languages or sends
-`_unassigned`. A deleted or pending-delete key blocks upload even with
-`--force`. Restore it on the dashboard or remove it from local source.
+- **Edit existing copy in the dashboard**, then run `loc pull` to bring changes
+  back to your workspace.
+- **Need to push edits to existing keys from local files?** Run
+  `loc push --overwrite`. The CLI downloads the current base-language draft,
+  shows a `Remote` vs `Local` preview of differing keys, and asks for
+  confirmation (`Continue? [y/N]`) before uploading only new and changed keys.
+  Pass `loc push --overwrite --force` in non-interactive scripts or CI.
+  (`--force` on push requires `--overwrite`.)
+- **Deleted or pending-delete keys** on x-locale are skipped with a warning and
+  never restored, even with `--overwrite --force`. Restore them in the
+  dashboard if needed, or remove them from local files.
+- **Published-only keys** whose draft key was renamed or moved on x-locale
+  (while the old key is still live in the published snapshot) are reported by
+  the server and skipped with a warning so they are not recreated in the draft.
+- Push never publishes, deletes remote strings, modifies local JSON files,
+  uploads target languages, or sends `_unassigned`. Each module must use a
+  distinct source file.
 
 ### Download safely
 
 ```sh
-loc pull --dry-run     # Preview file changes and local edits at risk
-loc pull               # Draft source and translations
-loc pull --publish     # Last published source and translations
+loc pull --dry-run     # Preview file changes and Local vs Remote diffs
+loc pull               # Download draft source and translations (overwrites local files)
+loc pull --publish     # Download last published source and translations
 ```
 
-Both downloads use all current project languages, including newly added targets.
-`--publish` only reads a snapshot. It never publishes content. Missing published
-translations export as empty strings.
+Both downloads are **stateless** and include all current project languages,
+including newly added targets. `--publish` only reads a snapshot; it never
+publishes content. Missing published translations export as empty strings.
 
-Pull rewrites whole JSON files in canonical key order and prunes stale files
-for current languages. When a language leaves the project, pull also removes
-its files recorded by a previous pull for this project and output directory.
-Draft and published pulls share this record in `.x-locale/`. Files for removed
-languages without a record, including those from older CLI versions, stay in
-place. Start with a clean build directory when upgrading.
+Pull rewrites whole JSON files atomically in canonical key order, overwriting
+matching valid local locale files directly (use `loc pull --dry-run` to preview
+`Local` vs `Remote` diffs and Git to inspect or revert local edits). Stale files
+for current project languages in removed or unpublished modules (and disabled
+`manifest.json`) are pruned automatically; files for languages removed from
+project settings stay in place for manual or Git cleanup.
 
-If a pull stops midway, rerun `loc pull --dry-run` to preview recovery.
-The CLI checks which files were actually replaced before pruning removed
-languages. Keep `.x-locale/` with the workspace. It also stores hashes of
-published source keys so a later push can ask before recreating a key missing
-from the draft, even when the private text history is unavailable.
-
-Use `loc pull --dry-run` to preview deletions. Pull asks before discarding
-local edits or replacing existing source with published content. Confirming
-can discard unrelated unsynced edits. Resolve source conflicts during push
-before pulling. Use a separate build directory to keep draft files and their
-push history intact.
+Pull still guards structural hazards: malformed or unreadable JSON files,
+unrecognized `manifest.json` files, and stale symlinks prompt for confirmation
+(or require `--force` in non-interactive runs). Use a separate build directory
+(`--output-dir ./build/locales`) for CI `--publish` outputs to keep working
+files untouched.
 
 Use unique JSON keys and valid module folders. Module names start with a
 lowercase letter and contain lowercase letters, digits, underscores and hyphens.
 Linked module directories must resolve inside the output directory. Path,
-alias, duplicate source key, base-language and deletion checks still apply with
-`--force`.
+alias, duplicate source key and base-language checks still apply with `--force`.
+
+### Minimum CLI version (`0.3.0`)
+
+Every request sends `X-CLI-Version: <version>`. The backend rejects API-key
+calls to `GET /sync-state` and `POST /strings/import` from CLI versions older
+than `0.3.0` (or missing `X-CLI-Version`) with HTTP `426 Upgrade Required` so
+outdated CLIs cannot accidentally overwrite remote drafts. Read-only
+`GET /api/bootstrap`, `GET /export`, and `GET /translations.json` endpoints
+remain accessible with `X-API-Key` alone.
 
 ### CI and automation
 
@@ -147,17 +134,18 @@ loc init -y -u https://your-server
 loc pull --publish --output-dir ./build/locales
 ```
 
-- `--dry-run` previews changes without updating files, sync history or translations.
-- `--force` on push keeps local text for every conflict. On pull it accepts file overwrites.
-- `--json` emits one document on stdout. Push lists differences needing a decision in
-  `conflicts`, including available previous, local and remote values. Treat logs as sensitive.
+- `--dry-run` previews changes without updating local files or remote translations.
+- `--overwrite` on push also updates existing remote draft strings whose local text differs.
+- `--force` skips the confirmation prompt on `loc push --overwrite` or overrides malformed files, unrecognized manifests, and stale symlinks on `loc pull`.
+- `--json` emits one document on stdout. On `loc push --overwrite`, differing existing keys are
+  listed in `overwrites` with `local` and `remote` values. Treat logs as sensitive.
 - `--quiet` suppresses routine output. `--verbose` lists keys. Use `NO_COLOR` or `--no-color` to disable color.
-- Piped commands, `--json` and `--quiet` disable prompts. Unresolved conflicts stop the upload.
+- Piped commands, `--json` and `--quiet` disable prompts. Unconfirmed overwrites stop the command.
 
 Default exit codes are 0 for success, 1 for operational failure and 2 for usage
 errors. With `--json` or `--detailed-exit-codes`, configuration or authentication
-errors return 3, network or server failures return 4, and conflicts or unsafe
-operations return 5.
+errors return 3, network or server failures return 4, and unconfirmed overwrites
+or unsafe operations return 5.
 
 The client supports `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`.
 Proxy addresses can include a scheme or use `host:port` (HTTP by default).
@@ -183,7 +171,8 @@ manifest: true
 
 A key entered in the wizard is saved locally and takes precedence over the
 environment. Environment keys stay out of the config. Keep `.x-locale/` out of
-Git. It contains private comparison history and the push index. Use
+Git if it contains a saved API key (it stores only `config.yaml` and an
+ephemeral `workspace.lock`; legacy state files from older CLIs are ignored). Use
 `loc init --web-url <url>` when the dashboard and API have different origins.
 Reinitialize to refresh project layout and base language. Changing servers
 requires a fresh credential.
@@ -198,7 +187,7 @@ Pull places strings without a module under `_unassigned/`.
 `locales` settings are ignored immediately. A saved public stage produces a
 warning on plain pull. Reinitializing removes both settings.
 
-| Previous usage | Use in 0.2.0 |
+| Previous usage | Use in 0.3.0 |
 |---|---|
 | `loc sync` | Run `loc push` and `loc pull` separately |
 | `loc status`, `loc diff` | Preview each direction with `--dry-run` |
@@ -206,7 +195,7 @@ warning on plain pull. Reinitializing removes both settings.
 | `loc version` | `loc --version` |
 | `loc pull --stage public` | `loc pull --publish` |
 | `--stage draft`, `--locales`, `--targets-only`, `--all` | Plain pull downloads all draft languages |
-| `--base-language`, `--layout`, `--full` | Setup discovers settings and push detects changes automatically |
+| `--base-language`, `--layout`, `--full` | Setup discovers settings; plain push adds new keys and `--overwrite` updates existing |
 
 ### Using an existing config
 
@@ -242,7 +231,7 @@ npm ci
 npm pack
 ```
 
-`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.2.0.tgz`
+`npm pack` compiles the TypeScript modules and creates `x-locale-cli-0.3.0.tgz`
 in `cli-js/`. To bump the package version before building a new archive, run
 `npm version patch --no-git-tag-version` in `cli-js/` and commit both package
 files.

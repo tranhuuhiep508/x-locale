@@ -461,11 +461,12 @@ export function SettingsPage() {
                   , then <code>loc pull</code> to download translations.
                 </span>
                 <span data-tour="loc-push">
-                  <code>loc push</code> sends base-language strings that changed since the last push.
+                  <code>loc push</code> uploads new base-language keys as drafts without overwriting
+                  existing strings. Pass <code>--overwrite</code> to also update existing drafts.
                 </span>
                 <span data-tour="push-limits">
-                  A deleted key or a different base language rejects the push. Large pushes run in
-                  the background.
+                  Removed keys are skipped with a warning and never restored; a mismatched base
+                  language rejects the push. Large pushes run in the background.
                 </span>
               </div>
             </div>

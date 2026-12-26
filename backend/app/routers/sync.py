@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from typing import Annotated
@@ -45,6 +46,44 @@ from app.services.sync import (
 from app.upload_limits import LimitedImportRoute
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["sync"])
+
+MIN_CLI_VERSION = (0, 3, 0)
+MIN_CLI_VERSION_STR = "0.3.0"
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+UPGRADE_RESPONSE = {426: {"description": "CLI version is outdated; upgrade x-locale-cli"}}
+
+
+def _cli_version_supported(raw: str | None) -> bool:
+    if not raw:
+        return False
+    match = _SEMVER_RE.match(raw.strip())
+    if not match:
+        return False
+    core = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    prerelease = match.group(4)
+    if core != MIN_CLI_VERSION:
+        return core > MIN_CLI_VERSION
+    return prerelease is None
+
+
+def require_min_cli_version(db: Session, cli_version: str | None) -> None:
+    """Reject outdated CLIs that can silently overwrite remote strings."""
+    is_api_key = db.info.get("activity", {}).get("actor_type") == "api_key"
+    if not is_api_key and cli_version is None:
+        return
+    if not _cli_version_supported(cli_version):
+        raise HTTPException(
+            status_code=426,
+            detail={
+                "code": "cli_upgrade_required",
+                "message": (
+                    f"Your loc CLI is outdated (minimum required: {MIN_CLI_VERSION_STR}) "
+                    "and is blocked to prevent overwriting remote strings. "
+                    f"Upgrade x-locale-cli to {MIN_CLI_VERSION_STR} or newer."
+                ),
+                "min_version": MIN_CLI_VERSION_STR,
+            },
+        )
 
 
 def _export_filename(project, stage: str, locale: str | None, ext: str) -> str:
@@ -100,20 +139,30 @@ def export_project(
     )
 
 
-@router.get("/sync-state", response_model=SyncStateOut)
+@router.get(
+    "/sync-state",
+    response_model=SyncStateOut,
+    response_model_exclude_none=True,
+    responses=UPGRADE_RESPONSE,
+)
 def project_sync_state(
     project: ProjectAccess,
     db: DbSession,
     layout: Annotated[str | None, Query(pattern="^(flat|modular)$")] = None,
     stage: Annotated[str, Query(pattern="^(draft|public|all)$")] = "draft",
+    include_keys: Annotated[bool, Query()] = False,
+    x_cli_version: Annotated[str | None, Header(alias="X-CLI-Version")] = None,
 ) -> SyncStateOut:
-    """Pending-remove and tombstone identities for CLI status."""
+    """Pending-remove, tombstone, and optional live/published-only key identities for CLI sync."""
+    require_min_cli_version(db, x_cli_version)
     effective_layout = layout or (
         project.layout.value if hasattr(project.layout, "value") else project.layout
     )
     effective_stage = normalize_export_stage(stage)
     rows = load_export_rows(db, project.id, [])
-    return build_sync_state(project, rows, effective_layout, effective_stage)
+    return build_sync_state(
+        project, rows, effective_layout, effective_stage, include_keys=include_keys
+    )
 
 
 @router.get("/translations.json")
@@ -179,6 +228,7 @@ def _import_job_work(
 
 ASYNC_RESPONSES = {202: {"model": JobAcceptedOut, "description": "Import runs as a background job"}}
 IMPORT_RESPONSES = {**ASYNC_RESPONSES, 413: {"description": "Import request exceeds 21 MiB"}}
+CLI_IMPORT_RESPONSES = {**IMPORT_RESPONSES, **UPGRADE_RESPONSE}
 
 
 def import_project(
@@ -253,9 +303,12 @@ def import_strings_compat(
     background_tasks: BackgroundTasks,
     dry_run: Annotated[bool, Query()] = False,
     partial: Annotated[bool, Query()] = False,
+    create_only: Annotated[bool, Query()] = False,
     prefer: Annotated[str | None, Header()] = None,
+    x_cli_version: Annotated[str | None, Header(alias="X-CLI-Version")] = None,
 ):
     """JSON-body import used by the CLI push command."""
+    require_min_cli_version(db, x_cli_version)
     validate_import_base_language(project, payload)
     acquire_import_lock(db, project.id)
     db.refresh(project)
@@ -273,7 +326,12 @@ def import_strings_compat(
                 batch_id,
                 dry_run,
                 lambda job_db, job_project: import_payload(
-                    job_db, job_project, payload, dry_run=dry_run, partial=partial
+                    job_db,
+                    job_project,
+                    payload,
+                    dry_run=dry_run,
+                    partial=partial,
+                    create_only=create_only,
                 ),
                 batch_kind="cli_push",
             ),
@@ -281,7 +339,14 @@ def import_strings_compat(
         return accepted_response(job)
 
     attach_batch(db, batch_id, "cli_push")
-    result = import_payload(db, project, payload, dry_run=dry_run, partial=partial)
+    result = import_payload(
+        db,
+        project,
+        payload,
+        dry_run=dry_run,
+        partial=partial,
+        create_only=create_only,
+    )
     if not dry_run:
         db.commit()
     result.batch_id = batch_id
@@ -293,6 +358,6 @@ router.add_api_route(
     import_strings_compat,
     methods=["POST"],
     response_model=ImportResult,
-    responses=IMPORT_RESPONSES,
+    responses=CLI_IMPORT_RESPONSES,
     route_class_override=LimitedImportRoute,
 )

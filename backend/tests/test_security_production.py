@@ -587,7 +587,7 @@ def test_csrf_allows_api_key_writes_without_session_cookie(client, monkeypatch):
     r2 = client.post(
         f"/api/projects/{pid}/strings/import",
         json={"strings": {"cli_json": "ok"}},
-        headers=cross_headers,
+        headers={**cross_headers, "X-CLI-Version": "0.3.0"},
     )
     assert r2.status_code == 200, r2.text
 
