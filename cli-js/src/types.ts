@@ -33,6 +33,7 @@ export interface SyncState {
   base_language: string;
   locales: string[];
   keys?: string[];
+  published_only?: string[];
   pending_remove: string[];
   tombstones: string[];
 }

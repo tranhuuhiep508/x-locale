@@ -1,16 +1,12 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
 import { Command, CommanderError } from 'commander';
 import { loadConfig } from './config.js';
 import { init } from './init.js';
 import { push, pull } from './operations.js';
-import { withLock } from './workspace.js';
+import { cliVersion as version, withLock } from './workspace.js';
 import { CliError, context, fail, json, line, result } from './output.js';
 import type { Options } from './types.js';
 
-const version = JSON.parse(
-  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
-).version;
 const versionText = 'x-locale-cli ' + version + ' (Node.js ' + process.version + ')';
 const program = new Command()
   .name('loc')
@@ -68,7 +64,9 @@ for (const [name, description] of [
     .option('--dry-run', 'Preview without changing translations or local state')
     .option(
       '--force',
-      name === 'push' ? 'Skip confirmation when used with --overwrite' : 'Replace local edits',
+      name === 'push'
+        ? 'Skip confirmation when used with --overwrite'
+        : 'Overwrite malformed files, unrecognized manifests, or stale symlinks',
     );
   if (name === 'push')
     cmd.option(

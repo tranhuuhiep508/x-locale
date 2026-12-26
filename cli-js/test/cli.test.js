@@ -55,22 +55,36 @@ async function workspace(t, layout = 'flat') {
     if (url.pathname === '/api/bootstrap')
       body = { slug: 'demo', layout, base_language: 'en', target_languages: ['ja'] };
     else if (url.pathname === project + 'sync-state') {
-      body = { stage: query.stage, ...state };
-      if (query.include_keys === 'true' && !api.omitSyncKeys) {
-        const src = query.stage === 'public' && api.published ? api.published : api.data;
-        const deleted = new Set([...state.pending_remove, ...state.tombstones]);
-        const keys =
-          layout === 'flat'
-            ? Object.keys(src[state.base_language] ?? {})
-            : [
-                ...Object.entries(src.modules ?? {}).flatMap(([slug, maps]) =>
-                  Object.keys(maps[state.base_language] ?? {}).map((k) => slug + '/' + k),
-                ),
-                ...Object.keys(src.unassigned?.[state.base_language] ?? {}).map(
-                  (k) => '_unassigned/' + k,
-                ),
-              ];
-        body.keys = keys.filter((k) => !deleted.has(k)).sort();
+      if (api.syncCode) {
+        res.statusCode = api.syncCode;
+        body = api.syncResult ?? {};
+      } else {
+        body = { stage: query.stage, ...state };
+        if (query.include_keys === 'true' && !api.omitSyncKeys) {
+          const extractKeys = (src) =>
+            layout === 'flat'
+              ? Object.keys(src?.[state.base_language] ?? {})
+              : [
+                  ...Object.entries(src?.modules ?? {}).flatMap(([slug, maps]) =>
+                    Object.keys(maps?.[state.base_language] ?? {}).map((k) => slug + '/' + k),
+                  ),
+                  ...Object.keys(src?.unassigned?.[state.base_language] ?? {}).map(
+                    (k) => '_unassigned/' + k,
+                  ),
+                ];
+          const src = query.stage === 'public' && api.published ? api.published : api.data;
+          const deleted = new Set([...state.pending_remove, ...state.tombstones]);
+          body.keys = extractKeys(src)
+            .filter((k) => !deleted.has(k))
+            .sort();
+          const blocked = new Set([...body.keys, ...deleted]);
+          body.published_only =
+            query.stage === 'draft' && api.published
+              ? extractKeys(api.published)
+                  .filter((k) => !blocked.has(k))
+                  .sort()
+              : [];
+        }
       }
     } else if (url.pathname === project + 'export') {
       const data = query.stage === 'public' && api.published ? api.published : api.data;
@@ -265,6 +279,8 @@ test('NO_PROXY honors IPv6 addresses and bracketed ports', async (t) => {
 test('bootstrap, protected config, environment key and overwrite rules', async (t) => {
   const { api, file, read, run, url, write } = await workspace(t);
   assert.equal(api.calls[0].headers['x-api-key'], 'test-key');
+  assert.equal(api.calls[0].headers['x-cli-version'], '0.3.0');
+  assert.equal(api.calls[0].headers['user-agent'], 'x-locale-cli/0.3.0');
   assert.match(read(config), /project_slug: demo/);
   assert.doesNotMatch(read(config), /test-key|api_key/);
   assert.equal(statSync(file(config)).mode & 0o777, 0o600);
@@ -346,13 +362,12 @@ test('async failure, timeout, and successful polling', async (t) => {
   assert.ok(!existsSync(file(index)));
 });
 
-test('pull scope, local edit protection and incomplete exports', async (t) => {
+test('stateless pull overwrites local files directly and rejects incomplete exports', async (t) => {
   const { api, run, file, read, write } = await workspace(t);
+  const { readdirSync } = await import('node:fs');
   await run(0, 'pull');
   assert.equal(read('locales/en.json'), '{\n  "title": "Hello"\n}\n');
   write('locales/en.json', '{"title":"Edited","new":"X"}');
-  await run(1, 'pull', '--publish');
-  assert.match(read('locales/en.json'), /Edited/);
   delete api.data.ja;
   assert.match(await run(1, 'pull'), /Invalid server response/);
   assert.match(read('locales/en.json'), /Edited/);
@@ -360,8 +375,9 @@ test('pull scope, local edit protection and incomplete exports', async (t) => {
   await run(0, 'push');
   assert.equal(api.data.en.title, 'Hello');
   assert.equal(api.data.en.new, 'X');
-  await run(0, 'pull', '--publish', '--force');
-  assert.ok(!existsSync(file(index)));
+  await run(0, 'pull', '--publish');
+  assert.deepEqual(JSON.parse(read('locales/en.json')), { title: 'Hello', new: 'X' });
+  assert.deepEqual(readdirSync(file('.x-locale')).sort(), ['config.yaml', 'workspace.lock']);
 });
 
 test('modular pull prunes only selected files and rejects aliases before writing', async (t) => {
@@ -530,113 +546,40 @@ function interruptBeforeRename(ws, name) {
   ws.env.NODE_OPTIONS = '--require ./interrupt.cjs';
 }
 
-test('after interruption only committed files join the previous pull inventory', async (t) => {
+test('interrupted pull keeps atomic target files and reruns cleanly without hidden inventory', async (t) => {
   const ws = await workspace(t);
   const { api, run, file, read, write, env } = ws;
   const { readdirSync } = await import('node:fs');
-  api.state.locales = ['en', 'ko'];
-  api.data = { en: { title: 'Draft' }, ko: { title: 'Old' } };
-  await run(0, 'pull');
-  const manual = '{\n  "title": "Manual"\n}\n';
-  write('locales/vi.json', manual);
-  api.state.locales = ['en', 'ja', 'vi'];
-  api.data = { en: api.data.en, ja: { title: 'Draft only' }, vi: { title: 'Manual' } };
-  interruptBeforeRename(ws, 'vi.json');
-  await run(86, 'pull', '--force');
+  api.state.locales = ['en', 'ja'];
+  api.data = { en: { title: 'Draft' }, ja: { title: '下書き' } };
+  write('locales/ja.json', '{"title":"Before"}');
+  interruptBeforeRename(ws, 'ja.json');
+  await run(86, 'pull');
   delete env.NODE_OPTIONS;
-  assert.match(read('locales/ja.json'), /Draft only/);
-  assert.equal(read('locales/vi.json'), manual);
-  api.state.locales = ['en'];
-  api.published = { en: { title: 'Live' } };
-  const preview = JSON.parse(await run(0, 'pull', '--publish', '--dry-run', '--json'));
-  assert.deepEqual(
-    preview.changes
-      .filter((c) => c.action === 'delete')
-      .map((c) => c.file)
-      .sort(),
-    ['ja.json', 'ko.json'],
-  );
-  await run(0, 'pull', '--publish', '--force');
-  assert.ok(!existsSync(file('locales/ja.json')));
-  assert.ok(!existsSync(file('locales/ko.json')));
-  assert.equal(read('locales/vi.json'), manual);
-  assert.match(read('locales/en.json'), /Live/);
-  assert.deepEqual(readdirSync(file('locales')).sort(), ['en.json', 'vi.json']);
+  assert.match(read('locales/en.json'), /Draft/);
+  assert.equal(read('locales/ja.json'), '{"title":"Before"}');
+  await run(0, 'pull');
+  assert.match(read('locales/ja.json'), /下書き/);
+  assert.deepEqual(readdirSync(file('.x-locale')).sort(), ['config.yaml', 'workspace.lock']);
 });
 
-test('published pull prunes retired downloads only in the workspace that created them', async (t) => {
+test('removing a language from the project leaves local files untouched without hidden inventory', async (t) => {
   const { api, run, file, read, write } = await workspace(t);
+  const { readdirSync } = await import('node:fs');
   await run(0, 'pull');
   api.state.locales = ['en'];
+  delete api.data.ja;
   api.published = { en: { title: 'Live' } };
-  mkdirSync(file('build'));
-  write('build/ja.json', '{"other":"Manual"}');
-  await run(0, 'pull', '--publish', '--output-dir', 'build');
-  assert.match(read('build/ja.json'), /Manual/);
-
-  const args = ['pull', '--publish'];
-  const preview = JSON.parse(await run(0, ...args, '--dry-run', '--json'));
-  assert.ok(preview.changes.some((c) => c.action === 'delete' && c.file === 'ja.json'));
+  await run(0, 'pull', '--publish');
+  assert.match(read('locales/en.json'), /Live/);
   assert.match(read('locales/ja.json'), /こんにちは/);
-  await run(0, ...args, '--force');
-  assert.ok(!existsSync(file('locales/ja.json')));
-  assert.match(read('locales/en.json'), /Live/);
   write('locales/ja.json', '{"other":"Manual"}');
-  await run(0, ...args, '--force');
+  await run(0, 'pull');
   assert.match(read('locales/ja.json'), /Manual/);
+  assert.deepEqual(readdirSync(file('.x-locale')).sort(), ['config.yaml', 'workspace.lock']);
 });
 
-test('retiring a language protects local edits including locally deleted keys', async (t) => {
-  const { api, run, file, read, write } = await workspace(t);
-  await run(0, 'pull');
-  api.state.locales = ['en'];
-  delete api.data.ja;
-  for (const value of ['{"title":"Unsynced"}', '{}']) {
-    write('locales/ja.json', value);
-    assert.match(await run(5, 'pull', '--json'), /Local edits in removed language/);
-    assert.equal(read('locales/ja.json'), value);
-  }
-  await run(0, 'pull', '--force');
-  assert.ok(!existsSync(file('locales/ja.json')));
-});
-
-test('a retired file in use by another alias blocks cleanup without losing its record', async (t) => {
-  const { api, run, file, read } = await workspace(t);
-  await run(0, 'pull');
-  symlinkSync('ja.json', file('locales/backup.json'));
-  api.state.locales = ['en'];
-  delete api.data.ja;
-  assert.match(await run(5, 'pull', '--force', '--json'), /Another link/);
-  assert.match(read('locales/backup.json'), /こんにちは/);
-  rmSync(file('locales/backup.json'));
-  await run(0, 'pull');
-  assert.ok(!existsSync(file('locales/ja.json')));
-});
-
-test('retired downloads are tracked per module, including linked and unassigned files', async (t) => {
-  const { api, run, file, read, write } = await workspace(t, 'modular');
-  mkdirSync(file('locales/_store'));
-  symlinkSync('_store', file('locales/auth'));
-  api.data = {
-    modules: { auth: api.data },
-    unassigned: { en: { other: 'Other' }, ja: { other: 'その他' } },
-    manifest: { modules: ['auth'] },
-  };
-  await run(0, 'pull');
-  mkdirSync(file('locales/manual'));
-  write('locales/manual/ja.json', '{"other":"Manual"}');
-  write('locales/auth/ko.json', '{"other":"Unrelated"}');
-  api.state.locales = ['en'];
-  delete api.data.modules.auth.ja;
-  delete api.data.unassigned.ja;
-  await run(0, 'pull');
-  assert.ok(!existsSync(file('locales/auth/ja.json')));
-  assert.ok(!existsSync(file('locales/_unassigned/ja.json')));
-  assert.match(read('locales/manual/ja.json'), /Manual/);
-  assert.match(read('locales/auth/ko.json'), /Unrelated/);
-});
-
-test('public pulls prune unpublished translations in linked module directories', async (t) => {
+test('public pulls prune unpublished translations in linked module directories and guard malformed files', async (t) => {
   const { api, run, file, read, write } = await workspace(t, 'modular');
   mkdirSync(file('locales/_store/auth'), { recursive: true });
   symlinkSync('_store/auth', file('locales/auth'));
@@ -647,11 +590,13 @@ test('public pulls prune unpublished translations in linked module directories',
   api.published = { modules: {}, manifest: { modules: [] } };
   const preview = JSON.parse(await run(0, ...args, '--dry-run', '--json'));
   assert.ok(preview.changes.some((c) => c.action === 'delete' && c.locale === 'ja'));
-  write('locales/auth/ja.json', '{"title":"Local edit"}');
+  // Malformed file in stale linked module blocks pruning until --force.
+  write('locales/auth/ja.json', '{bad');
   await run(5, ...args, '--json');
-  assert.match(read('locales/auth/ja.json'), /Local edit/);
-  write('locales/auth/ja.json', JSON.stringify(api.data.ja));
-  await run(0, ...args, '--force');
+  assert.equal(read('locales/auth/ja.json'), '{bad');
+  // Valid locale JSON in stale linked module is pruned directly without --force.
+  write('locales/auth/ja.json', '{"title":"Local edit"}');
+  await run(0, ...args);
   assert.ok(!existsSync(file('locales/auth/ja.json')));
   assert.ok(statSync(file('locales/auth')).isDirectory());
 });
@@ -667,16 +612,19 @@ test('a stale linked module cannot prune files outside the locale root', async (
   assert.ok(!existsSync(file('locales/manifest.json')));
 });
 
-test('a published pull protects source in a linked module', async (t) => {
+test('a published pull overwrites valid linked source and guards malformed linked source', async (t) => {
   const { api, run, file, read, write } = await workspace(t, 'modular');
   mkdirSync(file('locales/storage'));
   symlinkSync('storage', file('locales/auth'));
-  write('locales/storage/en.json', '{"title":"Local source"}');
+  write('locales/storage/en.json', '{bad');
   api.published = { modules: { auth: api.data }, manifest: { modules: ['auth'] } };
   const args = ['pull', '--publish'];
   await run(1, ...args);
   assert.ok(!existsSync(file('locales/storage/ja.json')));
-  assert.match(read('locales/auth/en.json'), /Local source/);
+  assert.equal(read('locales/auth/en.json'), '{bad');
+  write('locales/storage/en.json', '{"title":"Local source"}');
+  await run(0, ...args);
+  assert.match(read('locales/auth/en.json'), /Hello/);
 });
 
 test('linked modules including _unassigned cannot prune the output root', async (t) => {
@@ -943,7 +891,7 @@ test('removed commands and options fail with usage guidance before HTTP or locki
   assert.ok(!existsSync(file('.x-locale/workspace.lock')));
 });
 
-test('published pulls need consent and protect drafts on the next push', async (t) => {
+test('published pulls overwrite directly and plain push still protects drafts', async (t) => {
   const { api, run, read, write } = await workspace(t);
   await run(0, 'pull');
   api.published = structuredClone(api.data);
@@ -952,10 +900,7 @@ test('published pulls need consent and protect drafts on the next push', async (
   assert.equal(JSON.parse(read('locales/en.json')).title, 'New draft');
   assert.equal(api.data.en.title, 'New draft');
   assert.match(await run(0, 'push'), /Nothing to push/);
-  assert.match(await run(1, 'pull', '--publish'), /--force/);
-
-  assert.equal(JSON.parse(read('locales/en.json')).title, 'New draft');
-  await run(0, 'pull', '--publish', '--force');
+  await run(0, 'pull', '--publish');
   assert.equal(JSON.parse(read('locales/en.json')).title, 'Hello');
   // Plain push never overwrites remote draft with older published text.
   assert.match(await run(0, 'push'), /Nothing to push/);
@@ -1132,40 +1077,40 @@ test('unsafe paths and invalid filters have distinct detailed exit codes', async
   assert.equal(output.command, 'pull');
 });
 
-test('a separate production export preserves history and missing history protects unknown local edits on pull', async (t) => {
-  const { run, read, file, api } = await workspace(t);
+test('stateless pull never writes history or pull inventory and previews local/remote diffs on dry-run', async (t) => {
+  const { run, read, write, file, api } = await workspace(t);
+  const { readdirSync } = await import('node:fs');
   await run(0, 'pull');
   api.published = { en: { title: 'Public' }, ja: {} };
   await run(0, 'pull', '--publish', '--output-dir', 'dist');
   assert.equal(JSON.parse(read('dist/en.json')).title, 'Public');
-  assert.equal(read('.x-locale/history/.gitignore').trim(), '*');
-  const { readdirSync } = await import('node:fs');
-  for (const name of readdirSync(file('.x-locale/history')).filter((n) => n.endsWith('.json')))
-    assert.equal(statSync(file('.x-locale/history/' + name)).mode & 0o777, 0o600);
-  // With history intact, remote-only draft updates pull cleanly without --force.
+  assert.deepEqual(readdirSync(file('.x-locale')).sort(), ['config.yaml', 'workspace.lock']);
+  // Local edits are shown in --dry-run and overwritten cleanly on pull without --force.
+  write('locales/en.json', '{"title":"Local edit"}');
   api.data.en.title = 'Changed remotely';
+  const dry = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
+  assert.deepEqual(dry.changes[0].changes[0], {
+    key: 'title',
+    action: 'update',
+    local: 'Local edit',
+    remote: 'Changed remotely',
+  });
+  assert.equal(dry.summary.at_risk, 0);
   await run(0, 'pull');
   assert.equal(JSON.parse(read('locales/en.json')).title, 'Changed remotely');
-  // Without history, pull treats differing local text as uncertain and requires --force.
-  rmSync(file('.x-locale/history'), { recursive: true });
-  api.data.en.title = 'Changed again';
-  const change = JSON.parse(await run(0, 'pull', '--dry-run', '--json')).changes[0].changes[0];
-  assert.equal(change.kind, 'uncertain');
-  await run(5, 'pull', '--json');
-  await run(0, 'pull', '--force');
-  assert.equal(JSON.parse(read('locales/en.json')).title, 'Changed again');
+  assert.deepEqual(readdirSync(file('.x-locale')).sort(), ['config.yaml', 'workspace.lock']);
 });
 
-test('interactive overwrite prompts default to no and accept explicit confirmation', async (t) => {
+test('interactive pull prompt guards malformed files and defaults to no', async (t) => {
   const { read, write, file, env } = await workspace(t);
-  write('locales/en.json', '{"title":"Edited"}');
+  write('locales/en.json', '{bad');
   write(
     'tty.cjs',
     "for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,'isTTY',{value:true});",
   );
   const { spawn } = await import('node:child_process');
   async function answer(reply) {
-    const child = spawn(process.execPath, [bin, 'pull', '--publish'], {
+    const child = spawn(process.execPath, [bin, 'pull'], {
       cwd: file('.'),
       env: { ...env, NO_COLOR: '1', NODE_OPTIONS: '--require ./tty.cjs' },
       timeout: 6000,
@@ -1176,48 +1121,32 @@ test('interactive overwrite prompts default to no and accept explicit confirmati
       if (String(chunk).includes('[y/N]')) child.stdin.write(reply + '\n');
     });
     const exit = await new Promise((resolve) => child.on('close', resolve));
+    assert.match(out, /Malformed or unreadable locale file/);
     assert.match(out, /Continue/);
     assert.doesNotMatch(out, /\x1b\[3[0-9]m/);
     return exit;
   }
   assert.equal(await answer(''), 1);
-  assert.match(read('locales/en.json'), /Edited/);
+  assert.equal(read('locales/en.json'), '{bad');
   assert.equal(await answer('y'), 0);
   assert.match(read('locales/en.json'), /Hello/);
 });
 
-test('a locally deleted key with a newer remote edit is a conflict on pull', async (t) => {
+test('stateless pull dry-run reports missing local keys as create and overwrites directly', async (t) => {
   const { api, run, write, read } = await workspace(t);
   await run(0, 'pull');
   write('locales/en.json', '{}');
   api.data.en.title = 'Updated elsewhere';
   const diff = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
-  assert.equal(diff.changes[0].changes[0].kind, 'conflict');
-
-  await run(5, 'pull', '--json');
-  assert.equal(read('locales/en.json'), '{}');
+  assert.deepEqual(diff.changes[0].changes[0], { key: 'title', action: 'create' });
+  await run(0, 'pull');
+  assert.equal(JSON.parse(read('locales/en.json')).title, 'Updated elsewhere');
 });
 
-test('public-only keys are skipped with a warning and never recreated in the draft after a public pull', async (t) => {
-  const { api, run } = await workspace(t);
+test('published-only keys from sync-state are skipped on push without prior pull state', async (t) => {
+  const { api, run, write, read } = await workspace(t);
   api.published = { en: { old_name: 'Live' }, ja: {} };
-  await run(0, 'pull', '--publish');
-  const out = await run(0, 'push');
-  assert.match(out, /published-only.*old_name/);
-  assert.match(out, /Nothing to push/);
-  assert.ok(!api.calls.some((c) => c.body));
-  // Even with --overwrite --force, published-only keys missing from draft are skipped.
-  const forced = await run(0, 'push', '--overwrite', '--force');
-  assert.match(forced, /published-only.*old_name/);
-  assert.ok(!api.calls.some((c) => c.body));
-});
-
-test('a published-only key is skipped without history while new local keys stay pushable', async (t) => {
-  const ws = await workspace(t);
-  const { api, run, file, read, write } = ws;
-  api.published = { en: { old_name: 'Live' }, ja: {} };
-  await run(0, 'pull', '--publish');
-  rmSync(file('.x-locale/history'), { recursive: true });
+  // Fresh workspace containing an old published key (no prior loc pull --publish).
   write('locales/en.json', '{"old_name":"Live","fresh":"New"}');
   api.result = { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['fresh'] } };
   const report = JSON.parse(await run(0, 'push', '--json'));
@@ -1226,33 +1155,25 @@ test('a published-only key is skipped without history while new local keys stay 
     api.calls.filter((c) => c.body).map((c) => c.body.strings),
     [{ fresh: 'New' }],
   );
-  // Push never modifies local JSON files.
   assert.deepEqual(JSON.parse(read('locales/en.json')), { old_name: 'Live', fresh: 'New' });
-  assert.match(await run(0, 'push'), /Nothing to push/);
+
+  // Even with --overwrite --force, published-only keys missing from draft are skipped.
+  const forced = await run(0, 'push', '--overwrite', '--force');
+  assert.match(forced, /published-only.*old_name/);
+  assert.match(forced, /Nothing to push/);
 });
 
-test('interrupted public exports still guard published-only keys on push', async (t) => {
-  const ws = await workspace(t);
-  const { api, run, env } = ws;
-  api.published = { en: { old_name: 'Live' }, ja: {} };
-  interruptBeforeRename(ws, 'ja.json');
-  await run(86, 'pull', '--publish');
-  delete env.NODE_OPTIONS;
-  const report = JSON.parse(await run(0, 'push', '--json'));
-  assert.deepEqual(report.changes.skipped_published, ['old_name']);
-  assert.ok(!api.calls.some((c) => c.body));
-});
-
-test('published modular keys stay scoped to their module when history cannot be saved', async (t) => {
-  const { api, run, write } = await workspace(t, 'modular');
-  write('.x-locale/history', 'blocked');
+test('published modular keys from sync-state stay scoped to their module without local state', async (t) => {
+  const { api, run, file, write } = await workspace(t, 'modular');
   api.state.allow_duplicate_keys = true;
   api.published = {
     modules: { auth: { en: { title: 'Published' }, ja: {} }, home: { en: {}, ja: {} } },
     manifest: { modules: ['auth', 'home'] },
   };
   api.data = { modules: {}, unassigned: { en: {}, ja: {} }, manifest: { modules: [] } };
-  assert.match(await run(0, 'pull', '--publish'), /Could not save private sync history/);
+  mkdirSync(file('locales/auth'));
+  mkdirSync(file('locales/home'));
+  write('locales/auth/en.json', '{"title":"Published"}');
   write('locales/home/en.json', '{"title":"New"}');
   api.result = { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['home/title'] } };
   const report = JSON.parse(await run(0, 'push', '--json'));
@@ -1278,14 +1199,15 @@ test('config hides credentials in invalid review URLs and uses the effective env
   );
 });
 
-test('switching stages protects latest local edits on pull', async (t) => {
-  const { run, api, write } = await workspace(t);
+test('switching between draft and published pulls works statelessly without prompts', async (t) => {
+  const { run, api, read, write } = await workspace(t);
   api.published = { en: { title: 'Live' }, ja: { title: 'Published' } };
   await run(0, 'pull');
-  await run(0, 'pull', '--publish', '--force');
-
+  await run(0, 'pull', '--publish');
+  assert.equal(JSON.parse(read('locales/ja.json')).title, 'Published');
   write('locales/ja.json', '{"title":"Local after public"}');
-  await run(1, 'pull');
+  await run(0, 'pull');
+  assert.equal(JSON.parse(read('locales/ja.json')).title, 'こんにちは');
 });
 
 test('bare invocation shows usage instead of an internal Commander error', async () => {
@@ -1349,8 +1271,9 @@ test('push rejects a source shared by two modules', async (t) => {
   assert.ok(!existsSync(file(pending)));
 });
 
-test('push records created keys in sync history so a later pull accepts dashboard edits cleanly', async (t) => {
-  const { api, run, read, write } = await workspace(t);
+test('push and subsequent pull accept dashboard edits cleanly without writing local state', async (t) => {
+  const { api, run, file, read, write } = await workspace(t);
+  const { readdirSync } = await import('node:fs');
   api.data.en = {};
   write('locales/en.json', '{"fresh":"Initial"}');
   api.result = { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['fresh'] } };
@@ -1359,6 +1282,7 @@ test('push records created keys in sync history so a later pull accepts dashboar
   api.data.en.fresh = 'Edited in dashboard';
   await run(0, 'pull');
   assert.equal(JSON.parse(read('locales/en.json')).fresh, 'Edited in dashboard');
+  assert.deepEqual(readdirSync(file('.x-locale')).sort(), ['config.yaml', 'workspace.lock']);
 });
 
 test('default push rejects an older backend that omits sync-state.keys', async (t) => {
@@ -1370,43 +1294,54 @@ test('default push rejects an older backend that omits sync-state.keys', async (
   assert.ok(!api.calls.some((c) => c.body));
 });
 
-test('pull recovery succeeds when a leftover temp file disappears before apply', async (t) => {
-  const ws = await workspace(t);
-  const { api, run, file, read, write, env } = ws;
-  const { readdirSync } = await import('node:fs');
-  api.state.locales = ['en', 'ja'];
-  api.data = { en: { title: 'Draft' }, ja: { title: '下書き' } };
-  interruptBeforeRename(ws, 'ja.json');
-  await run(86, 'pull', '--force');
-  const leftover = readdirSync(file('locales')).find((name) => name.endsWith('.tmp'));
-  assert.ok(leftover);
-  write(
-    'drop-leftover.cjs',
-    `
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const rm = fs.rmSync;
-    let dropped = false;
-    fs.rmSync = (target, opts) => {
-      if (!dropped && path.basename(String(target)) === ${JSON.stringify(leftover)}) {
-        dropped = true;
-        rm(target, opts);
-      }
-      return rm(target, opts);
-    };
-  `,
-  );
-  env.NODE_OPTIONS = '--require ./drop-leftover.cjs';
-  await run(0, 'pull', '--force');
-  delete env.NODE_OPTIONS;
-  assert.ok(!existsSync(file(pending)));
-  assert.equal(JSON.parse(read('locales/en.json')).title, 'Draft');
-  assert.equal(JSON.parse(read('locales/ja.json')).title, '下書き');
-  assert.deepEqual(readdirSync(file('locales')).sort(), ['en.json', 'ja.json']);
-  // Subsequent draft pulls after remote edits should succeed without --force.
-  api.data.en = { title: 'Draft v2' };
-  await run(0, 'pull');
-  assert.equal(JSON.parse(read('locales/en.json')).title, 'Draft v2');
+test('outdated CLI HTTP 426 response surfaces upgrade guidance cleanly', async (t) => {
+  const { api, run, write } = await workspace(t);
+  write('locales/en.json', '{"fresh":"New"}');
+  api.syncCode = 426;
+  api.syncResult = {
+    detail: {
+      code: 'cli_upgrade_required',
+      message: 'Upgrade x-locale-cli to 0.3.0 or newer.',
+      min_version: '0.3.0',
+    },
+  };
+  const out = await run(4, 'push', '--json');
+  assert.match(out, /Upgrade x-locale-cli to 0\.3\.0/);
+  assert.ok(!api.calls.some((c) => c.body));
+  assert.match(await run(1, 'pull'), /Upgrade x-locale-cli to 0\.3\.0/);
+});
+
+test('concurrent create_only skips report skipped_existing accurately for push and overwrite without updates', async (t) => {
+  const { api, run, write } = await workspace(t);
+  api.data.en = { existing: 'Same' };
+  write('locales/en.json', '{"existing":"Same","race":"Mine","fresh":"New"}');
+  // Teammate creates "race" after sync-state/export and before strings/import completes.
+  api.onImport = () => {
+    api.data.en.race = 'Dashboard copy';
+    api.result = { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['fresh'] } };
+  };
+  const additive = JSON.parse(await run(0, 'push', '--json'));
+  assert.equal(additive.summary.sent, 2);
+  assert.equal(additive.summary.created, 1);
+  assert.equal(additive.summary.skipped_existing, 2);
+  assert.equal(api.data.en.race, 'Dashboard copy');
+  assert.equal(api.data.en.fresh, 'New');
+
+  // With --overwrite (and no --force) when no existing keys differ (toUpdate is empty),
+  // upload still sends create_only=true so a concurrently created key is not overwritten.
+  api.data.en = { existing: 'Same' };
+  write('locales/en.json', '{"existing":"Same","race2":"Mine","fresh2":"New"}');
+  api.onImport = () => {
+    api.data.en.race2 = 'Dashboard copy 2';
+    api.result = { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['fresh2'] } };
+  };
+  const overwriteNewOnly = JSON.parse(await run(0, 'push', '--overwrite', '--json'));
+  const uploadCall = api.calls.at(-1);
+  assert.equal(uploadCall.query.create_only, 'true');
+  assert.equal(overwriteNewOnly.summary.created, 1);
+  assert.equal(overwriteNewOnly.summary.skipped_existing, 1);
+  assert.equal(api.data.en.race2, 'Dashboard copy 2');
+  assert.equal(api.data.en.fresh2, 'New');
 });
 
 test('non-interactive overwrite and pull preview output escape terminal control and bidi characters', async (t) => {
@@ -1436,90 +1371,25 @@ test('non-interactive overwrite and pull preview output escape terminal control 
   assert.ok(!pullOut.includes('\u202e'));
 });
 
-test('published pull recovery stays isolated from separate build directories', async (t) => {
-  const ws = await workspace(t);
-  const { api, run, file, read, env } = ws;
-  api.published = { en: { old_live: 'Live' }, ja: { old_live: '公開' } };
-  await run(0, 'pull');
-  interruptBeforeRename(ws, 'ja.json');
-  await run(86, 'pull', '--publish', '--force');
-  delete env.NODE_OPTIONS;
-  // A separate output directory succeeds independently without creating push-index files.
-  await run(0, 'pull', '--publish', '--output-dir', 'build');
-  assert.equal(JSON.parse(read('build/en.json')).old_live, 'Live');
-  assert.ok(!existsSync(file(index)));
-  assert.ok(!existsSync(file(pending)));
-  // Recovering the main workspace finishes cleanly and still guards published-only keys on push.
-  await run(0, 'pull', '--publish', '--force');
-  const report = JSON.parse(await run(0, 'push', '--json'));
-  assert.deepEqual(report.changes.skipped_published, ['old_live']);
-  assert.ok(!api.calls.some((c) => c.body));
-});
+test('unrecognized manifest blocks pull until --force and legacy .x-locale state files are ignored', async (t) => {
+  const { api, run, file, read, write } = await workspace(t, 'modular');
+  api.data = {
+    modules: { auth: api.data },
+    unassigned: { en: {}, ja: {} },
+    manifest: { modules: ['auth'], locales: ['en', 'ja'], base_language: 'en' },
+  };
+  write('locales/manifest.json', '{"name":"My PWA"}');
+  write('.x-locale/push-index.json', '{"legacy":true}');
+  mkdirSync(file('.x-locale/history'), { recursive: true });
+  write('.x-locale/history/old.json', '{"legacy":true}');
+  write('.x-locale/pull-files-old.json', '[]');
 
-test('invalid or tampered pull inventory fails safely without deleting files', async (t) => {
-  const { run, file, read, write } = await workspace(t);
-  const { readdirSync } = await import('node:fs');
-  await run(0, 'pull');
-  const invName = readdirSync(file('.x-locale')).find((n) => n.startsWith('pull-files-'));
-  assert.ok(invName);
-  const inv = '.x-locale/' + invName;
-  write('keep.json', '{"safe":"yes"}');
-  const keepStat = statSync(file('keep.json'), { bigint: true });
-  const keepId = keepStat.dev + ':' + keepStat.ino;
-
-  // Malformed JSON
-  write(inv, '{bad');
-  assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
-  // Path-traversal pending.temp must be rejected before any cleanup
-  write(
-    inv,
-    JSON.stringify([
-      {
-        slug: '',
-        locale: 'ja',
-        target: 'ja.json',
-        hash: '0'.repeat(64),
-        pending: { id: keepId, temp: '../keep.json' },
-      },
-    ]),
-  );
-  assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
-  assert.equal(read('keep.json'), '{"safe":"yes"}');
-  // Symlinked inventory file
-  rmSync(file(inv));
-  symlinkSync('../keep.json', file(inv));
-  assert.match(await run(5, 'pull', '--json'), /Invalid pull inventory/);
-  assert.equal(read('keep.json'), '{"safe":"yes"}');
-});
-
-test('retiring a language clears its sync history so re-adding it pulls cleanly', async (t) => {
-  const { api, run, read, write } = await workspace(t);
-  await run(0, 'pull');
-  api.state.locales = ['en'];
-  delete api.data.ja;
-  await run(0, 'pull');
-  // Re-add ja with updated text: dry-run must report a clean pull, not a conflict.
-  api.state.locales = ['en', 'ja'];
-  api.data.ja = { title: '新しい' };
-  const preview = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
-  const ja = preview.changes.find((c) => c.file === 'ja.json');
-  assert.equal(ja.action, 'create');
-  assert.deepEqual(ja.risks, []);
-  assert.equal(ja.changes[0].kind, 'pull');
-  // Even with an empty local file, pulling the re-added language succeeds without --force.
-  write('locales/ja.json', '{}');
-  await run(0, 'pull');
-  assert.equal(JSON.parse(read('locales/ja.json')).title, '新しい');
-});
-
-test('retiring a language refuses to delete a file replaced by a symlink', async (t) => {
-  const { api, run, file, read, write } = await workspace(t);
-  await run(0, 'pull');
-  write('keep.json', '{"safe":"yes"}');
-  rmSync(file('locales/ja.json'));
-  symlinkSync('../keep.json', file('locales/ja.json'));
-  api.state.locales = ['en'];
-  delete api.data.ja;
-  assert.match(await run(5, 'pull', '--force', '--json'), /Check linked file/);
-  assert.equal(read('keep.json'), '{"safe":"yes"}');
+  assert.match(await run(5, 'pull', '--json'), /Unrecognized manifest/);
+  assert.equal(read('locales/manifest.json'), '{"name":"My PWA"}');
+  await run(0, 'pull', '--force');
+  assert.deepEqual(JSON.parse(read('locales/manifest.json')).modules, ['auth']);
+  // Legacy files from CLI 0.2.0 are ignored (never read, modified, or deleted).
+  assert.equal(read('.x-locale/push-index.json'), '{"legacy":true}');
+  assert.equal(read('.x-locale/history/old.json'), '{"legacy":true}');
+  assert.equal(read('.x-locale/pull-files-old.json'), '[]');
 });

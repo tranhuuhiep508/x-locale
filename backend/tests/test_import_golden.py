@@ -163,7 +163,7 @@ def test_frozen_import_state_and_audit(client, session_factory, kind, layout):
     headers = {}
     if kind == "cli":
         api_key = client.post(f"{root}/api-keys", json={"name": "Golden CLI"}).json()["key"]
-        headers = {"X-API-Key": api_key}
+        headers = {"X-API-Key": api_key, "X-CLI-Version": "0.3.0"}
     observed = []
     for stage in ("fresh", "changed", "unchanged", "partial", "overlay"):
         if (

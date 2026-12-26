@@ -59,6 +59,7 @@ export function validateState(
   );
   const identityFields = ['pending_remove', 'tombstones'];
   if (requireKeys || 'keys' in state) identityFields.push('keys');
+  if (requireKeys || 'published_only' in state) identityFields.push('published_only');
   for (const field of identityFields) {
     requireField(
       Array.isArray(state[field]) && state[field].every((key) => validIdentity(config, key)),

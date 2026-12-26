@@ -1,10 +1,8 @@
-import { CliError, sanitize } from './output.js';
+import { CliError } from './output.js';
 import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
-import { inventory, fileId, saveDownloads, type Download } from './downloads.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, moduleSlug, source, compare } from './catalog.js';
-import { comparator, type Difference } from './comparison.js';
 import { localeCode } from './config.js';
 import { atomicWrite, digest, stageWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
@@ -53,7 +51,7 @@ interface LocaleFile {
   slug: string;
 }
 type Write = (LocaleFile & { strings: Strings }) | { file: string; manifest: Manifest };
-type Prune = (LocaleFile & { priorHash?: string }) | { file: string };
+type Prune = LocaleFile | { file: string };
 
 export function planPull(config: Config, { data, state }: Snapshot) {
   const root = config.output_dir;
@@ -62,14 +60,6 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     throw new CliError(5, 'Expected an output directory, got file ' + root);
   const modular = data.layout === 'modular';
   const scope = state.locales;
-  const prior = inventory(config);
-  const retired = new Map<string, Download[]>();
-  for (const entry of prior.downloads) {
-    if (scope.includes(entry.locale)) continue;
-    const group = retired.get(entry.slug) ?? [];
-    group.push(entry);
-    retired.set(entry.slug, group);
-  }
   for (const code of scope) {
     if (!localeCode(code)) throw new CliError(5, 'Invalid locale code: ' + code);
   }
@@ -118,14 +108,6 @@ export function planPull(config: Config, { data, state }: Snapshot) {
     for (const locale of scope) {
       const file = path.join(dir, locale + '.json');
       if (inspect(file)) candidates.set(identity(file), { file, locale, slug });
-    }
-    for (const { locale, target, hash } of retired.get(slug) ?? []) {
-      const file = path.join(dir, locale + '.json');
-      const stat = inspect(file);
-      if (!stat) continue;
-      if (path.relative(root, file) !== target || stat.isSymbolicLink())
-        throw new CliError(5, 'Check linked file for removed language before pulling: ' + file);
-      candidates.set(identity(file), { file, locale, slug, priorHash: hash });
     }
   }
 
@@ -199,20 +181,11 @@ export function planPull(config: Config, { data, state }: Snapshot) {
         }
       }
     }
-    for (const file of retained) {
-      const id = identity(file);
-      const item = candidates.get(id);
-      if (item && 'priorHash' in item)
-        throw new CliError(5, 'Another link still uses the removed language file: ' + item.file);
-      candidates.delete(id);
-    }
+    for (const file of retained) candidates.delete(identity(file));
   }
   const prune = [...candidates.values()];
   for (const { file } of prune) checkFile(file);
-  const baseTouched = [...writes, ...prune].some(
-    (item) => 'locale' in item && item.locale === config.base_language,
-  );
-  return { root, modular, writes, prune, baseTouched, retained, prior };
+  return { root, modular, writes, prune, retained };
 }
 
 type Plan = ReturnType<typeof planPull>;
@@ -243,16 +216,22 @@ export function checkUnchanged(
   }
 }
 
+export interface KeyChange {
+  key: string;
+  action: 'create' | 'update' | 'remove';
+  local?: string;
+  remote?: string;
+}
+
 export interface FileChange {
   file: string;
   action: 'create' | 'update' | 'delete' | 'rewrite';
   locale?: string;
   risks: string[];
-  changes: Difference[];
+  changes: KeyChange[];
 }
 
-export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
-  const checks = new Map<string, ReturnType<typeof comparator>>();
+export function preview(plan: Plan) {
   const files: FileChange[] = [];
   function inspectChange(item: Write | Prune, deleting: boolean) {
     const { file } = item;
@@ -287,36 +266,27 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
     const strings: Strings = 'strings' in item ? item.strings : {};
     let before: Strings = {};
     if (stat) {
-      if (config.stage === 'public' && locale === config.base_language)
-        change.risks.push('Public snapshot will replace existing source');
       if (stat.isSymbolicLink()) change.risks.push('Remove symbolic link');
       else {
         try {
           before = source(file);
-          // A deleted local key has no diff when the entire locale disappears.
-          if ('priorHash' in item && item.priorHash !== digest(localeJson(before)))
-            change.risks.push('Local edits in removed language');
         } catch {
           change.risks.push('Malformed or unreadable locale file');
         }
       }
     }
-    if (!checks.has(locale)) checks.set(locale, comparator(config, snapshot.state, locale, true));
-    const check = checks.get(locale)!;
     for (const key of [...new Set([...Object.keys(before), ...Object.keys(strings)])].sort(
       compare,
     )) {
       const local = Object.hasOwn(before, key) ? before[key] : undefined;
       const remote = Object.hasOwn(strings, key) ? strings[key] : undefined;
-      const diff = check(slug ? slug + '/' + key : key, local, remote);
-      if (!diff) continue;
-      change.changes.push(diff);
-      if (diff.kind !== 'pull' && stat)
-        change.risks.push(
-          (diff.kind === 'conflict' ? 'Conflict' : 'Local edit or unverified value') +
-            ' — ' +
-            sanitize(diff.key),
-        );
+      if (local === remote) continue;
+      change.changes.push({
+        key: slug ? slug + '/' + key : key,
+        action: remote === undefined ? 'remove' : local === undefined ? 'create' : 'update',
+        local,
+        remote,
+      });
     }
     if (stat && !deleting && !change.changes.length && !change.risks.length)
       change.action = 'rewrite';
@@ -326,44 +296,19 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
   return files;
 }
 
-export function applyPull(config: Config, { root, modular, writes, prune, retained, prior }: Plan) {
-  if (!writes.length && !prune.length && !prior.downloads.length && !prior.leftovers.length) return;
-  for (const temp of prior.leftovers) fs.rmSync(temp, { force: true });
-  const downloads: Download[] = [];
+export function applyPull({ root, modular, writes, prune, retained }: Plan) {
+  if (!writes.length && !prune.length) return;
   const staged = new Map<string, string>();
-  const pending: Download[] = [];
   try {
     for (const item of writes) {
       if ('manifest' in item) continue;
-      const text = localeJson(item.strings);
-      const temp = stageWrite(item.file, text);
-      staged.set(item.file, temp);
-      const { file, slug, locale, strings } = item;
-      const download: Download = {
-        slug,
-        locale,
-        target: path.relative(root, file),
-        hash: digest(text),
-      };
-      if (config.stage === 'public' && locale === config.base_language) {
-        download.publishedKeys = Object.keys(strings).map((key) =>
-          digest(slug ? slug + '/' + key : key),
-        );
-      }
-      downloads.push(download);
-      const pendingId = fileId(temp);
-      if (!pendingId) throw new CliError(5, 'Missing staged locale file for ' + file);
-      pending.push({ ...download, pending: { id: pendingId, temp: path.basename(temp) } });
+      staged.set(item.file, stageWrite(item.file, localeJson(item.strings)));
     }
-    // Keep prior ownership until every write and deletion has completed.
-    // Recovery only accepts pending entries actually renamed into place.
-    saveDownloads(prior.file, [...prior.downloads, ...pending]);
     for (const [file, temp] of staged) fs.renameSync(temp, file);
     for (const item of writes) {
       if ('manifest' in item) atomicWrite(item.file, JSON.stringify(item.manifest, null, 2) + '\n');
     }
     for (const { file } of prune) fs.unlinkSync(file);
-    saveDownloads(prior.file, downloads);
   } finally {
     for (const temp of staged.values()) fs.rmSync(temp, { force: true });
   }

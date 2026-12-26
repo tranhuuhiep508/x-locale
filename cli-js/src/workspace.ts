@@ -3,22 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import type { Config } from './types.js';
 
 export const configPath = '.x-locale/config.yaml';
 
-export const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+export const cliVersion: string = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
 
-export function scope(config: Config) {
-  return {
-    version: 2,
-    project_id: config.project,
-    api_origin: config.api_url,
-    output_dir: config.output_dir,
-    layout: config.layout,
-    base_locale: config.base_language,
-  };
-}
+export const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
 export class SymlinkLoopError extends CliError {
   constructor(text: string) {

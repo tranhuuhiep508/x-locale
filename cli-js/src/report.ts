@@ -72,6 +72,7 @@ export function pushReport(
   opts: Options,
   start: number,
   ready: number,
+  createOnly = plan.mode === 'create',
 ) {
   const diff = response?.diff ?? {};
   const keys = (field: Change) =>
@@ -81,12 +82,11 @@ export function pushReport(
       .sort(compare);
   const created = diff.create_count ?? diff.create?.length ?? response?.created ?? 0;
   const updated = diff.update_count ?? diff.update?.length ?? response?.updated ?? 0;
-  const concurrentSkipped =
-    plan.mode === 'create' && response ? Math.max(0, plan.sent - created) : 0;
+  const concurrentSkipped = createOnly && response ? Math.max(0, plan.sent - created) : 0;
   const skippedExisting = plan.skippedExisting + concurrentSkipped;
   const unchanged =
     plan.mode === 'overwrite'
-      ? plan.unchanged + (response ? Math.max(0, plan.sent - created - updated) : 0)
+      ? plan.unchanged + (!createOnly && response ? Math.max(0, plan.sent - created - updated) : 0)
       : 0;
   const orphans = plan.orphans.length;
   const base = reviewBase(config);
@@ -119,7 +119,7 @@ export function pushReport(
     line('Push dry run · draft' + (plan.mode === 'overwrite' ? ' · overwrite' : ''));
   if (!response || !(created + updated)) {
     success('Nothing to push.');
-    if (plan.mode === 'create' && skippedExisting)
+    if (skippedExisting)
       line(
         '  Skipped ' +
           skippedExisting +
@@ -147,7 +147,8 @@ export function pushReport(
           created +
           ' · Updated ' +
           updated +
-          (unchanged ? ' · Unchanged ' + unchanged : ''),
+          (unchanged ? ' · Unchanged ' + unchanged : '') +
+          (skippedExisting ? ' · Skipped ' + skippedExisting + ' existing' : ''),
       );
     }
     if (verbose || opts.dryRun) section('Created', changes.created.map(sanitize), created, 32);
@@ -196,11 +197,10 @@ export function pullReport(config: Config, files: FileChange[], dryRun: boolean)
   };
   const changes = files.map((f) => ({
     ...f,
-    changes: f.changes.map(({ key, kind, local, remote }) => ({
+    changes: f.changes.map(({ key, action, local, remote }) => ({
       key,
-      kind,
-      action: remote === undefined ? 'remove' : local === undefined ? 'create' : 'update',
-      ...(dryRun && kind === 'conflict' ? { local, remote } : {}),
+      action,
+      ...(dryRun && action === 'update' ? { local, remote } : {}),
     })),
   }));
   Object.assign(result, { summary, changes });
@@ -221,9 +221,9 @@ export function pullReport(config: Config, files: FileChange[], dryRun: boolean)
     for (const risk of file.risks.slice(0, verbose ? undefined : 10))
       line('    ! ' + sanitize(risk), 33);
     const list = file.changes.map((d) => {
-      const mark = d.remote === undefined ? '− ' : d.local === undefined ? '+ ' : '~ ';
+      const mark = d.action === 'remove' ? '− ' : d.action === 'create' ? '+ ' : '~ ';
       const detail =
-        dryRun && d.kind === 'conflict'
+        dryRun && d.action === 'update'
           ? '\n    Local   ' + display(d.local) + '\n    Remote  ' + display(d.remote)
           : '';
       return mark + sanitize(d.key) + detail;

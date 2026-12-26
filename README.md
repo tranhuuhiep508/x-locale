@@ -154,11 +154,16 @@ Use `loc push --dry-run` or `loc pull --dry-run` to preview changes. Plain
 edit existing copy in the dashboard or pass `--overwrite` (`--overwrite --force`
 in CI). Review and publish the resulting batch in the dashboard.
 
-**Upgrading to 0.3.0** — Plain `loc push` is now stateless and additive-only (use
-`loc push --overwrite` to update existing remote drafts), and requires an updated
-backend supporting `sync-state?include_keys=true` and `strings/import?create_only=true`.
-If upgrading from 0.1.x, also update production CI pulls to `loc pull --publish`.
-See the [CLI guide](cli-js/README.md) for migration, file safety, and offline installation.
+**Upgrading to 0.3.0** — Both `loc push` and `loc pull` are now completely
+stateless (no `.x-locale/push-index.json`, `.x-locale/history/`, or pull
+inventory files). Plain `loc push` is additive-only (use `loc push --overwrite`
+to update existing remote drafts), and `loc pull` overwrites matching local
+locale files directly (use `--dry-run` and Git to inspect or revert changes).
+The backend enforces minimum CLI version `0.3.0` (`X-CLI-Version`, returning
+HTTP `426 Upgrade Required` to older CLIs on `sync-state` and `strings/import`
+so outdated clients cannot overwrite remote drafts). If upgrading from 0.1.x,
+also update production CI pulls to `loc pull --publish`. See the
+[CLI guide](cli-js/README.md) for migration, file safety, and offline installation.
 
 ## Auth
 

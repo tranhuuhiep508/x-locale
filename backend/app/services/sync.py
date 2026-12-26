@@ -344,6 +344,7 @@ def build_sync_state(
     seen_pending: set[str] = set()
     seen_tombstones: set[str] = set()
     keys: list[str] | None = [] if include_keys else None
+    published_only: list[str] | None = [] if include_keys else None
     seen_keys: set[str] = set()
     scoped_keys = project.allow_duplicate_keys and layout == "modular"
     live_keys = {
@@ -372,6 +373,16 @@ def build_sync_state(
             elif not entry.pending_delete and label not in seen_keys:
                 keys.append(label)
                 seen_keys.add(label)
+    if published_only is not None and stage == "draft":
+        blocked = seen_keys | seen_pending | seen_tombstones
+        seen_published_only: set[str] = set()
+        for entry in entries:
+            if entry.deleted_at is not None or entry.status != TranslationStatus.public:
+                continue
+            pub_label = _cli_identity(entry, layout, published=True)
+            if pub_label not in blocked and pub_label not in seen_published_only:
+                published_only.append(pub_label)
+                seen_published_only.add(pub_label)
     return SyncStateOut(
         allow_duplicate_keys=project.allow_duplicate_keys,
         stage=stage,
@@ -380,6 +391,7 @@ def build_sync_state(
         locales=project_locales(project),
         exported=[],
         keys=sorted(keys) if keys is not None else None,
+        published_only=sorted(published_only) if published_only is not None else None,
         pending_remove=sorted(pending_remove),
         tombstones=sorted(tombstones),
     )

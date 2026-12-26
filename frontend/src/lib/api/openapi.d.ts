@@ -914,7 +914,7 @@ export interface paths {
         };
         /**
          * Project Sync State
-         * @description Pending-remove and tombstone identities for CLI status.
+         * @description Pending-remove, tombstone, and optional live/published-only key identities for CLI sync.
          */
         get: operations["project_sync_state_api_projects__project_id__sync_state_get"];
         put?: never;
@@ -2515,7 +2515,7 @@ export interface components {
         };
         /**
          * SyncStateOut
-         * @description Pending-remove and tombstone identities for CLI status.
+         * @description Pending-remove, tombstone, and optional live key identities for CLI sync.
          */
         SyncStateOut: {
             /** Allow Duplicate Keys */
@@ -2530,6 +2530,10 @@ export interface components {
             locales?: string[];
             /** Exported */
             exported?: string[];
+            /** Keys */
+            keys?: string[] | null;
+            /** Published Only */
+            published_only?: string[] | null;
             /** Pending Remove */
             pending_remove?: string[];
             /** Tombstones */
@@ -5586,8 +5590,10 @@ export interface operations {
             query?: {
                 layout?: string | null;
                 stage?: string;
+                include_keys?: boolean;
             };
             header?: {
+                "X-CLI-Version"?: string | null;
                 "X-API-Key"?: string | null;
             };
             path: {
@@ -5617,6 +5623,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description CLI version is outdated; upgrade x-locale-cli */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -5769,9 +5782,11 @@ export interface operations {
             query?: {
                 dry_run?: boolean;
                 partial?: boolean;
+                create_only?: boolean;
             };
             header?: {
                 prefer?: string | null;
+                "X-CLI-Version"?: string | null;
                 "X-API-Key"?: string | null;
             };
             path: {
@@ -5821,6 +5836,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description CLI version is outdated; upgrade x-locale-cli */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -1,5 +1,3 @@
-import { inventory } from './downloads.js';
-import { digest } from './workspace.js';
 import {
   isObject,
   type Config,
@@ -8,7 +6,6 @@ import {
   type ImportPayload,
   type ImportResult,
   type SyncState,
-  type Values,
   type Catalog,
   type Strings,
 } from './types.js';
@@ -23,7 +20,6 @@ import {
   type OverwriteItem,
   type PushSummary,
 } from './report.js';
-import { remember } from './comparison.js';
 import { CliError, consent, display, line, progress, result, verbose } from './output.js';
 
 async function syncState(config: Config, includeKeys = false) {
@@ -98,34 +94,27 @@ export async function pull(config: Config, opts: Options) {
   const state = await syncState(config);
   const snapshot = await download(config, state);
   const plan = planPull(config, snapshot);
-  const versions = opts.dryRun ? undefined : fingerprints(plan);
-  const files = preview(config, snapshot, plan);
+  const files = preview(plan);
   result.locales = state.locales;
   line('Languages: ' + state.locales.join(', ') + ' · ' + config.output_dir);
-  if (versions) {
+  if (!opts.dryRun) {
     const risks = files.flatMap((file) => file.risks.map((reason) => file.file + ': ' + reason));
     if (risks.length) {
       result.risks = risks;
+      const versions = fingerprints(plan);
       await consent(
-        'Pull would overwrite local data in entire files, including unsynced edits:\n' +
-          risks.slice(0, 20).join('\n'),
+        'Pull would overwrite or remove unexpected files:\n' + risks.slice(0, 20).join('\n'),
         opts.force,
       );
+      const now = fingerprints(planPull(config, snapshot));
+      if (versions.size !== now.size || [...versions.keys()].some((file) => !now.has(file)))
+        throw new CliError(
+          5,
+          'Download paths changed since preview. Inspect the workspace and retry.',
+        );
+      checkUnchanged(versions, now);
     }
-    const now = fingerprints(planPull(config, snapshot));
-    if (versions.size !== now.size || [...versions.keys()].some((file) => !now.has(file)))
-      throw new CliError(
-        5,
-        'Download paths changed since preview. Inspect the workspace and retry.',
-      );
-    checkUnchanged(versions, now);
-    applyPull(config, plan);
-    for (const code of state.locales)
-      remember(config, code, flatten(remoteCatalog(config, snapshot.data, true, code)));
-    for (const code of new Set(
-      plan.prior.downloads.map((d) => d.locale).filter((c) => !state.locales.includes(c)),
-    ))
-      remember(config, code, new Map());
+    applyPull(plan);
   }
   pullReport(config, files, !!opts.dryRun);
 }
@@ -156,26 +145,15 @@ function overwritePrompt(toUpdate: OverwriteItem[], newCount: number) {
   return header + '\n' + rows.join('\n');
 }
 
-function createdKeysFrom(response: ImportResult, requested: Set<string>) {
-  if (response.created === requested.size) return [...requested];
-  const sample = response.diff?.create ?? [];
-  if (response.created > sample.length) return [];
-  return sample
-    .map((v) => (isObject(v) ? v.key : v))
-    .filter((key): key is string => typeof key === 'string' && requested.has(key));
-}
-
 export async function push(config: Config, opts: Options) {
   const start = performance.now();
   const modules = localCatalog(config);
   const local = flatten(modules);
   const base = config.base_language;
   const overwrite = !!opts.overwrite;
-  const published = new Set(
-    inventory(config).downloads.flatMap((entry) => entry.publishedKeys ?? []),
-  );
-  const state = await syncState(config, !overwrite);
+  const state = await syncState(config, true);
   const deleted = partitionDeleted(config, state, local);
+  const publishedOnly = new Set(state.published_only ?? []);
   const toCreate = new Set<string>();
   const toUpdate: OverwriteItem[] = [];
   const skippedPublished: string[] = [];
@@ -188,7 +166,7 @@ export async function push(config: Config, opts: Options) {
     for (const key of local.keys()) {
       if (deleted.skipped.has(key)) continue;
       if (remoteKeys.has(key)) skippedExisting++;
-      else if (published.has(digest(key))) skippedPublished.push(key);
+      else if (publishedOnly.has(key)) skippedPublished.push(key);
       else toCreate.add(key);
     }
     orphans = state
@@ -202,7 +180,7 @@ export async function push(config: Config, opts: Options) {
     for (const [key, value] of local) {
       if (deleted.skipped.has(key)) continue;
       if (!remote.has(key)) {
-        if (published.has(digest(key))) skippedPublished.push(key);
+        if (publishedOnly.has(key)) skippedPublished.push(key);
         else toCreate.add(key);
       } else if (remote.get(key) === value) {
         unchanged++;
@@ -239,14 +217,8 @@ export async function push(config: Config, opts: Options) {
     if (!opts.dryRun) await consent(overwritePrompt(toUpdate, toCreate.size), opts.force);
   }
 
+  const createOnly = !overwrite || !toUpdate.length;
   const ready = performance.now();
-  const response = await upload(config, opts, modules, sendKeys, !overwrite);
-  pushReport(config, plan, response, opts, start, ready);
-  if (opts.dryRun || !response || !sendKeys.size) return;
-
-  const syncedKeys = overwrite ? [...sendKeys] : createdKeysFrom(response, toCreate);
-  if (syncedKeys.length) {
-    const uploaded: Values = new Map(syncedKeys.map((key) => [key, local.get(key)!]));
-    remember(config, base, uploaded, true);
-  }
+  const response = await upload(config, opts, modules, sendKeys, createOnly);
+  pushReport(config, plan, response, opts, start, ready, createOnly);
 }

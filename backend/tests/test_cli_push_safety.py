@@ -252,6 +252,7 @@ def test_sync_state_include_keys_is_opt_in_and_disjoint_from_deletes(client, lay
 
     default_state = client.get(f"{root}/sync-state", params={"layout": layout}).json()
     assert "keys" not in default_state
+    assert "published_only" not in default_state
 
     draft_state = client.get(
         f"{root}/sync-state", params={"layout": layout, "stage": "draft", "include_keys": True}
@@ -262,10 +263,14 @@ def test_sync_state_include_keys_is_opt_in_and_disjoint_from_deletes(client, lay
         + ([f"_unassigned/{unassigned['key']}"] if unassigned else [])
     )
     assert draft_state["keys"] == expected_draft
+    assert draft_state["published_only"] == [f"{prefix}old_pub"]
     assert draft_state["pending_remove"] == [f"{prefix}soon_gone"]
     assert draft_state["tombstones"] == [f"{prefix}buried"]
     assert set(draft_state["keys"]).isdisjoint(draft_state["pending_remove"])
     assert set(draft_state["keys"]).isdisjoint(draft_state["tombstones"])
+    assert set(draft_state["published_only"]).isdisjoint(draft_state["keys"])
+    assert set(draft_state["published_only"]).isdisjoint(draft_state["pending_remove"])
+    assert set(draft_state["published_only"]).isdisjoint(draft_state["tombstones"])
 
     public_state = client.get(
         f"{root}/sync-state", params={"layout": layout, "stage": "public", "include_keys": True}
@@ -273,6 +278,103 @@ def test_sync_state_include_keys_is_opt_in_and_disjoint_from_deletes(client, lay
     assert public_state["keys"] == sorted(
         [f"{prefix}live_pub", f"{prefix}old_pub", f"{prefix}soon_gone"]
     )
+    assert public_state["published_only"] == []
+
+    # Reusing the old published key as a live draft string removes it from published_only.
+    add("old_pub", "Reused in draft")
+    reused_state = client.get(
+        f"{root}/sync-state", params={"layout": layout, "stage": "draft", "include_keys": True}
+    ).json()
+    assert reused_state["published_only"] == []
+    assert f"{prefix}old_pub" in reused_state["keys"]
+
+
+def test_sync_state_published_only_tracks_moved_modular_strings(client):
+    project = make_project(client, "Moved Published", layout="modular")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    auth = client.post(f"{root}/modules", json={"slug": "auth", "name": "Auth"}).json()["id"]
+    home = client.post(f"{root}/modules", json={"slug": "home", "name": "Home"}).json()["id"]
+    moved = client.post(
+        f"{root}/strings",
+        json={"key": "banner", "source_text": "Banner", "module_id": auth},
+    ).json()
+    publish_strings(client, pid, [moved["id"]])
+    client.patch(f"{root}/strings/{moved['id']}", json={"module_id": home}).raise_for_status()
+
+    state = client.get(
+        f"{root}/sync-state", params={"layout": "modular", "stage": "draft", "include_keys": True}
+    ).json()
+    assert state["keys"] == ["home/banner"]
+    assert state["published_only"] == ["auth/banner"]
+
+
+def test_cli_sync_endpoints_require_min_cli_version(client):
+    project = make_project(client, "CLI Version Guard", layout="flat")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.post(f"{root}/strings", json={"key": "keep", "source_text": "Remote"}).raise_for_status()
+    raw_key = client.post(f"{root}/api-keys", json={"name": "cli"}).json()["key"]
+
+    # Outdated or missing X-CLI-Version on API-key sync-state (both stages) and strings/import -> 426.
+    for bad_headers in [
+        {"X-API-Key": raw_key},
+        {"X-API-Key": raw_key, "X-CLI-Version": ""},
+        {"X-API-Key": raw_key, "X-CLI-Version": "0.2.0"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "0.2.99"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "0.3.0-rc.1"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "invalid"},
+    ]:
+        for stage in ("draft", "public"):
+            res = client.get(f"{root}/sync-state", params={"stage": stage}, headers=bad_headers)
+            assert res.status_code == 426, (bad_headers, stage, res.text)
+            detail = res.json()["detail"]
+            assert detail["code"] == "cli_upgrade_required"
+            assert detail["min_version"] == "0.3.0"
+
+        push = client.post(
+            f"{root}/strings/import",
+            json={"strings": {"keep": "Overwritten by old CLI"}},
+            headers=bad_headers,
+        )
+        assert push.status_code == 426, (bad_headers, push.text)
+        assert push.json()["detail"]["code"] == "cli_upgrade_required"
+
+    # Explicit outdated X-CLI-Version header is rejected even without X-API-Key.
+    assert (
+        client.get(f"{root}/sync-state", headers={"X-CLI-Version": "0.2.0"}).status_code == 426
+    )
+    assert (
+        client.post(
+            f"{root}/strings/import",
+            json={"strings": {"keep": "Nope"}},
+            headers={"X-CLI-Version": "0.2.0"},
+        ).status_code
+        == 426
+    )
+
+    # Zero writes occurred from rejected requests.
+    items = {item["key"]: item for item in client.get(f"{root}/strings").json()["items"]}
+    assert items["keep"]["source_text"] == "Remote"
+
+    # Read-only runtime/bootstrap endpoints remain accessible with just X-API-Key.
+    assert client.get("/api/bootstrap", headers={"X-API-Key": raw_key}).status_code == 200
+    assert client.get(f"{root}/export", headers={"X-API-Key": raw_key}).status_code == 200
+    assert (
+        client.get(f"{root}/translations.json", headers={"X-API-Key": raw_key}).status_code == 200
+    )
+
+    # Supported CLI versions (>= 0.3.0) succeed.
+    for good_version in ("0.3.0", "0.3.1", "0.4.0-rc.1", "1.0.0", "0.3.0+build.1"):
+        headers = {"X-API-Key": raw_key, "X-CLI-Version": good_version}
+        assert client.get(f"{root}/sync-state", headers=headers).status_code == 200
+        res = client.post(
+            f"{root}/strings/import",
+            params={"partial": True, "create_only": True},
+            json={"strings": {"keep": "Ignored"}},
+            headers=headers,
+        )
+        assert res.status_code == 200, (good_version, res.text)
 
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])

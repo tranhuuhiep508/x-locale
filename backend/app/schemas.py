@@ -863,6 +863,7 @@ class SyncStateOut(BaseModel):
     locales: list[str] = Field(default_factory=list)
     exported: list[str] = Field(default_factory=list)
     keys: list[str] | None = None
+    published_only: list[str] | None = None
     pending_remove: list[str] = Field(default_factory=list)
     tombstones: list[str] = Field(default_factory=list)
 

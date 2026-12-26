@@ -103,14 +103,19 @@ def test_push_and_pull_preserve_json_punctuation_and_empty_sources(
     repeat = run_locale(workspace, "push")
     assert repeat.returncode == 0, combined_output(repeat)
     assert "Nothing to push" in repeat.stdout
-    assert not (workspace / ".x-locale/push-index.json").exists()
+    assert sorted(p.name for p in (workspace / ".x-locale").iterdir()) == [
+        "config.yaml",
+        "workspace.lock",
+    ]
     listed = admin_client.get(f"/api/projects/{project.id}/strings").json()["items"]
     publish_strings(admin_client, project.id, [row["id"] for row in listed])
-    blocked = run_locale(workspace, "pull", "--publish")
-    assert blocked.returncode == 1 and "--force" in blocked.stderr
-    public = run_locale(workspace, "pull", "--publish", "--force")
+    public = run_locale(workspace, "pull", "--publish")
     assert public.returncode == 0, combined_output(public)
     assert json.loads(source.read_text()) == strings
+    assert sorted(p.name for p in (workspace / ".x-locale").iterdir()) == [
+        "config.yaml",
+        "workspace.lock",
+    ]
 
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
@@ -354,3 +359,50 @@ def test_legacy_snapshot_push_and_interactive_overwrite_confirmation(
     export = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
     assert export["vi"] == legacy
     assert "Nothing to push" in run_locale(workspace, "push").stdout
+
+
+def test_stateless_published_only_skip_and_outdated_cli_426_block(
+    workspace, api_base_url, admin_client, flat_project
+):
+    import httpx
+
+    project = flat_project
+    row = create_string(admin_client, project.id, key="old_live", source_text="Live")
+    publish_strings(admin_client, project.id, [row["id"]])
+    admin_client.patch(
+        f"/api/projects/{project.id}/strings/{row['id']}", json={"key": "new_draft"}
+    ).raise_for_status()
+
+    # Fresh workspace (no prior pull or hidden state) skips the renamed published-only key.
+    source = _workspace(workspace, api_base_url, project)
+    write_json(source, {"old_live": "Stale", "fresh": "Created"})
+    pushed = run_locale(workspace, "push")
+    assert pushed.returncode == 0, combined_output(pushed)
+    assert "old_live" in combined_output(pushed)
+    draft = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert draft["vi"] == {"new_draft": "Live", "fresh": "Created"}
+
+    overwrite = run_locale(workspace, "push", "--overwrite", "--force")
+    assert overwrite.returncode == 0, combined_output(overwrite)
+    assert "old_live" in combined_output(overwrite)
+    assert "Nothing to push" in overwrite.stdout
+
+    # Outdated CLI requests (missing or < 0.3.0 X-CLI-Version) are blocked with HTTP 426.
+    with httpx.Client(base_url=api_base_url, timeout=10.0) as cli_http:
+        for bad_headers in (
+            {"X-API-Key": project.api_key},
+            {"X-API-Key": project.api_key, "X-CLI-Version": "0.2.0"},
+        ):
+            sync_res = cli_http.get(f"/api/projects/{project.id}/sync-state", headers=bad_headers)
+            assert sync_res.status_code == 426, sync_res.text
+            assert sync_res.json()["detail"]["code"] == "cli_upgrade_required"
+            push_res = cli_http.post(
+                f"/api/projects/{project.id}/strings/import",
+                json={"strings": {"new_draft": "Clobbered"}},
+                headers=bad_headers,
+            )
+            assert push_res.status_code == 426, push_res.text
+            assert push_res.json()["detail"]["code"] == "cli_upgrade_required"
+
+    after = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert after["vi"] == {"new_draft": "Live", "fresh": "Created"}

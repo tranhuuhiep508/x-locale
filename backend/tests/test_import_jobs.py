@@ -285,7 +285,7 @@ def test_failed_job_keeps_structured_detail(client, project, session_factory, sm
     accepted = client.post(
         path,
         json={"strings": {"unrelated": "Back", "fresh": "New"}},
-        headers={"X-API-Key": project["api_key"], **ASYNC},
+        headers={"X-API-Key": project["api_key"], "X-CLI-Version": "0.3.0", **ASYNC},
     )
     assert accepted.status_code == 202, accepted.text
     job = poll(client, project, "cli", accepted.json()["job_id"])
@@ -347,7 +347,7 @@ def test_second_import_during_handoff_is_rejected(
             rejected = client.post(
                 f"/api/projects/{project['id']}/strings/import",
                 json={"modules": {"incoming": {"vi": {"changed": "Newer", "added": "Newer"}}}},
-                headers={"X-API-Key": project["api_key"]},
+                headers={"X-API-Key": project["api_key"], "X-CLI-Version": "0.3.0"},
             )
             assert rejected.status_code == 409 and rejected.json() == BUSY
         finally:
