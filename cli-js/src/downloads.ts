@@ -3,9 +3,8 @@ import path from 'node:path';
 import { moduleSlug } from './catalog.js';
 import { localeCode } from './config.js';
 import { CliError } from './output.js';
-import { digest, scope } from './push-index.js';
 import { isObject, type Config } from './types.js';
-import { atomicWrite, readText, resolveLinks } from './workspace.js';
+import { atomicWrite, digest, readText, resolveLinks, scope } from './workspace.js';
 
 export interface Download {
   slug: string;

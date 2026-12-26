@@ -1,10 +1,27 @@
 import { isObject, type Config, type ImportResult, type Change, type Options } from './types.js';
 import { compare } from './catalog.js';
 import { reviewBase } from './config.js';
-import type { PushPlan } from './push-index.js';
 import type { FileChange } from './pull.js';
-import { line, result, success, verbose } from './output.js';
-import { display, sanitize } from './resolver.js';
+import { display, line, result, sanitize, success, verbose, warn } from './output.js';
+
+export interface OverwriteItem {
+  key: string;
+  local: string;
+  remote: string;
+}
+
+export interface PushSummary {
+  mode: 'create' | 'overwrite';
+  sent: number;
+  toCreate: string[];
+  toUpdate: OverwriteItem[];
+  skippedExisting: number;
+  unchanged: number;
+  skippedPending: string[];
+  skippedTombstones: string[];
+  skippedPublished: string[];
+  orphans: string[];
+}
 
 function section(title: string, items: string[], total = items.length, code = 0) {
   if (!total) return;
@@ -15,9 +32,42 @@ function section(title: string, items: string[], total = items.length, code = 0)
     line('  … and ' + (total - Math.min(limit, items.length)) + ' more');
 }
 
+function formatKeyList(keys: string[]) {
+  const limit = verbose ? keys.length : 20;
+  const shown = keys.slice(0, limit).map(sanitize).join(', ');
+  return keys.length > limit ? shown + ' … and ' + (keys.length - limit) + ' more' : shown;
+}
+
+export function warnSkippedKeys(plan: PushSummary) {
+  if (plan.skippedPending.length) {
+    warn(
+      'Skipped ' +
+        plan.skippedPending.length +
+        ' key(s) queued for deletion on x-locale (restore on dashboard or remove locally): ' +
+        formatKeyList(plan.skippedPending),
+    );
+  }
+  if (plan.skippedTombstones.length) {
+    warn(
+      'Skipped ' +
+        plan.skippedTombstones.length +
+        ' key(s) removed on x-locale (restore on dashboard or remove locally): ' +
+        formatKeyList(plan.skippedTombstones),
+    );
+  }
+  if (plan.skippedPublished.length) {
+    warn(
+      'Skipped ' +
+        plan.skippedPublished.length +
+        ' published-only key(s) missing from the draft: ' +
+        formatKeyList(plan.skippedPublished),
+    );
+  }
+}
+
 export function pushReport(
   config: Config,
-  plan: PushPlan,
+  plan: PushSummary,
   response: ImportResult | undefined,
   opts: Options,
   start: number,
@@ -31,43 +81,96 @@ export function pushReport(
       .sort(compare);
   const created = diff.create_count ?? diff.create?.length ?? response?.created ?? 0;
   const updated = diff.update_count ?? diff.update?.length ?? response?.updated ?? 0;
-  const orphans = diff.orphan_count ?? diff.orphan?.length ?? 0;
-  const unchanged = Math.max(0, plan.changed.size - created - updated);
+  const concurrentSkipped =
+    plan.mode === 'create' && response ? Math.max(0, plan.sent - created) : 0;
+  const skippedExisting = plan.skippedExisting + concurrentSkipped;
+  const unchanged =
+    plan.mode === 'overwrite'
+      ? plan.unchanged + (response ? Math.max(0, plan.sent - created - updated) : 0)
+      : 0;
+  const orphans = plan.orphans.length;
   const base = reviewBase(config);
   const batch = String(response?.batch_id ?? '').trim();
   const review =
     !opts.dryRun && created + updated && batch && base
       ? base + '/projects/' + config.project + '/batches/' + batch
       : undefined;
-  const summary = { sent: plan.changed.size, created, updated, unchanged, orphans };
+  const summary = {
+    sent: plan.sent,
+    created,
+    updated,
+    skipped_existing: skippedExisting,
+    unchanged,
+    skipped_deleted: plan.skippedPending.length + plan.skippedTombstones.length,
+    skipped_published: plan.skippedPublished.length,
+    orphans,
+  };
   const changes = {
     created: keys('create'),
     updated: keys('update'),
-    orphans: keys('orphan'),
-    removed_locally: plan.removed,
+    orphans: plan.orphans,
+    skipped_pending: plan.skippedPending,
+    skipped_tombstones: plan.skippedTombstones,
+    skipped_published: plan.skippedPublished,
   };
   const elapsed = performance.now() - ready;
-  const details = { summary, changes, review, stage: 'draft' };
-  Object.assign(result, details);
-  if (opts.dryRun) line('Push dry run · draft');
-  if (!response) success('Nothing to push.');
-  else {
+  Object.assign(result, { mode: plan.mode, summary, changes, review, stage: 'draft' });
+  if (opts.dryRun)
+    line('Push dry run · draft' + (plan.mode === 'overwrite' ? ' · overwrite' : ''));
+  if (!response || !(created + updated)) {
+    success('Nothing to push.');
+    if (plan.mode === 'create' && skippedExisting)
+      line(
+        '  Skipped ' +
+          skippedExisting +
+          ' existing key(s). Edit existing strings in the dashboard or pass --overwrite.',
+      );
+    else if (plan.mode === 'overwrite' && unchanged)
+      line('  Unchanged ' + unchanged + ' existing key(s).');
+  } else {
     success(
-      (opts.dryRun ? 'Would push ' : 'Pushed ') + (created + updated) + ' source change(s) · draft',
+      (opts.dryRun ? 'Would push ' : 'Pushed ') +
+        (created + updated) +
+        (plan.mode === 'create' ? ' new source string(s) · draft' : ' source change(s) · draft'),
     );
-    line(
-      '  Created ' +
-        created +
-        ' · Updated ' +
-        updated +
-        (unchanged ? ' · Unchanged ' + unchanged : ''),
-    );
+    if (plan.mode === 'create') {
+      line(
+        '  Created ' +
+          created +
+          (skippedExisting ? ' · Skipped ' + skippedExisting + ' existing' : ''),
+      );
+      if (skippedExisting)
+        line('Existing keys are not overwritten by default. Edit in the dashboard or pass --overwrite.');
+    } else {
+      line(
+        '  Created ' +
+          created +
+          ' · Updated ' +
+          updated +
+          (unchanged ? ' · Unchanged ' + unchanged : ''),
+      );
+    }
     if (verbose || opts.dryRun) section('Created', changes.created.map(sanitize), created, 32);
-    if (verbose || opts.dryRun) section('Updated', changes.updated.map(sanitize), updated, 33);
-    section('On x-locale, not in local files', changes.orphans.map(sanitize), orphans);
+    if (opts.dryRun && plan.toUpdate.length) {
+      section(
+        'Updated',
+        plan.toUpdate.map(
+          (item) =>
+            sanitize(item.key) +
+            '\n    Remote  ' +
+            display(item.remote) +
+            '\n    Local   ' +
+            display(item.local),
+        ),
+        plan.toUpdate.length,
+        33,
+      );
+    } else if (verbose) {
+      section('Updated', changes.updated.map(sanitize), updated, 33);
+    }
   }
-  section('Removed locally, still on x-locale', plan.removed.map(sanitize));
-  if (orphans || plan.removed.length) line('Push never deletes remote keys.');
+  section('On x-locale, not in local files', plan.orphans.map(sanitize), orphans);
+  if (orphans) line('Push never deletes remote keys.');
   if (review) line('Review: ' + review, 36);
   if (verbose)
     line(
@@ -79,7 +182,7 @@ export function pushReport(
         Math.round(elapsed) +
         ' ms' +
         (response && elapsed
-          ? ' · ' + Math.round((plan.changed.size * 1000) / elapsed) + ' keys/s'
+          ? ' · ' + Math.round((plan.sent * 1000) / elapsed) + ' keys/s'
           : ''),
     );
 }

@@ -1,10 +1,24 @@
 import { CliError } from './output.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import type { Config } from './types.js';
 
 export const configPath = '.x-locale/config.yaml';
+
+export const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+
+export function scope(config: Config) {
+  return {
+    version: 2,
+    project_id: config.project,
+    api_origin: config.api_url,
+    output_dir: config.output_dir,
+    layout: config.layout,
+    base_locale: config.base_language,
+  };
+}
 
 export class SymlinkLoopError extends CliError {
   constructor(text: string) {

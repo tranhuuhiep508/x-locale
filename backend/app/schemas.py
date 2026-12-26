@@ -854,7 +854,7 @@ class ImportResult(BaseModel):
 
 
 class SyncStateOut(BaseModel):
-    """Pending-remove and tombstone identities for CLI status."""
+    """Pending-remove, tombstone, and optional live key identities for CLI sync."""
 
     allow_duplicate_keys: bool
     stage: str
@@ -862,6 +862,7 @@ class SyncStateOut(BaseModel):
     base_language: str
     locales: list[str] = Field(default_factory=list)
     exported: list[str] = Field(default_factory=list)
+    keys: list[str] | None = None
     pending_remove: list[str] = Field(default_factory=list)
     tombstones: list[str] = Field(default_factory=list)
 

@@ -60,7 +60,7 @@ command('init', 'Connect this directory to a project')
   });
 
 for (const [name, description] of [
-  ['push', 'Upload source changes as drafts and resolve conflicts'],
+  ['push', 'Upload new source strings as drafts (use --overwrite to update existing)'],
   ['pull', 'Download draft source and all translations'],
 ]) {
   const cmd = command(name, description)
@@ -68,11 +68,21 @@ for (const [name, description] of [
     .option('--dry-run', 'Preview without changing translations or local state')
     .option(
       '--force',
-      name === 'push' ? 'Keep local text for all conflicts' : 'Replace local edits',
+      name === 'push' ? 'Skip confirmation when used with --overwrite' : 'Replace local edits',
+    );
+  if (name === 'push')
+    cmd.option(
+      '--overwrite',
+      'Also overwrite existing remote draft strings whose local text differs',
     );
   if (name === 'pull') cmd.option('--publish', 'Download the published snapshot for all languages');
   cmd.action(async (opts: Options) => {
     result.command = name;
+    if (name === 'push' && opts.force && !opts.overwrite)
+      throw new CliError(
+        2,
+        '--force on push requires --overwrite. Plain loc push only creates new keys.',
+      );
     const config = loadConfig(opts, name === 'pull');
     context(config);
     if (!config.api_key)
@@ -108,7 +118,7 @@ function migrationHint(error: CommanderError) {
     case '--base-language':
       return 'Run loc init to discover project settings.';
     case '--full':
-      return 'loc push detects changes automatically.';
+      return 'Plain loc push creates new keys only. Use --overwrite to also update existing strings.';
     default:
       return '';
   }

@@ -1,7 +1,6 @@
 import fs from 'node:fs';
-import { digest, previous, scope } from './push-index.js';
 import { isObject, type Config, type Stage, type SyncState, type Values } from './types.js';
-import { atomicWrite, readText } from './workspace.js';
+import { atomicWrite, digest, readText, scope } from './workspace.js';
 import { warn } from './output.js';
 
 const directory = '.x-locale/history';
@@ -57,7 +56,7 @@ export function remember(
     for (const key of removed) delete saved[key];
     const next = {
       ...old,
-      last: config.stage,
+      last: partial && old.last ? old.last : config.stage,
       [config.stage]: saved,
     };
     atomicWrite(pathFor(config, locale), JSON.stringify(next) + '\n', 0o600);
@@ -66,25 +65,14 @@ export function remember(
   }
 }
 
-function baseline(config: Config, locale: string, index = previous(config), forWrite = false) {
+function baseline(config: Config, locale: string, forWrite = false) {
   const saved = history(config, locale);
-  const source = locale === config.base_language && config.stage === 'draft';
-  // A download protects edits since the last file write, even when switching
-  // stages. Push compares only with the draft.
-  const stage = forWrite && !source ? (saved.last ?? config.stage) : config.stage;
+  // A download protects edits since the last file write, even when switching stages.
+  const stage = forWrite ? (saved.last ?? config.stage) : config.stage;
   const values = new Map(Object.entries(saved[stage] ?? {}));
   return (key: string) => {
     const text = values.get(key);
-    if (source && !(config.layout === 'modular' && key.startsWith('_unassigned/'))) {
-      // The push index may have changed independently of this cache.
-      const hash = index?.get(key);
-      return {
-        hash,
-        text: text !== undefined && digest(text) === hash ? text : undefined,
-        fromPublic: !index && saved.last === 'public' && Object.hasOwn(saved.public ?? {}, key),
-      };
-    }
-    return { text, hash: text === undefined ? undefined : digest(text), fromPublic: false };
+    return { text, hash: text === undefined ? undefined : digest(text) };
   };
 }
 
@@ -103,10 +91,9 @@ export function comparator(
   config: Config,
   state: SyncState,
   locale: string,
-  index?: Values | null,
   forWrite = false,
 ) {
-  const prior = baseline(config, locale, index, forWrite);
+  const prior = baseline(config, locale, forWrite);
   const modular = config.layout === 'modular';
   const identity = (key: string) =>
     modular && !state.allow_duplicate_keys ? key.slice(key.indexOf('/') + 1) : key;
@@ -115,7 +102,7 @@ export function comparator(
   return (key: string, local?: string, remote?: string): Difference | undefined => {
     const unassigned = modular && key.startsWith('_unassigned/');
     const pushable = locale === config.base_language && config.stage === 'draft' && !unassigned;
-    const { hash, text, fromPublic } = prior(key);
+    const { hash, text } = prior(key);
     let kind: Kind;
     if (config.stage === 'draft' && local !== undefined && pending.has(identity(key))) kind = 'pending';
     else if (config.stage === 'draft' && local !== undefined && tombstones.has(identity(key)))
@@ -124,8 +111,7 @@ export function comparator(
     else if (local === undefined) {
       if (!hash) kind = 'pull';
       else kind = remote !== undefined && digest(remote) !== hash ? 'conflict' : 'local';
-    } else if (fromPublic) kind = 'uncertain';
-    else if (hash && digest(local) === hash) kind = 'pull';
+    } else if (hash && digest(local) === hash) kind = 'pull';
     else if (remote === undefined && unassigned) kind = 'unassigned';
     else if (remote === undefined && !hash) kind = pushable ? 'push' : 'local';
     else if (!hash) kind = 'uncertain';

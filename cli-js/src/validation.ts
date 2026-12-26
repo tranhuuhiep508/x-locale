@@ -25,7 +25,20 @@ function requireField(valid: boolean, field: string, expected: string): asserts 
     );
 }
 
-export function validateState(config: Config, state: unknown, stage: Stage): asserts state is SyncState {
+function validIdentity(config: Config, key: unknown): key is string {
+  if (!key || typeof key !== 'string') return false;
+  if (config.layout === 'flat') return true;
+  const slash = key.indexOf('/');
+  const module = key.slice(0, slash);
+  return slash > 0 && slash < key.length - 1 && (moduleSlug(module) || module === '_unassigned');
+}
+
+export function validateState(
+  config: Config,
+  state: unknown,
+  stage: Stage,
+  requireKeys = false,
+): asserts state is SyncState {
   requireField(isObject(state), 'sync-state', 'an object');
   requireField(state.layout === config.layout, 'sync-state.layout', config.layout);
   requireField(state.stage === stage, 'sync-state.stage', stage);
@@ -44,16 +57,11 @@ export function validateState(config: Config, state: unknown, stage: Stage): ass
     'sync-state.locales',
     'unique locale codes including the base language',
   );
-  for (const field of ['pending_remove', 'tombstones']) {
+  const identityFields = ['pending_remove', 'tombstones'];
+  if (requireKeys || 'keys' in state) identityFields.push('keys');
+  for (const field of identityFields) {
     requireField(
-      Array.isArray(state[field]) &&
-        state[field].every((key) => {
-          if (!key || typeof key !== 'string') return false;
-          if (config.layout === 'flat') return true;
-          const slash = key.indexOf('/');
-          const module = key.slice(0, slash);
-          return slash > 0 && slash < key.length - 1 && (moduleSlug(module) || module === '_unassigned');
-        }),
+      Array.isArray(state[field]) && state[field].every((key) => validIdentity(config, key)),
       'sync-state.' + field,
       'a list of string identities',
     );
@@ -69,24 +77,25 @@ export function validateState(config: Config, state: unknown, stage: Stage): ass
   }
 }
 
-export function rejectDeleted(config: Config, state: SyncState, local: Values) {
+export function partitionDeleted(config: Config, state: SyncState, local: Values) {
   const identity = (key: string) =>
     config.layout === 'modular' && !state.allow_duplicate_keys ? key.slice(key.indexOf('/') + 1) : key;
-  const wanted = new Set(Array.from(local.keys(), identity));
-  const lines = [];
-  for (const [list, label] of [
-    [state.pending_remove, 'Pending remove'],
-    [state.tombstones, 'Tombstones'],
-  ] as const) {
-    const blocked = list.filter((key) => wanted.has(identity(key))).sort(compare);
-    if (blocked.length) lines.push(label + ': ' + blocked.join(', '));
+  const pendingSet = new Set(state.pending_remove.map(identity));
+  const tombstoneSet = new Set(state.tombstones.map(identity));
+  const pending: string[] = [];
+  const tombstones: string[] = [];
+  const skipped = new Set<string>();
+  for (const key of [...local.keys()].sort(compare)) {
+    const id = identity(key);
+    if (pendingSet.has(id)) {
+      pending.push(key);
+      skipped.add(key);
+    } else if (tombstoneSet.has(id)) {
+      tombstones.push(key);
+      skipped.add(key);
+    }
   }
-  if (lines.length)
-    throw new CliError(
-      5,
-      'Push includes keys removed on x-locale. Restore them in x-locale or remove them from local source files before pushing.\n' +
-        lines.join('\n'),
-    );
+  return { pending, tombstones, skipped };
 }
 
 export function validateResult(result: unknown, dryRun: boolean): asserts result is ImportResult {

@@ -4,6 +4,7 @@ export type Stage = 'draft' | 'public';
 export interface Options {
   outputDir?: string;
   publish?: boolean;
+  overwrite?: boolean;
   dryRun?: boolean;
   force?: boolean;
 }
@@ -31,6 +32,7 @@ export interface SyncState {
   allow_duplicate_keys?: boolean;
   base_language: string;
   locales: string[];
+  keys?: string[];
   pending_remove: string[];
   tombstones: string[];
 }

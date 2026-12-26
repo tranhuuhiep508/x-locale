@@ -163,13 +163,13 @@ export const TOUR_STEPS: readonly TourStep[] = [
     tourId: 'settings',
     target: 'loc-push',
     title: 'loc push',
-    body: '<code>loc push</code> sends base-language strings that changed since your last push. It creates and updates keys but never deletes them.',
+    body: '<code>loc push</code> uploads new base-language keys as drafts without overwriting existing strings. Pass <code>--overwrite</code> to also update existing drafts; it never deletes keys.',
   },
   {
     tourId: 'settings',
     target: 'push-limits',
     title: 'Push limits',
-    body: "A push is rejected if a key is queued for deletion or already deleted, or if the base language doesn't match. Pushes of more than 5,000 keys run in the background.",
+    body: "Keys queued for deletion or already deleted are skipped with a warning, and a base-language mismatch rejects the push. Pushes of more than 5,000 keys run in the background.",
   },
   {
     tourId: 'activity',

@@ -1,14 +1,12 @@
-import { CliError } from './output.js';
+import { CliError, sanitize } from './output.js';
 import type { Config, Snapshot, Strings, LocaleMaps, Manifest } from './types.js';
 import { inventory, fileId, saveDownloads, type Download } from './downloads.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { children, localeJson, moduleName, moduleSlug, source, compare } from './catalog.js';
 import { comparator, type Difference } from './comparison.js';
-import { digest, previous } from './push-index.js';
 import { localeCode } from './config.js';
-import { atomicWrite, stageWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
-import { sanitize } from './resolver.js';
+import { atomicWrite, digest, stageWrite, resolveLinks, SymlinkLoopError } from './workspace.js';
 
 const inspect = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -255,7 +253,6 @@ export interface FileChange {
 
 export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
   const checks = new Map<string, ReturnType<typeof comparator>>();
-  const index = previous(config);
   const files: FileChange[] = [];
   function inspectChange(item: Write | Prune, deleting: boolean) {
     const { file } = item;
@@ -304,8 +301,7 @@ export function preview(config: Config, snapshot: Snapshot, plan: Plan) {
         }
       }
     }
-    if (!checks.has(locale))
-      checks.set(locale, comparator(config, snapshot.state, locale, index, true));
+    if (!checks.has(locale)) checks.set(locale, comparator(config, snapshot.state, locale, true));
     const check = checks.get(locale)!;
     for (const key of [...new Set([...Object.keys(before), ...Object.keys(strings)])].sort(
       compare,

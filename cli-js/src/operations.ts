@@ -1,63 +1,37 @@
-import { isDeepStrictEqual } from 'node:util';
-import path from 'node:path';
-import { lstatSync, statSync } from 'node:fs';
-import { fileId, inventory } from './downloads.js';
-import { localeCode } from './config.js';
-import { atomicWrite, resolveLinks } from './workspace.js';
-import { display, resolveConflicts } from './resolver.js';
+import { inventory } from './downloads.js';
+import { digest } from './workspace.js';
 import {
   isObject,
   type Config,
   type Options,
   type Snapshot,
+  type ImportPayload,
   type ImportResult,
   type SyncState,
   type Values,
   type Catalog,
   type Strings,
-  message,
 } from './types.js';
-import {
-  children,
-  compare,
-  localeJson,
-  flatten,
-  localCatalog,
-  moduleSlug,
-  remoteCatalog,
-} from './catalog.js';
+import { compare, flatten, localCatalog, remoteCatalog } from './catalog.js';
 import { projectRequest, waitForJob } from './client.js';
-import { validateState, validateExport, validateResult, rejectDeleted } from './validation.js';
-import {
-  preparePush,
-  digest,
-  payload,
-  previous,
-  markPending,
-  clearRejected,
-  afterPush,
-  afterPull,
-  type PushPlan,
-} from './push-index.js';
+import { validateState, validateExport, validateResult, partitionDeleted } from './validation.js';
 import { planPull, applyPull, preview, fingerprints, checkUnchanged } from './pull.js';
-import { pushReport, pullReport } from './report.js';
-import { comparator, remember, type Difference } from './comparison.js';
 import {
-  CliError,
-  consent,
-  interactive,
-  line,
-  outcome,
-  progress,
-  result,
-  success,
-  warn,
-} from './output.js';
+  pushReport,
+  pullReport,
+  warnSkippedKeys,
+  type OverwriteItem,
+  type PushSummary,
+} from './report.js';
+import { remember } from './comparison.js';
+import { CliError, consent, display, line, progress, result, verbose } from './output.js';
 
-async function syncState(config: Config) {
+async function syncState(config: Config, includeKeys = false) {
   const { layout, stage } = config;
-  const state = await projectRequest(config, 'sync-state', 'Sync-state fetch', { layout, stage });
-  validateState(config, state, stage);
+  const query: Record<string, string | boolean> = { layout, stage };
+  if (includeKeys) query.include_keys = true;
+  const state = await projectRequest(config, 'sync-state', 'Sync-state fetch', query);
+  validateState(config, state, stage, includeKeys);
   return state;
 }
 
@@ -71,39 +45,53 @@ async function download(config: Config, state: SyncState, locale?: string): Prom
   return { data: validateExport(config, data, state, locale), state };
 }
 
-async function upload(config: Config, opts: Options, modules: Catalog, plan: PushPlan) {
-  const dryRun = !!opts.dryRun;
-  let response: ImportResult | undefined;
-  if (plan.changed.size || (!plan.partial && !plan.entries.size)) {
-    const query: Record<string, boolean> = { dry_run: dryRun };
-    if (plan.partial) query.partial = true;
-    const created = !dryRun && markPending();
-    const indicator = progress(dryRun ? 'Checking upload' : 'Uploading changes');
-    try {
-      let data = await projectRequest(
-        config,
-        'strings/import',
-        'Push',
-        query,
-        payload(config, modules, plan),
-      );
-      if (
-        isObject(data) &&
-        typeof data.job_id === 'string' &&
-        data.job_id &&
-        !Object.hasOwn(data, 'created')
-      )
-        data = await waitForJob(config, data.job_id, indicator);
-      validateResult(data, dryRun);
-      response = data;
-    } catch (error) {
-      clearRejected(created, error);
-      throw error;
-    } finally {
-      indicator.stop();
-    }
+function buildPayload(config: Config, modules: Catalog, keys: Set<string>): ImportPayload {
+  const base_language = config.base_language;
+  const selected = (slug: string, strings: Strings) =>
+    Object.fromEntries(
+      Object.entries(strings).filter(([key]) => keys.has(slug ? slug + '/' + key : key)),
+    );
+  if (config.layout === 'flat') return { base_language, strings: selected('', modules.get('')!) };
+  const body: Record<string, Record<string, Strings>> = Object.create(null);
+  for (const [slug, strings] of modules) {
+    const values = selected(slug, strings);
+    if (Object.keys(values).length) body[slug] = { [base_language]: values };
   }
-  return response;
+  return { base_language, modules: body };
+}
+
+async function upload(
+  config: Config,
+  opts: Options,
+  modules: Catalog,
+  keys: Set<string>,
+  createOnly: boolean,
+): Promise<ImportResult | undefined> {
+  if (!keys.size) return undefined;
+  const dryRun = !!opts.dryRun;
+  const query: Record<string, boolean> = { dry_run: dryRun, partial: true };
+  if (createOnly) query.create_only = true;
+  const indicator = progress(dryRun ? 'Checking upload' : 'Uploading changes');
+  try {
+    let data = await projectRequest(
+      config,
+      'strings/import',
+      'Push',
+      query,
+      buildPayload(config, modules, keys),
+    );
+    if (
+      isObject(data) &&
+      typeof data.job_id === 'string' &&
+      data.job_id &&
+      !Object.hasOwn(data, 'created')
+    )
+      data = await waitForJob(config, data.job_id, indicator);
+    validateResult(data, dryRun);
+    return data;
+  } finally {
+    indicator.stop();
+  }
 }
 
 export async function pull(config: Config, opts: Options) {
@@ -131,10 +119,7 @@ export async function pull(config: Config, opts: Options) {
         'Download paths changed since preview. Inspect the workspace and retry.',
       );
     checkUnchanged(versions, now);
-    const track = plan.baseTouched && (config.stage === 'draft' || !!previous(config, false, true));
-    if (track) markPending();
     applyPull(config, plan);
-    if (track) afterPull(config, flatten(remoteCatalog(config, snapshot.data, false)));
     for (const code of state.locales)
       remember(config, code, flatten(remoteCatalog(config, snapshot.data, true, code)));
     for (const code of new Set(
@@ -145,191 +130,123 @@ export async function pull(config: Config, opts: Options) {
   pullReport(config, files, !!opts.dryRun);
 }
 
-// Only the chosen source keys may change. Never follow a file or module
-// symlink when patching a source file on behalf of a push.
-function remoteEdits(config: Config, modules: Catalog, choices: Difference[]) {
-  const patches = new Map<string, Strings>();
-  for (const { key, remote } of choices) {
-    const slash = config.layout === 'modular' ? key.indexOf('/') : -1;
-    const slug = slash < 0 ? '' : key.slice(0, slash);
-    const name = key.slice(slash + 1);
-    const file = path.join(config.output_dir, slug, config.base_language + '.json');
-    const strings = patches.get(file) ?? { ...modules.get(slug)! };
-    if (remote === undefined) delete strings[name];
-    else strings[name] = remote;
-    patches.set(file, strings);
-  }
-  return patches;
+function overwritePrompt(toUpdate: OverwriteItem[], newCount: number) {
+  const limit = verbose ? toUpdate.length : 20;
+  const rows = toUpdate
+    .slice(0, limit)
+    .map(
+      (item) =>
+        '  ~ ' +
+        display(item.key) +
+        '\n      Remote  ' +
+        display(item.remote) +
+        '\n      Local   ' +
+        display(item.local),
+    );
+  if (toUpdate.length > limit)
+    rows.push(
+      '  … and ' + (toUpdate.length - limit) + ' more (use --dry-run --verbose to inspect all)',
+    );
+  const header =
+    'Overwrite ' +
+    toUpdate.length +
+    ' existing remote draft string(s)' +
+    (newCount ? ' (' + newCount + ' new key(s) will also be created)' : '') +
+    ':';
+  return header + '\n' + rows.join('\n');
 }
 
-function checkSource(config: Config, modules: Catalog, patches: Map<string, Strings>) {
-  if (!isDeepStrictEqual(modules, localCatalog(config)))
-    throw new CliError(5, 'Local source changed during review. Retry loc push.');
-  if (!patches.size) return;
-  const patched = new Set<string>();
-  for (const file of patches.keys()) {
-    if (resolveLinks(file) !== file || !lstatSync(file).isFile())
-      throw new CliError(5, 'Cannot apply a remote choice through a linked source path: ' + file);
-    patched.add(fileId(file)!);
-  }
-  // A target can point back at a regular source, even in a different module
-  // with no source of its own. Check again after the upload before writing.
-  const root = config.output_dir;
-  const slugs =
-    config.layout === 'flat'
-      ? ['']
-      : children(root).filter((slug) => moduleSlug(slug) || slug === '_unassigned');
-  for (const slug of slugs) {
-    const dir = path.join(root, slug);
-    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
-    for (const name of children(dir)) {
-      if (!name.endsWith('.json') || !localeCode(name.slice(0, -5))) continue;
-      const file = path.join(dir, name);
-      if (patches.has(file)) continue;
-      const id = fileId(file);
-      if (id && patched.has(id))
-        throw new CliError(5, 'Another locale shares a source file selected for update: ' + file);
-    }
-  }
-}
-
-async function reviewUpload(
-  config: Config,
-  opts: Options,
-  state: SyncState,
-  local: Values,
-  index: Values | null,
-  plan: PushPlan,
-  synced: Values,
-) {
-  const base = config.base_language;
-  const snapshot = await download(config, state, base);
-  const remote = flatten(remoteCatalog(config, snapshot.data, false));
-  const check = comparator(config, state, base, index);
-  // Text history is optional. A published-only key still needs a decision
-  // when that cache is missing and we have no draft baseline.
-  const published = new Set(
-    index ? [] : inventory(config).downloads.flatMap((entry) => entry.publishedKeys ?? []),
-  );
-  const conflicts: Difference[] = [];
-  let created = 0;
-  for (const key of plan.changed) {
-    const value = local.get(key)!;
-    synced.set(key, value);
-    const diff = check(key, value, remote.get(key));
-    if (diff?.kind === 'push' && !remote.has(key) && published.has(digest(key)))
-      diff.kind = 'uncertain';
-    if (!diff) {
-      // Refresh the baseline for independently converged text, but don't
-      // send it or count it as an orphan in a first-time import.
-      plan.changed.delete(key);
-      plan.partial = true;
-    } else if (diff.kind !== 'push') conflicts.push(diff);
-    else if (!remote.has(key)) created++;
-  }
-  if (!conflicts.length) return;
-
-  conflicts.sort((a, b) => compare(a.key, b.key));
-  result.conflicts = conflicts;
-  result.overwrites = conflicts.map(({ kind, key }) => ({ kind, key }));
-  if (opts.dryRun || !interactive || opts.force) {
-    if (opts.force && !opts.dryRun) return;
-    for (const d of conflicts)
-      line(
-        'Conflict ' +
-          display(d.key) +
-          '\n  Local   ' +
-          display(d.local) +
-          '\n  Remote  ' +
-          display(d.remote),
-      );
-    if (!opts.force) {
-      const reason =
-        'Conflicts or unverified draft values. Run loc push interactively or use --force to keep local text.';
-      if (!opts.dryRun) throw new CliError(5, reason);
-      warn(reason);
-      outcome(5);
-    }
-    return;
-  }
-
-  const choices = await resolveConflicts(
-    conflicts,
-    created,
-    plan.changed.size - conflicts.length - created,
-  );
-  // Choices are valid only for the drafts shown in this review.
-  const latest = await syncState(config);
-  rejectDeleted(config, latest, local);
-  const fresh = await download(config, latest, base);
-  const current = flatten(remoteCatalog(config, fresh.data, false));
-  for (const key of synced.keys()) {
-    if (current.get(key) !== remote.get(key))
-      throw new CliError(5, 'Remote draft changed during review. Retry loc push.');
-  }
-  for (const { key, remote: value } of choices) {
-    plan.changed.delete(key);
-    plan.partial = true;
-    if (value === undefined) {
-      synced.delete(key);
-      plan.entries.delete(key);
-    } else {
-      synced.set(key, value);
-      plan.entries.set(key, digest(value));
-    }
-  }
-  return choices;
+function createdKeysFrom(response: ImportResult, requested: Set<string>) {
+  if (response.created === requested.size) return [...requested];
+  const sample = response.diff?.create ?? [];
+  if (response.created > sample.length) return [];
+  return sample
+    .map((v) => (isObject(v) ? v.key : v))
+    .filter((key): key is string => typeof key === 'string' && requested.has(key));
 }
 
 export async function push(config: Config, opts: Options) {
   const start = performance.now();
   const modules = localCatalog(config);
   const local = flatten(modules);
-  const state = await syncState(config);
-  rejectDeleted(config, state, local);
-  const index = previous(config, true);
-  const plan = preparePush(local, index);
   const base = config.base_language;
-  const synced: Values = new Map();
-  const choices = plan.changed.size
-    ? await reviewUpload(config, opts, state, local, index, plan, synced)
-    : undefined;
-  const patches = remoteEdits(config, modules, choices ?? []);
-  if (choices) checkSource(config, modules, patches);
-  const ready = performance.now();
-  const response = await upload(config, opts, modules, plan);
-  pushReport(config, plan, response, opts, start, ready);
-  if (opts.dryRun || (!response && !synced.size && !patches.size)) return;
-  const removedKeys = (choices ?? []).filter((d) => d.remote === undefined).map((d) => d.key);
-  if (choices?.length) {
-    try {
-      checkSource(config, modules, patches);
-      if (!response) markPending();
-      for (const [file, strings] of patches) atomicWrite(file, localeJson(strings));
-    } catch (error) {
-      result.partial = true;
-      throw new CliError(
-        5,
-        (response ? 'Upload succeeded. ' : '') +
-          'Local resolution incomplete. Inspect files and retry loc push. ' +
-          message(error),
-      );
+  const overwrite = !!opts.overwrite;
+  const published = new Set(
+    inventory(config).downloads.flatMap((entry) => entry.publishedKeys ?? []),
+  );
+  const state = await syncState(config, !overwrite);
+  const deleted = partitionDeleted(config, state, local);
+  const toCreate = new Set<string>();
+  const toUpdate: OverwriteItem[] = [];
+  const skippedPublished: string[] = [];
+  let skippedExisting = 0;
+  let unchanged = 0;
+  let orphans: string[] = [];
+
+  if (!overwrite) {
+    const remoteKeys = new Set(state.keys!);
+    for (const key of local.keys()) {
+      if (deleted.skipped.has(key)) continue;
+      if (remoteKeys.has(key)) skippedExisting++;
+      else if (published.has(digest(key))) skippedPublished.push(key);
+      else toCreate.add(key);
     }
-    result.kept_remote = choices.map((d) => d.key);
-    const removed = removedKeys.length;
-    const updatedLocal = choices.length - removed;
-    success(
-      removed && updatedLocal
-        ? 'Updated ' +
-            updatedLocal +
-            ' and removed ' +
-            removed +
-            ' local source string(s) from the draft.'
-        : removed
-          ? 'Removed ' + removed + ' local source string(s) missing from the draft.'
-          : 'Updated ' + updatedLocal + ' local source string(s) from the draft.',
-    );
+    orphans = state
+      .keys!.filter(
+        (key) => !(config.layout === 'modular' && key.startsWith('_unassigned/')) && !local.has(key),
+      )
+      .sort(compare);
+  } else {
+    const snapshot = await download(config, state, base);
+    const remote = flatten(remoteCatalog(config, snapshot.data, false));
+    for (const [key, value] of local) {
+      if (deleted.skipped.has(key)) continue;
+      if (!remote.has(key)) {
+        if (published.has(digest(key))) skippedPublished.push(key);
+        else toCreate.add(key);
+      } else if (remote.get(key) === value) {
+        unchanged++;
+      } else {
+        toUpdate.push({ key, local: value, remote: remote.get(key)! });
+      }
+    }
+    toUpdate.sort((a, b) => compare(a.key, b.key));
+    orphans = [...remote.keys()].filter((key) => !local.has(key)).sort(compare);
   }
-  afterPush(config, plan.entries);
-  remember(config, base, synced, !!index, removedKeys);
+
+  skippedPublished.sort(compare);
+  const sendKeys = new Set<string>([...toCreate, ...toUpdate.map((item) => item.key)]);
+  const plan: PushSummary = {
+    mode: overwrite ? 'overwrite' : 'create',
+    sent: sendKeys.size,
+    toCreate: [...toCreate].sort(compare),
+    toUpdate,
+    skippedExisting,
+    unchanged,
+    skippedPending: deleted.pending,
+    skippedTombstones: deleted.tombstones,
+    skippedPublished,
+    orphans,
+  };
+
+  warnSkippedKeys(plan);
+  if (toUpdate.length) {
+    result.overwrites = toUpdate.map(({ key, local: l, remote: r }) => ({
+      key,
+      local: l,
+      remote: r,
+    }));
+    if (!opts.dryRun) await consent(overwritePrompt(toUpdate, toCreate.size), opts.force);
+  }
+
+  const ready = performance.now();
+  const response = await upload(config, opts, modules, sendKeys, !overwrite);
+  pushReport(config, plan, response, opts, start, ready);
+  if (opts.dryRun || !response || !sendKeys.size) return;
+
+  const syncedKeys = overwrite ? [...sendKeys] : createdKeysFrom(response, toCreate);
+  if (syncedKeys.length) {
+    const uploaded: Values = new Map(syncedKeys.map((key) => [key, local.get(key)!]));
+    remember(config, base, uploaded, true);
+  }
 }

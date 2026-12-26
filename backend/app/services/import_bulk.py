@@ -427,6 +427,7 @@ def import_rows(
     partial: bool = False,
     report_orphans: bool = True,
     reject_deleted: bool = False,
+    create_only: bool = False,
 ) -> ImportResult:
     if status == TranslationStatus.public:
         from app.services.strings import lock_publication
@@ -487,6 +488,8 @@ def import_rows(
             and (entry is None or entry["id"] != live["id"])
         ):
             raise HTTPException(409, f"String '{row.key}' already exists")
+        if create_only and entry is not None:
+            continue
         source = row.values.get(project.base_language, entry["source_text"] if entry else row.key)
         old_trans = catalog.translations.get(entry["id"], {}) if entry else {}
         tids = {tag_names[name] for name in row.tag_names} if row.excel else set(row.tag_ids)

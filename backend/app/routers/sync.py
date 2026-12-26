@@ -100,20 +100,23 @@ def export_project(
     )
 
 
-@router.get("/sync-state", response_model=SyncStateOut)
+@router.get("/sync-state", response_model=SyncStateOut, response_model_exclude_none=True)
 def project_sync_state(
     project: ProjectAccess,
     db: DbSession,
     layout: Annotated[str | None, Query(pattern="^(flat|modular)$")] = None,
     stage: Annotated[str, Query(pattern="^(draft|public|all)$")] = "draft",
+    include_keys: Annotated[bool, Query()] = False,
 ) -> SyncStateOut:
-    """Pending-remove and tombstone identities for CLI status."""
+    """Pending-remove, tombstone, and optional live key identities for CLI sync."""
     effective_layout = layout or (
         project.layout.value if hasattr(project.layout, "value") else project.layout
     )
     effective_stage = normalize_export_stage(stage)
     rows = load_export_rows(db, project.id, [])
-    return build_sync_state(project, rows, effective_layout, effective_stage)
+    return build_sync_state(
+        project, rows, effective_layout, effective_stage, include_keys=include_keys
+    )
 
 
 @router.get("/translations.json")
@@ -253,6 +256,7 @@ def import_strings_compat(
     background_tasks: BackgroundTasks,
     dry_run: Annotated[bool, Query()] = False,
     partial: Annotated[bool, Query()] = False,
+    create_only: Annotated[bool, Query()] = False,
     prefer: Annotated[str | None, Header()] = None,
 ):
     """JSON-body import used by the CLI push command."""
@@ -273,7 +277,12 @@ def import_strings_compat(
                 batch_id,
                 dry_run,
                 lambda job_db, job_project: import_payload(
-                    job_db, job_project, payload, dry_run=dry_run, partial=partial
+                    job_db,
+                    job_project,
+                    payload,
+                    dry_run=dry_run,
+                    partial=partial,
+                    create_only=create_only,
                 ),
                 batch_kind="cli_push",
             ),
@@ -281,7 +290,14 @@ def import_strings_compat(
         return accepted_response(job)
 
     attach_batch(db, batch_id, "cli_push")
-    result = import_payload(db, project, payload, dry_run=dry_run, partial=partial)
+    result = import_payload(
+        db,
+        project,
+        payload,
+        dry_run=dry_run,
+        partial=partial,
+        create_only=create_only,
+    )
     if not dry_run:
         db.commit()
     result.batch_id = batch_id
