@@ -20,14 +20,21 @@ import {
   type OverwriteItem,
   type PushSummary,
 } from './report.js';
-import { CliError, consent, display, line, progress, result, verbose } from './output.js';
+import { CliError, consent, display, interactive, line, progress, result, verbose } from './output.js';
 
-async function syncState(config: Config, includeKeys = false) {
+async function syncState(
+  config: Config,
+  { includeKeys = false, includePublishedOnly = false } = {},
+) {
   const { layout, stage } = config;
   const query: Record<string, string | boolean> = { layout, stage };
   if (includeKeys) query.include_keys = true;
+  if (includePublishedOnly) query.include_published_only = true;
   const state = await projectRequest(config, 'sync-state', 'Sync-state fetch', query);
-  validateState(config, state, stage, includeKeys);
+  validateState(config, state, stage, {
+    requireKeys: includeKeys,
+    requirePublishedOnly: includePublishedOnly,
+  });
   return state;
 }
 
@@ -101,18 +108,20 @@ export async function pull(config: Config, opts: Options) {
     const risks = files.flatMap((file) => file.risks.map((reason) => file.file + ': ' + reason));
     if (risks.length) {
       result.risks = risks;
-      const versions = fingerprints(plan);
+      const versions = !opts.force && interactive ? fingerprints(plan) : undefined;
       await consent(
         'Pull would overwrite or remove unexpected files:\n' + risks.slice(0, 20).join('\n'),
         opts.force,
       );
-      const now = fingerprints(planPull(config, snapshot));
-      if (versions.size !== now.size || [...versions.keys()].some((file) => !now.has(file)))
-        throw new CliError(
-          5,
-          'Download paths changed since preview. Inspect the workspace and retry.',
-        );
-      checkUnchanged(versions, now);
+      if (versions) {
+        const now = fingerprints(planPull(config, snapshot));
+        if (versions.size !== now.size || [...versions.keys()].some((file) => !now.has(file)))
+          throw new CliError(
+            5,
+            'Download paths changed since preview. Inspect the workspace and retry.',
+          );
+        checkUnchanged(versions, now);
+      }
     }
     applyPull(plan);
   }
@@ -151,7 +160,10 @@ export async function push(config: Config, opts: Options) {
   const local = flatten(modules);
   const base = config.base_language;
   const overwrite = !!opts.overwrite;
-  const state = await syncState(config, true);
+  const state = await syncState(
+    config,
+    overwrite ? { includePublishedOnly: true } : { includeKeys: true },
+  );
   const deleted = partitionDeleted(config, state, local);
   const publishedOnly = new Set(state.published_only ?? []);
   const toCreate = new Set<string>();
@@ -160,6 +172,7 @@ export async function push(config: Config, opts: Options) {
   let skippedExisting = 0;
   let unchanged = 0;
   let orphans: string[] = [];
+  let remote: Map<string, string> | undefined;
 
   if (!overwrite) {
     const remoteKeys = new Set(state.keys!);
@@ -176,7 +189,7 @@ export async function push(config: Config, opts: Options) {
       .sort(compare);
   } else {
     const snapshot = await download(config, state, base);
-    const remote = flatten(remoteCatalog(config, snapshot.data, false));
+    remote = flatten(remoteCatalog(config, snapshot.data, false));
     for (const [key, value] of local) {
       if (deleted.skipped.has(key)) continue;
       if (!remote.has(key)) {
@@ -197,7 +210,6 @@ export async function push(config: Config, opts: Options) {
   const plan: PushSummary = {
     mode: overwrite ? 'overwrite' : 'create',
     sent: sendKeys.size,
-    toCreate: [...toCreate].sort(compare),
     toUpdate,
     skippedExisting,
     unchanged,
@@ -214,7 +226,28 @@ export async function push(config: Config, opts: Options) {
       local: l,
       remote: r,
     }));
-    if (!opts.dryRun) await consent(overwritePrompt(toUpdate, toCreate.size), opts.force);
+    if (!opts.dryRun) {
+      await consent(overwritePrompt(toUpdate, toCreate.size), opts.force);
+      if (!opts.force) {
+        const latestState = await syncState(config, { includePublishedOnly: true });
+        const latestSnapshot = await download(config, latestState, base);
+        const latestRemote = flatten(remoteCatalog(config, latestSnapshot.data, false));
+        const latestDeleted = partitionDeleted(config, latestState, local);
+        const latestPublishedOnly = new Set(latestState.published_only ?? []);
+        for (const key of sendKeys) {
+          if (
+            latestDeleted.skipped.has(key) ||
+            latestPublishedOnly.has(key) ||
+            latestRemote.get(key) !== remote!.get(key)
+          ) {
+            throw new CliError(
+              5,
+              'Remote draft changed during review. Retry loc push --overwrite.',
+            );
+          }
+        }
+      }
+    }
   }
 
   const createOnly = !overwrite || !toUpdate.length;

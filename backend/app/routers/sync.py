@@ -49,14 +49,19 @@ router = APIRouter(prefix="/projects/{project_id}", tags=["sync"])
 
 MIN_CLI_VERSION = (0, 3, 0)
 MIN_CLI_VERSION_STR = "0.3.0"
-_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+_SEMVER_RE = re.compile(
+    r"^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+)
 UPGRADE_RESPONSE = {426: {"description": "CLI version is outdated; upgrade x-locale-cli"}}
 
 
 def _cli_version_supported(raw: str | None) -> bool:
     if not raw:
         return False
-    match = _SEMVER_RE.match(raw.strip())
+    cleaned = raw.strip()
+    if len(cleaned) > 64:
+        return False
+    match = _SEMVER_RE.match(cleaned)
     if not match:
         return False
     core = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
@@ -151,6 +156,7 @@ def project_sync_state(
     layout: Annotated[str | None, Query(pattern="^(flat|modular)$")] = None,
     stage: Annotated[str, Query(pattern="^(draft|public|all)$")] = "draft",
     include_keys: Annotated[bool, Query()] = False,
+    include_published_only: Annotated[bool, Query()] = False,
     x_cli_version: Annotated[str | None, Header(alias="X-CLI-Version")] = None,
 ) -> SyncStateOut:
     """Pending-remove, tombstone, and optional live/published-only key identities for CLI sync."""
@@ -161,7 +167,12 @@ def project_sync_state(
     effective_stage = normalize_export_stage(stage)
     rows = load_export_rows(db, project.id, [])
     return build_sync_state(
-        project, rows, effective_layout, effective_stage, include_keys=include_keys
+        project,
+        rows,
+        effective_layout,
+        effective_stage,
+        include_keys=include_keys,
+        include_published_only=include_published_only,
     )
 
 

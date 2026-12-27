@@ -13,7 +13,6 @@ export interface OverwriteItem {
 export interface PushSummary {
   mode: 'create' | 'overwrite';
   sent: number;
-  toCreate: string[];
   toUpdate: OverwriteItem[];
   skippedExisting: number;
   unchanged: number;

@@ -4,6 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import {
+  chmodSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -60,7 +61,9 @@ async function workspace(t, layout = 'flat') {
         body = api.syncResult ?? {};
       } else {
         body = { stage: query.stage, ...state };
-        if (query.include_keys === 'true' && !api.omitSyncKeys) {
+        const wantKeys = query.include_keys === 'true';
+        const wantPubOnly = query.include_published_only === 'true';
+        if ((wantKeys || wantPubOnly) && !api.omitSyncKeys) {
           const extractKeys = (src) =>
             layout === 'flat'
               ? Object.keys(src?.[state.base_language] ?? {})
@@ -74,10 +77,11 @@ async function workspace(t, layout = 'flat') {
                 ];
           const src = query.stage === 'public' && api.published ? api.published : api.data;
           const deleted = new Set([...state.pending_remove, ...state.tombstones]);
-          body.keys = extractKeys(src)
+          const activeKeys = extractKeys(src)
             .filter((k) => !deleted.has(k))
             .sort();
-          const blocked = new Set([...body.keys, ...deleted]);
+          if (wantKeys) body.keys = activeKeys;
+          const blocked = new Set([...activeKeys, ...deleted]);
           body.published_only =
             query.stage === 'draft' && api.published
               ? extractKeys(api.published)
@@ -1336,12 +1340,82 @@ test('concurrent create_only skips report skipped_existing accurately for push a
     api.result = { created: 1, updated: 0, batch_id: 'batch', diff: { create: ['fresh2'] } };
   };
   const overwriteNewOnly = JSON.parse(await run(0, 'push', '--overwrite', '--json'));
+  const syncCall = api.calls.findLast((c) => c.path.endsWith('/sync-state'));
+  assert.equal(syncCall.query.include_published_only, 'true');
+  assert.equal(syncCall.query.include_keys, undefined);
   const uploadCall = api.calls.at(-1);
   assert.equal(uploadCall.query.create_only, 'true');
   assert.equal(overwriteNewOnly.summary.created, 1);
   assert.equal(overwriteNewOnly.summary.skipped_existing, 1);
   assert.equal(api.data.en.race2, 'Dashboard copy 2');
   assert.equal(api.data.en.fresh2, 'New');
+});
+
+test('interactive --overwrite aborts if the remote draft changes while waiting for confirmation', async (t) => {
+  const { api, write, file, env } = await workspace(t);
+  write(
+    'tty.cjs',
+    "for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,'isTTY',{value:true});",
+  );
+  const { spawn } = await import('node:child_process');
+  async function confirmAfterMutation(mutate) {
+    const beforeBodies = api.calls.filter((c) => c.body).length;
+    const child = spawn(process.execPath, [bin, 'push', '--overwrite', '--detailed-exit-codes'], {
+      cwd: file('.'),
+      env: { ...env, NO_COLOR: '1', NODE_OPTIONS: '--require ./tty.cjs' },
+      timeout: 6000,
+    });
+    let out = '';
+    let err = '';
+    let mutated = false;
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      if (!mutated && out.includes('[y/N]')) {
+        mutated = true;
+        mutate();
+        child.stdin.write('y\n');
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      err += chunk;
+    });
+    const exit = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(exit, 5, out + err);
+    assert.match(err, /Remote draft changed during review/);
+    assert.equal(api.calls.filter((c) => c.body).length, beforeBodies);
+  }
+
+  // Case 1: a copywriter updates the differing remote key while the prompt is open.
+  api.data.en = { title: 'Remote v1' };
+  write('locales/en.json', '{"title":"Local edit","fresh":"Added"}');
+  await confirmAfterMutation(() => {
+    api.data.en.title = 'Remote v2';
+  });
+  assert.equal(api.data.en.title, 'Remote v2');
+
+  // Case 2: a teammate creates a key that was previewed as brand-new while the prompt is open.
+  api.data.en = { title: 'Remote v1' };
+  await confirmAfterMutation(() => {
+    api.data.en.fresh = 'Created on dashboard';
+  });
+  assert.equal(api.data.en.fresh, 'Created on dashboard');
+});
+
+test('unreadable locale files fail cleanly without EACCES and are replaced with --force', async (t) => {
+  if (process.getuid?.() === 0) return;
+  const { run, file, read, write } = await workspace(t);
+  write('locales/en.json', '{"title":"Locked"}');
+  chmodSync(file('locales/en.json'), 0o000);
+  t.after(() => {
+    try {
+      chmodSync(file('locales/en.json'), 0o600);
+    } catch {}
+  });
+  const preview = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
+  assert.equal(preview.summary.at_risk, 1);
+  assert.match(await run(5, 'pull', '--json'), /Malformed or unreadable locale file/);
+  await run(0, 'pull', '--force');
+  assert.deepEqual(JSON.parse(read('locales/en.json')), { title: 'Hello' });
 });
 
 test('non-interactive overwrite and pull preview output escape terminal control and bidi characters', async (t) => {

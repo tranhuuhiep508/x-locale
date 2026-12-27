@@ -272,6 +272,13 @@ def test_sync_state_include_keys_is_opt_in_and_disjoint_from_deletes(client, lay
     assert set(draft_state["published_only"]).isdisjoint(draft_state["pending_remove"])
     assert set(draft_state["published_only"]).isdisjoint(draft_state["tombstones"])
 
+    pub_only_state = client.get(
+        f"{root}/sync-state",
+        params={"layout": layout, "stage": "draft", "include_published_only": True},
+    ).json()
+    assert "keys" not in pub_only_state
+    assert pub_only_state["published_only"] == [f"{prefix}old_pub"]
+
     public_state = client.get(
         f"{root}/sync-state", params={"layout": layout, "stage": "public", "include_keys": True}
     ).json()
@@ -324,6 +331,8 @@ def test_cli_sync_endpoints_require_min_cli_version(client):
         {"X-API-Key": raw_key, "X-CLI-Version": "0.2.99"},
         {"X-API-Key": raw_key, "X-CLI-Version": "0.3.0-rc.1"},
         {"X-API-Key": raw_key, "X-CLI-Version": "invalid"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "9" * 5000 + ".0.0"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "1." + "0" * 100 + ".0"},
     ]:
         for stage in ("draft", "public"):
             res = client.get(f"{root}/sync-state", params={"stage": stage}, headers=bad_headers)

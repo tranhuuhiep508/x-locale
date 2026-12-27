@@ -69,7 +69,8 @@ export function stageWrite(file: string, text: string, mode?: number) {
       fs.writeFileSync(fd, text);
       const previous = fs.lstatSync(file, { throwIfNoEntry: false });
       if (mode !== undefined) fs.fchmodSync(fd, mode);
-      else if (previous?.isFile()) fs.fchmodSync(fd, previous.mode & 0o777);
+      else if (previous?.isFile() && (previous.mode & 0o400))
+        fs.fchmodSync(fd, previous.mode & 0o777);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);

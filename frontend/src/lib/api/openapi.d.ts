@@ -5591,6 +5591,7 @@ export interface operations {
                 layout?: string | null;
                 stage?: string;
                 include_keys?: boolean;
+                include_published_only?: boolean;
             };
             header?: {
                 "X-CLI-Version"?: string | null;

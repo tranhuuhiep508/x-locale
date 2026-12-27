@@ -196,11 +196,15 @@ export function fingerprints(plan: Plan) {
   const versions = new Map<string, string | undefined>();
   for (const { file } of [...plan.writes, ...plan.prune]) {
     const stat = inspect(file);
-    const version = stat?.isSymbolicLink()
-      ? 'link:' + fs.readlinkSync(file)
-      : stat
-        ? digest(fs.readFileSync(file))
-        : undefined;
+    let version: string | undefined;
+    if (stat?.isSymbolicLink()) version = 'link:' + fs.readlinkSync(file);
+    else if (stat) {
+      try {
+        version = digest(fs.readFileSync(file));
+      } catch {
+        version = `unreadable:${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.mode}`;
+      }
+    }
     versions.set(file, version);
   }
   return versions;

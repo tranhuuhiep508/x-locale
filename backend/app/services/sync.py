@@ -329,6 +329,7 @@ def build_sync_state(
     stage: str,
     *,
     include_keys: bool = False,
+    include_published_only: bool = False,
 ) -> SyncStateOut:
     if layout == "flat":
         # Working identities are also needed for pending deletes and tombstones.
@@ -344,7 +345,8 @@ def build_sync_state(
     seen_pending: set[str] = set()
     seen_tombstones: set[str] = set()
     keys: list[str] | None = [] if include_keys else None
-    published_only: list[str] | None = [] if include_keys else None
+    want_published_only = (include_keys or include_published_only) and stage == "draft"
+    published_only: list[str] | None = [] if (include_keys or include_published_only) else None
     seen_keys: set[str] = set()
     scoped_keys = project.allow_duplicate_keys and layout == "modular"
     live_keys = {
@@ -363,15 +365,17 @@ def build_sync_state(
             if label not in seen_pending:
                 pending_remove.append(label)
                 seen_pending.add(label)
-        if keys is not None and entry.deleted_at is None:
+        if (keys is not None or want_published_only) and entry.deleted_at is None:
             if stage == "public":
                 if entry.status == TranslationStatus.public:
                     pub_label = _cli_identity(entry, layout, published=True)
                     if pub_label not in seen_keys:
-                        keys.append(pub_label)
+                        if keys is not None:
+                            keys.append(pub_label)
                         seen_keys.add(pub_label)
             elif not entry.pending_delete and label not in seen_keys:
-                keys.append(label)
+                if keys is not None:
+                    keys.append(label)
                 seen_keys.add(label)
     if published_only is not None and stage == "draft":
         blocked = seen_keys | seen_pending | seen_tombstones

@@ -108,9 +108,10 @@ existing live strings under the import lock so additive `loc push` runs never
 overwrite remote drafts. CLI payloads may provide `base_language`;
 a mismatch returns HTTP 409, `base_language_mismatch`, before content writes.
 `GET /sync-state` includes all project `locales`, omits tombstones shadowed by
-live replacement keys, and accepts `include_keys=true` to include sorted active
-key identities (`keys`) and draft-missing published identities (`published_only`)
-for the requested `stage`. Both `GET /sync-state` and `POST /strings/import`
+live replacement keys, accepts `include_keys=true` to include sorted active key
+identities (`keys`) and draft-missing published identities (`published_only`)
+for the requested `stage`, and accepts `include_published_only=true` to return
+only `published_only` without `keys`. Both `GET /sync-state` and `POST /strings/import`
 enforce a minimum CLI version (`0.3.0`) via the `X-CLI-Version` header on API-key
 requests (and whenever the header is provided), returning HTTP 426
 (`cli_upgrade_required`) before locking or writing so outdated CLIs cannot
