@@ -103,14 +103,19 @@ def test_push_and_pull_preserve_json_punctuation_and_empty_sources(
     repeat = run_locale(workspace, "push")
     assert repeat.returncode == 0, combined_output(repeat)
     assert "Nothing to push" in repeat.stdout
-    assert json.loads((workspace / ".x-locale/push-index.json").read_text())["version"] == 2
+    assert sorted(p.name for p in (workspace / ".x-locale").iterdir()) == [
+        "config.yaml",
+        "workspace.lock",
+    ]
     listed = admin_client.get(f"/api/projects/{project.id}/strings").json()["items"]
     publish_strings(admin_client, project.id, [row["id"] for row in listed])
-    blocked = run_locale(workspace, "pull", "--publish")
-    assert blocked.returncode == 1 and "--force" in blocked.stderr
-    public = run_locale(workspace, "pull", "--publish", "--force")
+    public = run_locale(workspace, "pull", "--publish")
     assert public.returncode == 0, combined_output(public)
     assert json.loads(source.read_text()) == strings
+    assert sorted(p.name for p in (workspace / ".x-locale").iterdir()) == [
+        "config.yaml",
+        "workspace.lock",
+    ]
 
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
@@ -129,7 +134,9 @@ def test_cli_accepts_base_language_also_in_project_targets(
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
 @pytest.mark.parametrize("deletion", ["pending", "tombstone"])
-def test_push_rejects_deleted_cached_keys(workspace, api_base_url, admin_client, layout, deletion):
+def test_push_skips_deleted_keys_without_restoring_and_creates_new_keys(
+    workspace, api_base_url, admin_client, layout, deletion
+):
     project = create_test_project(admin_client, layout=layout)
     source = _workspace(workspace, api_base_url, project)
     write_json(source, {"gone": "Old"})
@@ -139,25 +146,32 @@ def test_push_rejects_deleted_cached_keys(workspace, api_base_url, admin_client,
     if deletion == "pending":
         publish_strings(admin_client, project.id, [row["id"]])
     admin_client.delete(f"/api/projects/{project.id}/strings/{row['id']}").raise_for_status()
-    index = workspace / ".x-locale/push-index.json"
-    before = index.read_bytes()
     source_before = source.read_bytes()
+
     result = run_locale(workspace, "push")
-    assert result.returncode == 1, combined_output(result)
-    assert "Restore them" in combined_output(result)
+    assert result.returncode == 0, combined_output(result)
+    assert "gone" in combined_output(result)
+    assert "Nothing to push" in result.stdout
     assert source.read_bytes() == source_before
-    assert index.read_bytes() == before
-    assert not (workspace / ".x-locale/push-index.pending").exists()
     detail = admin_client.get(f"/api/projects/{project.id}/strings/{row['id']}").json()
     if deletion == "pending":
         assert detail["pending_delete"]
     else:
         assert detail["deleted_at"] is not None
-    write_json(source, {"gone": "Local edit", "fresh": "Must not upload"})
-    full = run_locale(workspace, "push", "--force")
-    assert full.returncode == 1, combined_output(full)
+
+    # Adding a new hotfix key alongside a deleted legacy key still creates the new key
+    # while never restoring the deleted one, even with --overwrite --force.
+    write_json(source, {"gone": "Local edit", "fresh": "Created"})
+    pushed = run_locale(workspace, "push", "--overwrite", "--force")
+    assert pushed.returncode == 0, combined_output(pushed)
+    assert "gone" in combined_output(pushed)
     draft = admin_client.get(f"/api/projects/{project.id}/export", params={"layout": "flat"}).json()
-    assert "fresh" not in draft["vi"]
+    assert draft["vi"] == {"fresh": "Created"}
+    detail = admin_client.get(f"/api/projects/{project.id}/strings/{row['id']}").json()
+    if deletion == "pending":
+        assert detail["pending_delete"]
+    else:
+        assert detail["deleted_at"] is not None
 
 
 def test_stale_base_config_does_not_overwrite_server_source(
@@ -221,7 +235,7 @@ def test_push_respects_module_scoped_deleted_keys(workspace, api_base_url, admin
         publish_strings(admin_client, project.id, [home["id"]])
     admin_client.delete(f"{root}/strings/{home['id']}").raise_for_status()
     write_json(source, {"title": "Updated auth"})
-    result = run_locale(workspace, "push")
+    result = run_locale(workspace, "push", "--overwrite", "--force")
     assert result.returncode == 0, combined_output(result)
     saved = admin_client.get(f"{root}/strings/{auth['id']}")
     saved.raise_for_status()
@@ -233,19 +247,22 @@ def test_push_respects_module_scoped_deleted_keys(workspace, api_base_url, admin
     else:
         assert removed.json()["deleted_at"] is not None
 
-    # The actual deleted identity must still block the whole push.
-    write_json(workspace / "locales/home/vi.json", {"title": "Must not restore"})
-    index = workspace / ".x-locale/push-index.json"
-    before = index.read_bytes()
-    rejected = run_locale(workspace, "push")
-    assert rejected.returncode == 1, combined_output(rejected)
-    assert "home/title" in combined_output(rejected)
-    assert index.read_bytes() == before
-    assert not (workspace / ".x-locale/push-index.pending").exists()
+    # The deleted module-scoped key is warned and skipped while new keys in the same module create cleanly.
+    write_json(workspace / "locales/home/vi.json", {"title": "Must not restore", "hotfix": "Added"})
+    pushed = run_locale(workspace, "push")
+    assert pushed.returncode == 0, combined_output(pushed)
+    assert "home/title" in combined_output(pushed)
+    removed_after = admin_client.get(f"{root}/strings/{home['id']}").json()
+    if deletion == "pending":
+        assert removed_after["pending_delete"]
+    else:
+        assert removed_after["deleted_at"] is not None
+    exported = admin_client.get(f"{root}/export", params={"layout": "modular"}).json()
+    assert exported["modules"]["home"]["vi"] == {"hotfix": "Added"}
 
 
 @pytest.mark.parametrize("layout", ["flat", "modular"])
-def test_separate_public_pull_preserves_draft_and_detects_concurrent_edits(
+def test_separate_public_pull_preserves_draft_and_push_protects_remote_edits(
     workspace, api_base_url, admin_client, layout
 ):
     project = create_test_project(admin_client, layout=layout)
@@ -262,7 +279,7 @@ def test_separate_public_pull_preserves_draft_and_detects_concurrent_edits(
     assert json.loads(preview.stdout)["summary"]["base_touched"]
     assert not (workspace / "build").exists()
     assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Live"
-    assert run_locale(workspace, "push").returncode == 0
+    assert run_locale(workspace, "push", "--overwrite", "--force").returncode == 0
     public = run_locale(workspace, *args)
     assert public.returncode == 0, combined_output(public)
     built = workspace / "build" / source.relative_to(workspace / "locales")
@@ -273,54 +290,119 @@ def test_separate_public_pull_preserves_draft_and_detects_concurrent_edits(
     admin_client.patch(
         f"{endpoint}/{row['id']}", json={"source_text": "Elsewhere"}
     ).raise_for_status()
-    assert "Nothing to push" in run_locale(workspace, "push").stdout
     write_json(source, {"title": "Edited here"})
-    conflict = run_locale(workspace, "push", "--json")
-    assert conflict.returncode == 5, combined_output(conflict)
+    # Plain push skips existing keys and never overwrites dashboard edits.
+    assert "Nothing to push" in run_locale(workspace, "push").stdout
+    assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Elsewhere"
+    # Non-interactive --overwrite requires --force.
+    blocked = run_locale(workspace, "push", "--overwrite", "--json")
+    assert blocked.returncode == 5, combined_output(blocked)
     assert admin_client.get(endpoint).json()["items"][0]["source_text"] == "Elsewhere"
     assert json.loads(source.read_text())["title"] == "Edited here"
 
 
-def test_interactive_push_resolves_groups_against_live_drafts(
+def test_legacy_snapshot_push_and_interactive_overwrite_confirmation(
     workspace, api_base_url, admin_client, flat_project
 ):
     project = flat_project
     source = _workspace(workspace, api_base_url, project)
     for key in ("a", "b", "c"):
-        create_string(admin_client, project.id, key=key, source_text="remote " + key)
-    write_json(source, {"a": "local a", "b": "local b", "c": "local c", "new": "unsynced"})
+        create_string(admin_client, project.id, key=key, source_text="v2 " + key)
 
-    # A real terminal exercises raw input and terminal restoration.
-    master, slave = pty.openpty()
-    original = termios.tcgetattr(slave)
-    try:
-        with subprocess.Popen(
-            ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), "push"],
-            cwd=workspace,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-        ) as child:
-            try:
-                output = bytearray()
-                deadline = time.monotonic() + 15
-                while b"Enter Review" not in output:
-                    assert time.monotonic() < deadline and child.poll() is None, output
-                    if select.select([master], [], [], 0.2)[0]:
-                        output.extend(os.read(master, 4096))
-                # Select a+b for remote, keep c locally, then review and confirm.
-                os.write(master, b" \x1b[B rl\r\r")
-                assert child.wait(timeout=15) == 0
-                assert termios.tcgetattr(slave) == original
-            finally:
-                if child.poll() is None:
-                    child.kill()
-    finally:
-        os.close(slave)
-        os.close(master)
+    # Simulate checking out a legacy branch or restoring older locale files + adding a hotfix key.
+    legacy = {"a": "v1 a", "b": "v1 b", "c": "v2 c", "hotfix": "added"}
+    write_json(source, legacy)
 
-    expected = {"a": "remote a", "b": "remote b", "c": "local c", "new": "unsynced"}
-    assert json.loads(source.read_text()) == expected
-    export = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"})
-    assert export.json()["vi"] == expected
+    additive = run_locale(workspace, "push")
+    assert additive.returncode == 0, combined_output(additive)
+    export = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert export["vi"] == {"a": "v2 a", "b": "v2 b", "c": "v2 c", "hotfix": "added"}
+
+    def run_tty_overwrite(reply: bytes) -> int:
+        master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)
+        try:
+            with subprocess.Popen(
+                ["node", str(REPO_ROOT / "cli-js/dist/loc.js"), "push", "--overwrite"],
+                cwd=workspace,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+            ) as child:
+                try:
+                    output = bytearray()
+                    deadline = time.monotonic() + 15
+                    while b"[y/N]" not in output:
+                        assert time.monotonic() < deadline and child.poll() is None, output
+                        if select.select([master], [], [], 0.2)[0]:
+                            output.extend(os.read(master, 4096))
+                    assert b"Overwrite 2 existing remote draft string" in output
+                    os.write(master, reply)
+                    code = child.wait(timeout=15)
+                    assert termios.tcgetattr(slave) == original
+                    return code
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    # Default Enter cancels safely without modifying remote.
+    assert run_tty_overwrite(b"\n") == 1
+    export = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert export["vi"] == {"a": "v2 a", "b": "v2 b", "c": "v2 c", "hotfix": "added"}
+
+    # Explicit 'y' overwrites the differing keys while leaving local files untouched.
+    assert run_tty_overwrite(b"y\n") == 0
+    assert json.loads(source.read_text()) == legacy
+    export = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert export["vi"] == legacy
     assert "Nothing to push" in run_locale(workspace, "push").stdout
+
+
+def test_stateless_published_only_skip_and_outdated_cli_426_block(
+    workspace, api_base_url, admin_client, flat_project
+):
+    import httpx
+
+    project = flat_project
+    row = create_string(admin_client, project.id, key="old_live", source_text="Live")
+    publish_strings(admin_client, project.id, [row["id"]])
+    admin_client.patch(
+        f"/api/projects/{project.id}/strings/{row['id']}", json={"key": "new_draft"}
+    ).raise_for_status()
+
+    # Fresh workspace (no prior pull or hidden state) skips the renamed published-only key.
+    source = _workspace(workspace, api_base_url, project)
+    write_json(source, {"old_live": "Stale", "fresh": "Created"})
+    pushed = run_locale(workspace, "push")
+    assert pushed.returncode == 0, combined_output(pushed)
+    assert "old_live" in combined_output(pushed)
+    draft = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert draft["vi"] == {"new_draft": "Live", "fresh": "Created"}
+
+    overwrite = run_locale(workspace, "push", "--overwrite", "--force")
+    assert overwrite.returncode == 0, combined_output(overwrite)
+    assert "old_live" in combined_output(overwrite)
+    assert "Nothing to push" in overwrite.stdout
+
+    # Outdated CLI requests (missing or < 0.3.0 X-CLI-Version) are blocked with HTTP 426.
+    with httpx.Client(base_url=api_base_url, timeout=10.0) as cli_http:
+        for bad_headers in (
+            {"X-API-Key": project.api_key},
+            {"X-API-Key": project.api_key, "X-CLI-Version": "0.2.0"},
+        ):
+            sync_res = cli_http.get(f"/api/projects/{project.id}/sync-state", headers=bad_headers)
+            assert sync_res.status_code == 426, sync_res.text
+            assert sync_res.json()["detail"]["code"] == "cli_upgrade_required"
+            push_res = cli_http.post(
+                f"/api/projects/{project.id}/strings/import",
+                json={"strings": {"new_draft": "Clobbered"}},
+                headers=bad_headers,
+            )
+            assert push_res.status_code == 426, push_res.text
+            assert push_res.json()["detail"]["code"] == "cli_upgrade_required"
+
+    after = admin_client.get(f"/api/projects/{project.id}/export", params={"stage": "draft"}).json()
+    assert after["vi"] == {"new_draft": "Live", "fresh": "Created"}

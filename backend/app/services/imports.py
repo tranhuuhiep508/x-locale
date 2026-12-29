@@ -88,7 +88,13 @@ def import_file(
 
 
 def import_payload(
-    db: Session, project: Project, payload: ImportPayload, *, dry_run: bool, partial: bool
+    db: Session,
+    project: Project,
+    payload: ImportPayload,
+    *,
+    dry_run: bool,
+    partial: bool,
+    create_only: bool = False,
 ) -> ImportResult:
     """JSON-body import used by the CLI push command."""
     if payload.modules:
@@ -99,6 +105,7 @@ def import_payload(
             dry_run=dry_run,
             partial=partial,
             reject_deleted=True,
+            create_only=create_only,
         )
     if payload.strings is not None:
         return import_flat_strings(
@@ -109,6 +116,7 @@ def import_payload(
             report_orphans=not partial,
             partial=partial,
             reject_deleted=True,
+            create_only=create_only,
         )
     raise HTTPException(status_code=400, detail="strings required")
 

@@ -56,7 +56,7 @@ class TestInit:
 
 
 class TestPush:
-    def test_flat_push_creates_and_updates_strings(
+    def test_flat_push_creates_by_default_and_updates_with_overwrite(
         self,
         workspace: Path,
         api_base_url: str,
@@ -85,11 +85,24 @@ class TestPush:
         write_json(locales_dir / "vi.json", {"hello": "Chào", "save": "Lưu", "new_key": "Mới"})
         second = run_locale(workspace, "push")
         assert second.returncode == 0, combined_output(second)
-        assert "Updated" in second.stdout or "Created" in second.stdout
+        assert "Created 1" in second.stdout
+        assert "Skipped 2 existing" in second.stdout
 
         with api_key_client(api_base_url, flat_project.api_key) as client:
-            keys = list_string_keys(client, flat_project.id)
-        assert keys == {"hello", "save", "new_key"}
+            draft = client.get(
+                f"/api/projects/{flat_project.id}/export", params={"layout": "flat"}
+            ).json()["vi"]
+        assert draft == {"hello": "Xin chào", "save": "Lưu", "new_key": "Mới"}
+
+        updated = run_locale(workspace, "push", "--overwrite", "--force")
+        assert updated.returncode == 0, combined_output(updated)
+        assert "Updated 1" in updated.stdout
+
+        with api_key_client(api_base_url, flat_project.api_key) as client:
+            draft = client.get(
+                f"/api/projects/{flat_project.id}/export", params={"layout": "flat"}
+            ).json()["vi"]
+        assert draft == {"hello": "Chào", "save": "Lưu", "new_key": "Mới"}
 
     def test_modular_push_creates_module_strings(
         self,
@@ -312,10 +325,10 @@ class TestPushAndPull:
         )
 
         assert run_locale(workspace, "push").returncode == 0
-        blocked = run_locale(workspace, "pull")
-        assert blocked.returncode == 1 and "stray" in blocked.stderr
+        preview = run_locale(workspace, "pull", "--dry-run")
+        assert preview.returncode == 0 and "stray" in preview.stdout
         assert (locales_dir / "_unassigned" / "vi.json").exists()
-        result = run_locale(workspace, "pull", "--force", "--verbose")
+        result = run_locale(workspace, "pull", "--verbose")
         output = combined_output(result)
         assert result.returncode == 0, output
         assert "stray" in output
@@ -400,9 +413,13 @@ class TestShouldCoverage:
         assert "sign_in" in keys
         assert "orphan" not in keys
 
-        status = run_locale(workspace, "pull")
-        assert status.returncode == 1, combined_output(status)
-        assert "_unassigned" in combined_output(status)
+        preview = run_locale(workspace, "pull", "--dry-run")
+        assert preview.returncode == 0, combined_output(preview)
+        assert "_unassigned" in preview.stdout
+        assert "orphan" in preview.stdout
+        pulled = run_locale(workspace, "pull")
+        assert pulled.returncode == 0, combined_output(pulled)
+        assert not (locales_dir / "_unassigned").exists()
 
     def test_pull_rewrites_when_unchanged(
         self,

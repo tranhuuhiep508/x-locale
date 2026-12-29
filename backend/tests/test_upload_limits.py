@@ -240,7 +240,7 @@ def test_upload_limit_is_documented_on_import_routes():
 @pytest.fixture()
 def strings_import_target(import_target):
     path, credentials = import_target
-    return path.replace("/import", "/strings/import"), credentials
+    return path.replace("/import", "/strings/import"), [*credentials, (b"x-cli-version", b"0.3.0")]
 
 
 @pytest.mark.asyncio

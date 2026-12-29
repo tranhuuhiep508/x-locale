@@ -131,11 +131,11 @@ Existing `/health` and `/api/health` endpoints remain basic process checks.
 `loc` runs on Node.js 18+ on macOS and Linux. Obtain the newest **loc for Node.js**
 archive (`x-locale-cli-<version>.tgz`) and checksum from your team's release channel,
 or build it locally from `cli-js/` with `npm pack`. From the directory containing the
-archive, substitute the package version for `0.2.0`.
+archive, substitute the package version for `0.3.0`.
 
 ```sh
-shasum -a 256 -c x-locale-cli-0.2.0.tgz.sha256
-npm install -g --offline ./x-locale-cli-0.2.0.tgz
+shasum -a 256 -c x-locale-cli-0.3.0.tgz.sha256
+npm install -g --offline ./x-locale-cli-0.3.0.tgz
 loc --version
 ```
 
@@ -143,18 +143,26 @@ From your project root, run `loc init` with a project API key from Project
 Settings. Skip initialization if you already have `.x-locale/config.yaml`.
 
 ```sh
-loc push                 # Upload source changes as drafts
+loc push                 # Upload new source keys as drafts (skips existing)
+loc push --overwrite     # Also overwrite differing existing draft strings (confirms first)
 loc pull                 # Download draft source and all translations
 loc pull --publish --output-dir ./build/locales  # Published snapshot for CI
 ```
 
-Use `loc push --dry-run` or `loc pull --dry-run` to preview changes. During a
-push, select conflicting strings with Space and choose L for local or R for
-remote. Review and publish the resulting batch in the dashboard.
+Use `loc push --dry-run` or `loc pull --dry-run` to preview changes. Plain
+`loc push` only creates new keys and never overwrites existing remote drafts;
+edit existing copy in the dashboard or pass `--overwrite` (`--overwrite --force`
+in CI). Review and publish the resulting batch in the dashboard.
 
-**Upgrading to 0.2.0** — Saved `stage` and `locales` settings are ignored. Update
-production scripts to use `loc pull --publish` before upgrading. Both downloads
-include the source language and every current target. See the
+**Upgrading to 0.3.0** — Both `loc push` and `loc pull` are now completely
+stateless (no `.x-locale/push-index.json`, `.x-locale/history/`, or pull
+inventory files). Plain `loc push` is additive-only (use `loc push --overwrite`
+to update existing remote drafts), and `loc pull` overwrites matching local
+locale files directly (use `--dry-run` and Git to inspect or revert changes).
+The backend enforces minimum CLI version `0.3.0` (`X-CLI-Version`, returning
+HTTP `426 Upgrade Required` to older CLIs on `sync-state` and `strings/import`
+so outdated clients cannot overwrite remote drafts). If upgrading from 0.1.x,
+also update production CI pulls to `loc pull --publish`. See the
 [CLI guide](cli-js/README.md) for migration, file safety, and offline installation.
 
 ## Auth

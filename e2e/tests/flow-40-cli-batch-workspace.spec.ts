@@ -74,10 +74,14 @@ test("real CLI push → batch translation → temporary review → atomic public
       }),
     );
     // This fresh workspace intentionally overwrites the seeded draft values.
-    execFileSync(process.execPath, [path.join(repo, "cli-js/dist/loc.js"), "push", "--force"], {
-      cwd: directory,
-      stdio: "pipe",
-    });
+    execFileSync(
+      process.execPath,
+      [path.join(repo, "cli-js/dist/loc.js"), "push", "--overwrite", "--force"],
+      {
+        cwd: directory,
+        stdio: "pipe",
+      },
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

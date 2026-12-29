@@ -361,7 +361,7 @@ def test_api_key_write_activity_uses_key_not_owner(client):
 
     r = client.post(
         f"/api/projects/{pid}/strings/import",
-        headers={"X-API-Key": raw_key},
+        headers={"X-API-Key": raw_key, "X-CLI-Version": "0.3.0"},
         json={"strings": {"hello": "Xin chào"}},
     )
     assert r.status_code == 200, r.text
@@ -480,7 +480,7 @@ def test_api_key_write_activity_without_owner(client):
 
     r = client.post(
         f"/api/projects/{pid}/strings/import",
-        headers={"X-API-Key": raw_key},
+        headers={"X-API-Key": raw_key, "X-CLI-Version": "0.3.0"},
         json={"strings": {"bye": "Tạm biệt"}},
     )
     assert r.status_code == 200, r.text

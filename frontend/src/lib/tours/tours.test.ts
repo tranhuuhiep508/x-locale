@@ -183,10 +183,10 @@ describe('screen tours', () => {
     expect(body('api-keys')).toBe('Generate a personal API key here. Generating a new one revokes your old key.')
     expect(body('loc-init')).toBe('Run <code>loc init -k &lt;your key&gt;</code> in your repo.')
     expect(body('loc-push')).toBe(
-      '<code>loc push</code> sends base-language strings that changed since your last push. It creates and updates keys but never deletes them.',
+      '<code>loc push</code> uploads new base-language keys as drafts without overwriting existing strings. Pass <code>--overwrite</code> to also update existing drafts; it never deletes keys.',
     )
     expect(body('push-limits')).toBe(
-      "A push is rejected if a key is queued for deletion or already deleted, or if the base language doesn't match. Pushes of more than 5,000 keys run in the background.",
+      "Keys queued for deletion or already deleted are skipped with a warning, and a base-language mismatch rejects the push. Pushes of more than 5,000 keys run in the background.",
     )
     expect(body('activity-list')).toBe('Every string and translation change is listed here.')
     expect(body('batch-undo')).toBe(

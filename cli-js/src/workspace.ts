@@ -1,10 +1,16 @@
 import { CliError } from './output.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 export const configPath = '.x-locale/config.yaml';
+
+export const cliVersion: string = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
+
+export const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
 export class SymlinkLoopError extends CliError {
   constructor(text: string) {
@@ -63,7 +69,8 @@ export function stageWrite(file: string, text: string, mode?: number) {
       fs.writeFileSync(fd, text);
       const previous = fs.lstatSync(file, { throwIfNoEntry: false });
       if (mode !== undefined) fs.fchmodSync(fd, mode);
-      else if (previous?.isFile()) fs.fchmodSync(fd, previous.mode & 0o777);
+      else if (previous?.isFile() && (previous.mode & 0o400))
+        fs.fchmodSync(fd, previous.mode & 0o777);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);

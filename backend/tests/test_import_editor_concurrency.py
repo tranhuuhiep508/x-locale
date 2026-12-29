@@ -33,7 +33,9 @@ def source_import(client, project, kind):
     data = {"modules": {"incoming": {"vi": values}}}
     if kind == "cli":
         response = client.post(
-            f"{root}/strings/import", json=data, headers={"X-API-Key": project["api_key"]}
+            f"{root}/strings/import",
+            json=data,
+            headers={"X-API-Key": project["api_key"], "X-CLI-Version": "0.3.0"},
         )
     elif kind == "xlsx":
         workbook = Workbook()

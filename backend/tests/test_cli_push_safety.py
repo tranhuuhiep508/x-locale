@@ -219,3 +219,387 @@ def test_partial_cli_import_loads_only_submitted_keys(client, database_engine, l
     # Module/string lock reads and the three scoped catalog reads stay bounded.
     assert loaded == [["key1"]] * 5
     assert response.json()["diff"]["orphan_count"] == 0
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_sync_state_include_keys_is_opt_in_and_disjoint_from_deletes(client, layout):
+    project = make_project(client, "Include Keys", layout=layout)
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    module_id = None
+    if layout == "modular":
+        module_id = client.post(f"{root}/modules", json={"slug": "auth", "name": "Auth"}).json()[
+            "id"
+        ]
+
+    def add(key, text, mod=module_id):
+        body = {"key": key, "source_text": text}
+        if mod is not None:
+            body["module_id"] = mod
+        return client.post(f"{root}/strings", json=body).json()
+
+    live_draft = add("draft_only", "Draft")
+    live_pub = add("live_pub", "Published")
+    renamed = add("old_pub", "Before rename")
+    pending = add("soon_gone", "Pending")
+    buried = add("buried", "Buried")
+    unassigned = add("loose", "Loose", mod=None) if layout == "modular" else None
+
+    publish_strings(client, pid, [live_pub["id"], renamed["id"], pending["id"]])
+    client.patch(f"{root}/strings/{renamed['id']}", json={"key": "new_draft"}).raise_for_status()
+    assert client.delete(f"{root}/strings/{pending['id']}").status_code == 204
+    assert client.delete(f"{root}/strings/{buried['id']}").status_code == 204
+
+    default_state = client.get(f"{root}/sync-state", params={"layout": layout}).json()
+    assert "keys" not in default_state
+    assert "published_only" not in default_state
+
+    draft_state = client.get(
+        f"{root}/sync-state", params={"layout": layout, "stage": "draft", "include_keys": True}
+    ).json()
+    prefix = "auth/" if layout == "modular" else ""
+    expected_draft = sorted(
+        [f"{prefix}{live_draft['key']}", f"{prefix}{live_pub['key']}", f"{prefix}new_draft"]
+        + ([f"_unassigned/{unassigned['key']}"] if unassigned else [])
+    )
+    assert draft_state["keys"] == expected_draft
+    assert draft_state["published_only"] == [f"{prefix}old_pub"]
+    assert draft_state["pending_remove"] == [f"{prefix}soon_gone"]
+    assert draft_state["tombstones"] == [f"{prefix}buried"]
+    assert set(draft_state["keys"]).isdisjoint(draft_state["pending_remove"])
+    assert set(draft_state["keys"]).isdisjoint(draft_state["tombstones"])
+    assert set(draft_state["published_only"]).isdisjoint(draft_state["keys"])
+    assert set(draft_state["published_only"]).isdisjoint(draft_state["pending_remove"])
+    assert set(draft_state["published_only"]).isdisjoint(draft_state["tombstones"])
+
+    pub_only_state = client.get(
+        f"{root}/sync-state",
+        params={"layout": layout, "stage": "draft", "include_published_only": True},
+    ).json()
+    assert "keys" not in pub_only_state
+    assert pub_only_state["published_only"] == [f"{prefix}old_pub"]
+
+    public_state = client.get(
+        f"{root}/sync-state", params={"layout": layout, "stage": "public", "include_keys": True}
+    ).json()
+    assert public_state["keys"] == sorted(
+        [f"{prefix}live_pub", f"{prefix}old_pub", f"{prefix}soon_gone"]
+    )
+    assert public_state["published_only"] == []
+
+    # Reusing the old published key as a live draft string removes it from published_only.
+    add("old_pub", "Reused in draft")
+    reused_state = client.get(
+        f"{root}/sync-state", params={"layout": layout, "stage": "draft", "include_keys": True}
+    ).json()
+    assert reused_state["published_only"] == []
+    assert f"{prefix}old_pub" in reused_state["keys"]
+
+
+def test_sync_state_published_only_tracks_moved_modular_strings(client):
+    project = make_project(client, "Moved Published", layout="modular")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    auth = client.post(f"{root}/modules", json={"slug": "auth", "name": "Auth"}).json()["id"]
+    home = client.post(f"{root}/modules", json={"slug": "home", "name": "Home"}).json()["id"]
+    moved = client.post(
+        f"{root}/strings",
+        json={"key": "banner", "source_text": "Banner", "module_id": auth},
+    ).json()
+    publish_strings(client, pid, [moved["id"]])
+    client.patch(f"{root}/strings/{moved['id']}", json={"module_id": home}).raise_for_status()
+
+    state = client.get(
+        f"{root}/sync-state", params={"layout": "modular", "stage": "draft", "include_keys": True}
+    ).json()
+    assert state["keys"] == ["home/banner"]
+    assert state["published_only"] == ["auth/banner"]
+
+
+def test_cli_sync_endpoints_require_min_cli_version(client):
+    project = make_project(client, "CLI Version Guard", layout="flat")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.post(f"{root}/strings", json={"key": "keep", "source_text": "Remote"}).raise_for_status()
+    raw_key = client.post(f"{root}/api-keys", json={"name": "cli"}).json()["key"]
+
+    # Outdated or missing X-CLI-Version on API-key sync-state (both stages) and strings/import -> 426.
+    for bad_headers in [
+        {"X-API-Key": raw_key},
+        {"X-API-Key": raw_key, "X-CLI-Version": ""},
+        {"X-API-Key": raw_key, "X-CLI-Version": "0.2.0"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "0.2.99"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "0.3.0-rc.1"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "invalid"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "9" * 5000 + ".0.0"},
+        {"X-API-Key": raw_key, "X-CLI-Version": "1." + "0" * 100 + ".0"},
+    ]:
+        for stage in ("draft", "public"):
+            res = client.get(f"{root}/sync-state", params={"stage": stage}, headers=bad_headers)
+            assert res.status_code == 426, (bad_headers, stage, res.text)
+            detail = res.json()["detail"]
+            assert detail["code"] == "cli_upgrade_required"
+            assert detail["min_version"] == "0.3.0"
+
+        push = client.post(
+            f"{root}/strings/import",
+            json={"strings": {"keep": "Overwritten by old CLI"}},
+            headers=bad_headers,
+        )
+        assert push.status_code == 426, (bad_headers, push.text)
+        assert push.json()["detail"]["code"] == "cli_upgrade_required"
+
+    # Explicit outdated X-CLI-Version header is rejected even without X-API-Key.
+    assert (
+        client.get(f"{root}/sync-state", headers={"X-CLI-Version": "0.2.0"}).status_code == 426
+    )
+    assert (
+        client.post(
+            f"{root}/strings/import",
+            json={"strings": {"keep": "Nope"}},
+            headers={"X-CLI-Version": "0.2.0"},
+        ).status_code
+        == 426
+    )
+
+    # Zero writes occurred from rejected requests.
+    items = {item["key"]: item for item in client.get(f"{root}/strings").json()["items"]}
+    assert items["keep"]["source_text"] == "Remote"
+
+    # Read-only runtime/bootstrap endpoints remain accessible with just X-API-Key.
+    assert client.get("/api/bootstrap", headers={"X-API-Key": raw_key}).status_code == 200
+    assert client.get(f"{root}/export", headers={"X-API-Key": raw_key}).status_code == 200
+    assert (
+        client.get(f"{root}/translations.json", headers={"X-API-Key": raw_key}).status_code == 200
+    )
+
+    # Supported CLI versions (>= 0.3.0) succeed.
+    for good_version in ("0.3.0", "0.3.1", "0.4.0-rc.1", "1.0.0", "0.3.0+build.1"):
+        headers = {"X-API-Key": raw_key, "X-CLI-Version": good_version}
+        assert client.get(f"{root}/sync-state", headers=headers).status_code == 200
+        res = client.post(
+            f"{root}/strings/import",
+            params={"partial": True, "create_only": True},
+            json={"strings": {"keep": "Ignored"}},
+            headers=headers,
+        )
+        assert res.status_code == 200, (good_version, res.text)
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_cli_import_create_only_skips_existing_without_writes_or_activities(client, layout, dry_run):
+    project = make_project(client, "Create Only", layout=layout)
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    seed = {"existing": "Remote value"}
+    body = {"strings": seed} if layout == "flat" else {"modules": {"auth": {"vi": seed}}}
+    assert client.post(f"{root}/strings/import", json=body).status_code == 200
+    before_activities = len(client.get(f"{root}/activities").json()["items"])
+
+    mixed = {"existing": "Stale local value", "brand_new": "New value"}
+    push_body = {"strings": mixed} if layout == "flat" else {"modules": {"auth": {"vi": mixed}}}
+    response = client.post(
+        f"{root}/strings/import",
+        params={"partial": True, "create_only": True, "dry_run": dry_run},
+        json=push_body,
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["updated"] == 0
+    assert result["diff"]["update_count"] == 0
+    assert result["diff"]["create_count"] == 1
+    assert result["created"] == (0 if dry_run else 1)
+
+    items = {item["key"]: item for item in client.get(f"{root}/strings").json()["items"]}
+    assert items["existing"]["source_text"] == "Remote value"
+    after_activities = len(client.get(f"{root}/activities").json()["items"])
+    if dry_run:
+        assert "brand_new" not in items
+        assert after_activities == before_activities
+    else:
+        assert items["brand_new"]["source_text"] == "New value"
+        # Only the newly created key produces an activity row.
+        assert after_activities == before_activities + 1
+
+
+def test_cli_import_create_only_respects_duplicate_policy_and_deleted_keys(client):
+    project = make_project(client, "Create Only Policy", layout="modular")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    auth = client.post(f"{root}/modules", json={"slug": "auth", "name": "Auth"}).json()
+    client.post(
+        f"{root}/strings",
+        json={"key": "title", "source_text": "Auth", "module_id": auth["id"]},
+    ).raise_for_status()
+    gone = client.post(
+        f"{root}/strings",
+        json={"key": "gone", "source_text": "Gone", "module_id": auth["id"]},
+    ).json()
+    assert client.delete(f"{root}/strings/{gone['id']}").status_code == 204
+
+    collision = client.post(
+        f"{root}/strings/import",
+        params={"partial": True, "create_only": True},
+        json={"modules": {"home": {"vi": {"title": "Home"}}}},
+    )
+    assert collision.status_code == 409
+
+    deleted = client.post(
+        f"{root}/strings/import",
+        params={"partial": True, "create_only": True},
+        json={"modules": {"auth": {"vi": {"gone": "Revive"}}}},
+    )
+    assert deleted.status_code == 409
+    assert deleted.json()["detail"]["code"] == "push_deleted_keys"
+
+
+def test_cli_import_create_only_works_in_async_job(client, monkeypatch):
+    import time
+
+    monkeypatch.setattr("app.services.jobs.settings.import_async_threshold", 1)
+    project = make_project(client, "Async Create Only", layout="flat")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.post(f"{root}/strings", json={"key": "existing", "source_text": "Keep"}).raise_for_status()
+
+    accepted = client.post(
+        f"{root}/strings/import",
+        params={"partial": True, "create_only": True},
+        headers={"Prefer": "respond-async"},
+        json={"strings": {"existing": "Stale", "fresh": "Added"}},
+    )
+    assert accepted.status_code == 202, accepted.text
+    job_id = accepted.json()["job_id"]
+    deadline = time.monotonic() + 10
+    job = client.get(f"/api/jobs/{job_id}").json()
+    while job["status"] in ("queued", "running") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        job = client.get(f"/api/jobs/{job_id}").json()
+    assert job["status"] == "completed", job
+    assert job["result"]["created"] == 1
+    assert job["result"]["updated"] == 0
+
+    items = {item["key"]: item for item in client.get(f"{root}/strings").json()["items"]}
+    assert items["existing"]["source_text"] == "Keep"
+    assert items["fresh"]["source_text"] == "Added"
+
+
+def test_sync_state_omits_source_text_columns(client, database_engine):
+    from sqlalchemy import event
+
+    project = make_project(client, "Light Sync State", layout="flat")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.post(f"{root}/strings", json={"key": "hello", "source_text": "Long copy"}).raise_for_status()
+
+    statements = []
+
+    def tracked(_conn, _cursor, statement, _parameters, _context, _many):
+        if "FROM strings" in statement:
+            statements.append(statement)
+
+    event.listen(database_engine, "before_cursor_execute", tracked)
+    try:
+        res = client.get(
+            f"{root}/sync-state", params={"layout": "flat", "stage": "draft", "include_keys": True}
+        )
+    finally:
+        event.remove(database_engine, "before_cursor_execute", tracked)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["keys"] == ["hello"]
+    assert statements
+    assert all("source_text" not in sql and "published_source_text" not in sql for sql in statements)
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_imports_reject_empty_string_key(client, layout):
+    project = make_project(client, "No Empty Key", layout=layout)
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    cli_payload = (
+        {"strings": {"": "Empty"}}
+        if layout == "flat"
+        else {"modules": {"auth": {"vi": {"": "Empty"}}}}
+    )
+    cli_res = client.post(f"{root}/strings/import", json=cli_payload)
+    assert cli_res.status_code == 400, cli_res.text
+    assert "empty" in cli_res.json()["detail"].lower()
+
+    upload_res = client.post(f"{root}/import", files=json_upload({"": "Empty"}))
+    assert upload_res.status_code == 400, upload_res.text
+    assert "empty" in upload_res.json()["detail"].lower()
+    assert client.get(f"{root}/strings").json()["items"] == []
+
+
+def test_sync_state_and_create_only_with_allow_duplicate_keys(client):
+    project = make_project(client, "Duplicate Keys Sync", layout="modular")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.patch(root, json={"allow_duplicate_keys": True}).raise_for_status()
+    auth = client.post(f"{root}/modules", json={"slug": "auth", "name": "Auth"}).json()["id"]
+    home = client.post(f"{root}/modules", json={"slug": "home", "name": "Home"}).json()["id"]
+
+    auth_title = client.post(
+        f"{root}/strings", json={"key": "title", "source_text": "Auth title", "module_id": auth}
+    ).json()
+    auth_shared = client.post(
+        f"{root}/strings", json={"key": "shared", "source_text": "Auth shared", "module_id": auth}
+    ).json()
+    home_shared = client.post(
+        f"{root}/strings", json={"key": "shared", "source_text": "Home shared", "module_id": home}
+    ).json()
+    auth_gone = client.post(
+        f"{root}/strings", json={"key": "gone", "source_text": "Auth gone", "module_id": auth}
+    ).json()
+    home_gone = client.post(
+        f"{root}/strings", json={"key": "gone", "source_text": "Home gone", "module_id": home}
+    ).json()
+
+    publish_strings(client, pid, [auth_shared["id"], home_shared["id"]])
+    client.patch(
+        f"{root}/strings/{auth_shared['id']}", json={"key": "auth_renamed"}
+    ).raise_for_status()
+    assert client.delete(f"{root}/strings/{auth_gone['id']}").status_code == 204
+
+    state = client.get(
+        f"{root}/sync-state",
+        params={"layout": "modular", "stage": "draft", "include_keys": True},
+    ).json()
+    assert state["allow_duplicate_keys"] is True
+    assert state["keys"] == ["auth/auth_renamed", "auth/title", "home/gone", "home/shared"]
+    assert state["published_only"] == ["auth/shared"]
+    assert state["tombstones"] == ["auth/gone"]
+
+    pub_only = client.get(
+        f"{root}/sync-state",
+        params={"layout": "modular", "stage": "draft", "include_published_only": True},
+    ).json()
+    assert "keys" not in pub_only
+    assert pub_only["published_only"] == ["auth/shared"]
+
+    # create_only skips existing auth/title and home/gone while creating home/title.
+    pushed = client.post(
+        f"{root}/strings/import",
+        params={"partial": True, "create_only": True},
+        json={
+            "modules": {
+                "auth": {"vi": {"title": "Stale auth"}},
+                "home": {"vi": {"title": "New home", "gone": "Stale home gone"}},
+            }
+        },
+    )
+    assert pushed.status_code == 200, pushed.text
+    result = pushed.json()
+    assert result["created"] == 1
+    assert result["updated"] == 0
+    assert [item["key"] for item in result["diff"]["create"]] == ["home/title"]
+
+    assert client.get(f"{root}/strings/{auth_title['id']}").json()["source_text"] == "Auth title"
+    assert client.get(f"{root}/strings/{home_gone['id']}").json()["source_text"] == "Home gone"
+    assert client.get(f"{root}/strings/{auth_gone['id']}").json()["deleted_at"] is not None
+    exported = client.get(f"{root}/export", params={"layout": "modular"}).json()
+    assert exported["modules"]["home"]["vi"]["title"] == "New home"
+
+

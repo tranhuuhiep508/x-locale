@@ -1,5 +1,6 @@
 import { isObject, message, type Config, type ImportPayload } from './types.js';
 import { CliError, type progress } from './output.js';
+import { cliVersion } from './workspace.js';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
@@ -146,7 +147,12 @@ export async function request(
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
   const ca = process.env.SSL_CERT_FILE ? readFileSync(process.env.SSL_CERT_FILE) : undefined;
   const transport = url.protocol === 'https:' ? https : http;
-  const headers: http.OutgoingHttpHeaders = { 'X-API-Key': config.api_key, Prefer: 'respond-async' };
+  const headers: http.OutgoingHttpHeaders = {
+    'X-API-Key': config.api_key,
+    'X-CLI-Version': cliVersion,
+    'User-Agent': 'x-locale-cli/' + cliVersion,
+    Prefer: 'respond-async',
+  };
   const body = JSON.stringify(payload);
   if (body) {
     headers['Content-Type'] = 'application/json';
