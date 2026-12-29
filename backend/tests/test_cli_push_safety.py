@@ -484,3 +484,122 @@ def test_cli_import_create_only_works_in_async_job(client, monkeypatch):
     assert items["existing"]["source_text"] == "Keep"
     assert items["fresh"]["source_text"] == "Added"
 
+
+def test_sync_state_omits_source_text_columns(client, database_engine):
+    from sqlalchemy import event
+
+    project = make_project(client, "Light Sync State", layout="flat")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.post(f"{root}/strings", json={"key": "hello", "source_text": "Long copy"}).raise_for_status()
+
+    statements = []
+
+    def tracked(_conn, _cursor, statement, _parameters, _context, _many):
+        if "FROM strings" in statement:
+            statements.append(statement)
+
+    event.listen(database_engine, "before_cursor_execute", tracked)
+    try:
+        res = client.get(
+            f"{root}/sync-state", params={"layout": "flat", "stage": "draft", "include_keys": True}
+        )
+    finally:
+        event.remove(database_engine, "before_cursor_execute", tracked)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["keys"] == ["hello"]
+    assert statements
+    assert all("source_text" not in sql and "published_source_text" not in sql for sql in statements)
+
+
+@pytest.mark.parametrize("layout", ["flat", "modular"])
+def test_imports_reject_empty_string_key(client, layout):
+    project = make_project(client, "No Empty Key", layout=layout)
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    cli_payload = (
+        {"strings": {"": "Empty"}}
+        if layout == "flat"
+        else {"modules": {"auth": {"vi": {"": "Empty"}}}}
+    )
+    cli_res = client.post(f"{root}/strings/import", json=cli_payload)
+    assert cli_res.status_code == 400, cli_res.text
+    assert "empty" in cli_res.json()["detail"].lower()
+
+    upload_res = client.post(f"{root}/import", files=json_upload({"": "Empty"}))
+    assert upload_res.status_code == 400, upload_res.text
+    assert "empty" in upload_res.json()["detail"].lower()
+    assert client.get(f"{root}/strings").json()["items"] == []
+
+
+def test_sync_state_and_create_only_with_allow_duplicate_keys(client):
+    project = make_project(client, "Duplicate Keys Sync", layout="modular")
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    client.patch(root, json={"allow_duplicate_keys": True}).raise_for_status()
+    auth = client.post(f"{root}/modules", json={"slug": "auth", "name": "Auth"}).json()["id"]
+    home = client.post(f"{root}/modules", json={"slug": "home", "name": "Home"}).json()["id"]
+
+    auth_title = client.post(
+        f"{root}/strings", json={"key": "title", "source_text": "Auth title", "module_id": auth}
+    ).json()
+    auth_shared = client.post(
+        f"{root}/strings", json={"key": "shared", "source_text": "Auth shared", "module_id": auth}
+    ).json()
+    home_shared = client.post(
+        f"{root}/strings", json={"key": "shared", "source_text": "Home shared", "module_id": home}
+    ).json()
+    auth_gone = client.post(
+        f"{root}/strings", json={"key": "gone", "source_text": "Auth gone", "module_id": auth}
+    ).json()
+    home_gone = client.post(
+        f"{root}/strings", json={"key": "gone", "source_text": "Home gone", "module_id": home}
+    ).json()
+
+    publish_strings(client, pid, [auth_shared["id"], home_shared["id"]])
+    client.patch(
+        f"{root}/strings/{auth_shared['id']}", json={"key": "auth_renamed"}
+    ).raise_for_status()
+    assert client.delete(f"{root}/strings/{auth_gone['id']}").status_code == 204
+
+    state = client.get(
+        f"{root}/sync-state",
+        params={"layout": "modular", "stage": "draft", "include_keys": True},
+    ).json()
+    assert state["allow_duplicate_keys"] is True
+    assert state["keys"] == ["auth/auth_renamed", "auth/title", "home/gone", "home/shared"]
+    assert state["published_only"] == ["auth/shared"]
+    assert state["tombstones"] == ["auth/gone"]
+
+    pub_only = client.get(
+        f"{root}/sync-state",
+        params={"layout": "modular", "stage": "draft", "include_published_only": True},
+    ).json()
+    assert "keys" not in pub_only
+    assert pub_only["published_only"] == ["auth/shared"]
+
+    # create_only skips existing auth/title and home/gone while creating home/title.
+    pushed = client.post(
+        f"{root}/strings/import",
+        params={"partial": True, "create_only": True},
+        json={
+            "modules": {
+                "auth": {"vi": {"title": "Stale auth"}},
+                "home": {"vi": {"title": "New home", "gone": "Stale home gone"}},
+            }
+        },
+    )
+    assert pushed.status_code == 200, pushed.text
+    result = pushed.json()
+    assert result["created"] == 1
+    assert result["updated"] == 0
+    assert [item["key"] for item in result["diff"]["create"]] == ["home/title"]
+
+    assert client.get(f"{root}/strings/{auth_title['id']}").json()["source_text"] == "Auth title"
+    assert client.get(f"{root}/strings/{home_gone['id']}").json()["source_text"] == "Home gone"
+    assert client.get(f"{root}/strings/{auth_gone['id']}").json()["deleted_at"] is not None
+    exported = client.get(f"{root}/export", params={"layout": "modular"}).json()
+    assert exported["modules"]["home"]["vi"]["title"] == "New home"
+
+

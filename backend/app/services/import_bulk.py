@@ -234,6 +234,8 @@ def _validate(
     pending, tombstones = set(), set()
     for row in rows:
         reject_nul(row.key, field="key", key=row.key, context=row.context)
+        if not row.key:
+            raise HTTPException(400, f"{row.context}key must not be empty")
         if len(row.key) > KEY_MAX_LENGTH:
             raise HTTPException(
                 400,

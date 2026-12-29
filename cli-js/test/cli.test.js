@@ -1401,9 +1401,9 @@ test('interactive --overwrite aborts if the remote draft changes while waiting f
   assert.equal(api.data.en.fresh, 'Created on dashboard');
 });
 
-test('unreadable locale files fail cleanly without EACCES and are replaced with --force', async (t) => {
+test('unreadable locale files fail cleanly without EACCES and are replaced interactively or with --force', async (t) => {
   if (process.getuid?.() === 0) return;
-  const { run, file, read, write } = await workspace(t);
+  const { run, file, read, write, env } = await workspace(t);
   write('locales/en.json', '{"title":"Locked"}');
   chmodSync(file('locales/en.json'), 0o000);
   t.after(() => {
@@ -1413,6 +1413,45 @@ test('unreadable locale files fail cleanly without EACCES and are replaced with 
   });
   const preview = JSON.parse(await run(0, 'pull', '--dry-run', '--json'));
   assert.equal(preview.summary.at_risk, 1);
+  assert.match(await run(5, 'pull', '--json'), /Malformed or unreadable locale file/);
+
+  // Interactive pull exercises fingerprints() on unreadable files before and after consent.
+  write(
+    'tty.cjs',
+    "for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,'isTTY',{value:true});",
+  );
+  const { spawn } = await import('node:child_process');
+  async function answer(reply) {
+    const child = spawn(process.execPath, [bin, 'pull'], {
+      cwd: file('.'),
+      env: { ...env, NO_COLOR: '1', NODE_OPTIONS: '--require ./tty.cjs' },
+      timeout: 6000,
+    });
+    let out = '';
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      if (String(chunk).includes('[y/N]')) child.stdin.write(reply + '\n');
+    });
+    const exit = await new Promise((resolve) => child.on('close', resolve));
+    assert.match(out, /Malformed or unreadable locale file/);
+    return exit;
+  }
+  assert.equal(await answer(''), 1);
+  assert.equal(await answer('y'), 0);
+  assert.deepEqual(JSON.parse(read('locales/en.json')), { title: 'Hello' });
+
+  chmodSync(file('locales/en.json'), 0o000);
+  await run(0, 'pull', '--force');
+  assert.deepEqual(JSON.parse(read('locales/en.json')), { title: 'Hello' });
+});
+
+test('empty string keys are rejected on push and treated as malformed on pull', async (t) => {
+  const { api, run, read, write } = await workspace(t);
+  write('locales/en.json', '{"":"Empty","ok":"Fine"}');
+  api.calls.length = 0;
+  const pushErr = await run(3, 'push', '--detailed-exit-codes');
+  assert.match(pushErr, /key must not be empty/);
+  assert.equal(api.calls.length, 0);
   assert.match(await run(5, 'pull', '--json'), /Malformed or unreadable locale file/);
   await run(0, 'pull', '--force');
   assert.deepEqual(JSON.parse(read('locales/en.json')), { title: 'Hello' });

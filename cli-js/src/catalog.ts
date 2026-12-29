@@ -62,6 +62,8 @@ export function source(file: string): Strings {
   if (!isObject(data)) throw new Error('Locale JSON in ' + file + ' must be a top-level object');
   const strings: Strings = Object.create(null);
   for (const [key, value] of Object.entries(data)) {
+    if (!key)
+      throw new Error('Invalid locale file ' + file + ': key must not be empty');
     if (typeof value !== 'string')
       throw new Error(
         'Invalid locale file ' +

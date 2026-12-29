@@ -64,27 +64,35 @@ class _ExportRow:
     translations: list[_ExportTranslation]
 
 
-def load_export_rows(db: Session, project_id, locales: list[str]) -> list[_ExportRow]:
+def load_export_rows(
+    db: Session,
+    project_id,
+    locales: list[str],
+    *,
+    include_text: bool = True,
+) -> list[_ExportRow]:
     """Load export content in one statement so concurrent publishes cannot mix snapshots.
 
     ``locales`` are the target locales whose translation rows are needed.
     Pass an empty list to skip translations (sync-state, base-locale export).
+    Pass ``include_text=False`` to also skip source text columns (sync-state).
     """
     module = aliased(Module)
     published_module = aliased(Module)
+    columns: list[Any] = [
+        StringEntry.id,
+        StringEntry.key,
+        StringEntry.status,
+        StringEntry.published_key,
+        StringEntry.pending_delete,
+        StringEntry.deleted_at,
+        module.slug.label("module_slug"),
+        published_module.slug.label("published_module_slug"),
+    ]
+    if include_text:
+        columns.extend([StringEntry.source_text, StringEntry.published_source_text])
     statement = (
-        select(
-            StringEntry.id,
-            StringEntry.key,
-            StringEntry.source_text,
-            StringEntry.status,
-            StringEntry.published_key,
-            StringEntry.published_source_text,
-            StringEntry.pending_delete,
-            StringEntry.deleted_at,
-            module.slug.label("module_slug"),
-            published_module.slug.label("published_module_slug"),
-        )
+        select(*columns)
         .select_from(StringEntry)
         .outerjoin(
             module,
@@ -116,10 +124,10 @@ def load_export_rows(db: Session, project_id, locales: list[str]) -> list[_Expor
                 status = TranslationStatus(status)
             rows[row.id] = _ExportRow(
                 key=row.key,
-                source_text=row.source_text,
+                source_text=row.source_text if include_text else "",
                 status=status,
                 published_key=row.published_key,
-                published_source_text=row.published_source_text,
+                published_source_text=row.published_source_text if include_text else None,
                 pending_delete=bool(row.pending_delete),
                 deleted_at=row.deleted_at,
                 module=_ExportSlug(row.module_slug) if row.module_slug is not None else None,

@@ -165,7 +165,7 @@ def project_sync_state(
         project.layout.value if hasattr(project.layout, "value") else project.layout
     )
     effective_stage = normalize_export_stage(stage)
-    rows = load_export_rows(db, project.id, [])
+    rows = load_export_rows(db, project.id, [], include_text=False)
     return build_sync_state(
         project,
         rows,
