@@ -203,7 +203,7 @@ function TelemetryCell({
           <span className="font-heading text-2xl font-bold tracking-tight tabular-nums text-foreground">
             {value}
           </span>
-        )}
+        )}{' '}
         <span className="truncate text-xs text-muted-foreground">{description}</span>
       </div>
     </Link>
