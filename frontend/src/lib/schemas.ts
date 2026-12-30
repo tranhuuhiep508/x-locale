@@ -9,8 +9,8 @@ import {
 
 const booleanSearchParam = z
   .union([z.boolean(), z.literal('true'), z.literal('false')])
+  .transform((v) => v === true || v === 'true')
   .optional()
-  .transform((v) => (v === undefined ? undefined : v === true || v === 'true'))
 
 export const stringsSearchSchema = z.object({
   module: z.string().optional(),
@@ -106,8 +106,8 @@ export type ActivitySearch = z.infer<typeof activitySearchSchema>
 const translationContextSchema = z.string()
   .max(500, 'Translation context must be 500 characters or fewer')
   .nullable()
+  .transform((value) => value?.trim() || null)
   .optional()
-  .transform((value) => value === undefined ? undefined : value?.trim() || null)
 
 export const projectCreateSchema = z.object({
   name: z.string().min(1, 'Name is required').max(255),
@@ -159,7 +159,7 @@ export const stringCreateSchema = z.object({
   module_id: z.string().optional(),
   tag_ids: z.array(z.string()).default([]),
   status: z.enum(['draft', 'public']).default('draft'),
-  translations: z.record(z.string()).default({}),
+  translations: z.record(z.string(), z.string()).default({}),
 })
 
 export type StringCreateForm = z.infer<typeof stringCreateSchema>
